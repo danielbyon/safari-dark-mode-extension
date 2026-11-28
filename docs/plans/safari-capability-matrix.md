@@ -90,6 +90,12 @@ Both extension-off fixtures and each denied ordinary fixture showed `rgb(24, 35,
 
 The ordinary fixture isolates the declaration’s effect. On strict CSP, the declared control evaluated on a connected reload, but each measured negative document recorded a disconnect. The matched strict comparison remains inconclusive. The UMD has no public registration, enable, disable or post-import messaging result in this comparison. Its separate declared package requires an evaluation-time eligibility check and its own owner decision before a browser run. [Manifest diff and exposure](../../Probes/SafariCapabilities/mv3-resource-access.md)
 
+### 2.4 Private initialization and a document-owned marker (offline)
+
+In a Node content-world model the private CommonJS factory stayed dormant on an unauthorized document. A current local decision admitted it synchronously. A simulated revocation withheld from the content world could still admit it. Public enable and disable toggled the audited API and fallback style in a document without a head. The synthetic receiver received ordinary messages after initialization and disable, but the caller lost the Promise and its reply. A new dark site sheet escaped the detector’s original inventory. A denial delivered synchronously at the public-enable trace left the old fallback active in the synthetic document. The headed engine attempts to insert a page script. Full live rendering stays gated. [Evidence and browser decision](../../Probes/SafariCapabilities/private-deferred-feasibility.md)
+
+CSSOM supports constructing one sheet for a document and removing that exact sheet from the document’s current adoption list. Application and restoration on the ordinary and strict Safari fixtures remain `NOT_RUN`. [Ownership and paired controls](../../Probes/SafariCapabilities/constructable-marker.md)
+
 ## 3. Preliminary OS boundaries
 
 | Platform | Documented boundary for screening | Oldest observed working OS |

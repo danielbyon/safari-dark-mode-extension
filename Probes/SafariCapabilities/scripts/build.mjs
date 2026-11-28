@@ -14,7 +14,7 @@ export const auditedFiles = {
 };
 
 const sha256 = bytes => createHash("sha256").update(bytes).digest("hex");
-async function verifyCandidate() {
+export async function verifyCandidate() {
     const lock = JSON.parse(await readFile(join(root, "package-lock.json"), "utf8"));
     const dist = lock.packages["node_modules/darkreader"];
     if (dist?.version !== "4.9.135" || dist.integrity !== expectedIntegrity) {
@@ -25,6 +25,7 @@ async function verifyCandidate() {
             throw new Error(`Unexpected audited file digest: ${name}`);
         }
     }
+    return dist;
 }
 
 function matchPattern(origin) {
