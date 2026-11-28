@@ -46,19 +46,19 @@ export async function resourceReceipt(outdir) {
 }
 
 export async function stageExtensions({ mode, origins, outputRoot = join(root, ".build") }) {
-    const controlAccess = mode === "control-access";
-    if (!controlAccess && mode !== "dynamic" && mode !== "ordered-preflight") throw new Error("Unknown probe build mode");
+    const resourceAccess = mode === "control-access" || mode === "umd-access";
+    if (!resourceAccess && mode !== "dynamic" && mode !== "ordered-preflight") throw new Error("Unknown probe build mode");
     origins = parseOrigins(origins);
     // The visibility experiment permits other fixture ports, but the web match spans every
     // port on its host. Keep every role on its approved HTTP loopback host.
-    if (controlAccess && Object.entries(DEFAULT_ORIGINS).some(([role, origin]) =>
+    if (resourceAccess && Object.entries(DEFAULT_ORIGINS).some(([role, origin]) =>
         matchPattern(origins[role]) !== matchPattern(origin))) {
-        throw new Error("Control access requires the approved loopback fixture hosts");
+        throw new Error("Resource access requires the approved loopback fixture hosts");
     }
     await verifyCandidate();
     const ordered = mode === "ordered-preflight";
     const loaderMode = ordered ? "ordered-preflight" : "dynamic";
-    for (const version of controlAccess ? [3] : [2, 3]) {
+    for (const version of resourceAccess ? [3] : [2, 3]) {
         const variant = mode === "dynamic" ? `mv${version}` : `mv${version}-${mode}`;
         const outdir = join(outputRoot, variant, "extension");
         await rm(outdir, { recursive: true, force: true });
@@ -66,8 +66,10 @@ export async function stageExtensions({ mode, origins, outputRoot = join(root, "
         const manifest = JSON.parse(await readFile(join(root, `extension/manifest-v${version}.json`), "utf8"));
         manifest.name += ordered ? " Ordered Preflight" : " Dynamic";
         manifest.content_scripts[0].matches = matches([origins.top, origins.frame, origins.denied]);
-        if (controlAccess) {
-            manifest.web_accessible_resources = [{resources: ["packaged-control.mjs"], matches: [matchPattern(origins.top)]}];
+        if (resourceAccess) {
+            const resources = ["packaged-control.mjs"];
+            if (mode === "umd-access") resources.push("darkreader.js");
+            manifest.web_accessible_resources = [{resources, matches: ["http://127.0.0.1/*"]}];
         }
         const entries = ["extension/content.ts", "extension/popup.ts", "extension/background.ts"];
         if (ordered) {

@@ -8,8 +8,8 @@ platforms=(macOS iOS)
 case "${1:-dynamic}" in
     dynamic) variants=(mv2 mv3); build_script=build ;;
     ordered-preflight) variants=(mv2-ordered-preflight mv3-ordered-preflight); build_script=build:ordered ;;
-    control-access) variants=(mv3-control-access); platforms=(macOS); build_script=build:control-access ;;
-    *) echo "Expected dynamic, control-access or ordered-preflight" >&2; exit 1 ;;
+    control-access|umd-access) variants=("mv3-$1"); platforms=(macOS); build_script="build:$1" ;;
+    *) echo "Expected dynamic, control-access, umd-access or ordered-preflight" >&2; exit 1 ;;
 esac
 for variant in "${variants[@]}"; do
     variant_root="$probe_root/.build/$variant"

@@ -8,7 +8,7 @@ These cases measure the behaviors specified in the [feasibility plan](technical-
 
 | Environment | Current evidence | Scope |
 |---|---|---|
-| macOS 27.2.1, shipping Safari 27.2 | At `c1c29d7`, independent MV3 and MV2 dynamic installations applied the marker on the ordinary page. Strict CSP blocked its inline stylesheet on both. Each installation echoed the pre-import message, then rejected both the packaged control and the audited UMD on both pages. | [Independent runs and package digests](../evidence/safari-capabilities/mac-safari-27.2-c1c29d7/observations.jsonl). The [shared-slot run](../evidence/safari-capabilities/mac-safari-27.2/observations.jsonl) used earlier packages. The [extension-off reference](../evidence/safari-capabilities/mac-fixture-reference/observations.jsonl) used a development fixture. |
+| macOS 27.2.1, shipping Safari 27.2 | At `c1c29d7`, independent MV3 and MV2 dynamic installations applied the marker on the ordinary page. Strict CSP blocked its inline stylesheet on both. Each installation echoed the pre-import message, then rejected both undeclared files on both pages. At `3ccc7da`, the declared control evaluated in the isolated world on both pages. The ordinary fixture qualified the comparison against the private control. The private UMD still failed. | [MV3 resource comparison](../evidence/safari-capabilities/mac-safari-27.2-3ccc7da/observations.jsonl). [Independent runs and package digests](../evidence/safari-capabilities/mac-safari-27.2-c1c29d7/observations.jsonl). The [shared-slot run](../evidence/safari-capabilities/mac-safari-27.2/observations.jsonl) used earlier packages. The [extension-off reference](../evidence/safari-capabilities/mac-fixture-reference/observations.jsonl) used a development fixture. |
 | iPhone Simulator Safari | NOT_RUN | Build evidence applies only to the wrapper. |
 | iPad Simulator Safari | NOT_RUN | Build evidence applies only to the wrapper. |
 | Physical iPhone Safari | NOT_RUN | No device, installation or provisioning authorization. |
@@ -77,6 +77,19 @@ MV2 ordinary marker samples 53–54 and 88–89 recorded swatch foreground `rgb(
 
 The corrected probe measures the two authorization races in deterministic tests. The offline ordered-manifest comparison reached public enable and disable and measured all three messaging phases with the audited UMD. The ordered UMD remains `NOT_RUN` on shipping Safari. Candidate rendering, resource reads and teardown on the independent dynamic installations still need a successful import. [Offline ordered comparison](../evidence/safari-capabilities/loading-controls/ordered-comparison.json)
 
+### 2.3 MV3 resource visibility at `3ccc7da`
+
+Shipping Safari 27.2 (build `22625.2.8.11.9`) ran two independently installed MV3 packages. Their manifests differ by one entry exposing `packaged-control.mjs` to `http://127.0.0.1/*`. All other staged bytes match. The package digests, fixture hashes, individual attempts and cleanup readbacks are in the [revision-bound observations](../evidence/safari-capabilities/mac-safari-27.2-3ccc7da/observations.jsonl).
+
+| Fixture | Control undeclared | Control declared | Audited UMD, undeclared in both |
+|---|---|---|---|
+| Ordinary light | URL resolved, import rejected with `TypeError` | Import resolved, module evaluated, isolated-world identity matched | URL resolved, import rejected with `TypeError` in each install |
+| Strict CSP | Rejected after a disconnect and enabled decision 11. Connection continuity through import completion was unverified | Isolated-world success on a connected, eligible reload | Same rejection in each install |
+
+Both extension-off fixtures and each denied ordinary fixture showed `rgb(24, 35, 50)` on `rgb(250, 250, 250)`. On each measured candidate document the pre-import message returned a promise and one receiver echoed it. The first strict treatment document disconnected during loading. Its trace records expired eligibility. A reload of the same tab produced decision 26, a successful same-world control and a refused UMD without a disconnect. The negative arm's strict retries are preserved separately, including one reload without an inspectable isolated context.
+
+The ordinary fixture isolates the declaration’s effect. On strict CSP, the declared control evaluated on a connected reload, but each measured negative document recorded a disconnect. The matched strict comparison remains inconclusive. The UMD has no public registration, enable, disable or post-import messaging result in this comparison. Its separate declared package requires an evaluation-time eligibility check and its own owner decision before a browser run. [Manifest diff and exposure](../../Probes/SafariCapabilities/mv3-resource-access.md)
+
 ## 3. Preliminary OS boundaries
 
 | Platform | Documented boundary for screening | Oldest observed working OS |
@@ -98,7 +111,7 @@ The [initial local run](../evidence/safari-capabilities/local-validation/observa
 
 | Issue checkbox | Technical evidence | Product qualification |
 |---|---|---|
-| 1. Platform surface | Two packaged manifests on Mac and iOS Simulator. The audited bundle forwarded messages but dropped the caller's promise after import and disable in the deterministic harness. Grant calibration, frame checks and redirects have deterministic controls. | Both independent Mac installations echoed the pre-import message. The strict fixture blocked inline marker CSS. Both fixtures rejected the control and UMD imports. Later Safari messaging, independent HTTPS grants, natural suspension, Private Browsing and Dock behavior remain open. |
+| 1. Platform surface | Two packaged manifests on Mac and iOS Simulator. The audited bundle forwarded messages but dropped the caller's promise after import and disable in the deterministic harness. Grant calibration, frame checks and redirects have deterministic controls. | Both independent Mac installations echoed the pre-import message. The strict fixture blocked inline marker CSS. At `3ccc7da` both fixtures admitted the scoped MV3 control and rejected the private UMD. Later Safari messaging, independent HTTPS grants, natural suspension, Private Browsing and Dock behavior remain open. |
 | 2. Eligibility and preservation | Decision-table, native-dark, renderer and first-party cancellation tests passed. The library's messaging limitation is reproducible in Node. | The Mac top-host grant pair passed. Fresh dark pages triggered preservation. Same-document site transitions and candidate-owned asynchronous rendering remain unqualified. |
 | 3. Preview and restoration | Scope inheritance, latest saved behavior, boundary invalidation, stale responses, lost editor and tab isolation have passing deterministic cases. | In the shared-slot run MV3 entered and discarded a preview at the same saved revision, and a denied reload preserved the MV2 fixture button. Both independent installs retained site colors on a fresh denied page. MV2 preview, the full navigation matrix and live restoration after revocation remain open. |
 | 4. Tab override, pause and commands | Tests exercise synthetic browser events, session identity, pause and editor commands. | Natural suspension, duplicated/restored tabs, restart persistence and shortcut conflicts need platform runs. |

@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import { createContext, runInContext, runInNewContext } from "node:vm";
 import { build } from "esbuild";
 import { DEFAULT_ORIGINS } from "../fixtures/origins.mjs";
-import { auditedFiles, stageExtensions } from "../scripts/build.mjs";
+import { auditedFiles, resourceReceipt, stageExtensions } from "../scripts/build.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const verify = promisify(execFile);
@@ -87,37 +87,69 @@ test("ordered manifests run an origin-checked preflight, and each variant retain
     assert.equal(digests.size, 4);
 });
 
-test("MV3 control access changes only the declaration for the inert module on the top fixture host", async t => {
+test("MV3 access stages change only the declared resources on the fixed fixture host", async t => {
     const buildRoot = join(root, ".build");
     await mkdir(buildRoot, {recursive: true});
-    const outputRoot = await mkdtemp(join(buildRoot, "control-access-"));
+    const outputRoot = await mkdtemp(join(buildRoot, "resource-access-"));
     t.after(() => rm(outputRoot, {recursive: true, force: true}));
-    const origins = {...DEFAULT_ORIGINS, top: "http://127.0.0.1:56712"};
-    await stageExtensions({mode: "control-access", origins, outputRoot});
-    assert.deepEqual(await readdir(outputRoot), ["mv3-control-access"]);
+    const origins = {top: "http://127.0.0.1:56712", frame: "http://localhost:56712",
+        resource: "http://127.0.0.1:56713", denied: "http://localhost:56713"};
+    const stages = [
+        {mode: "control-access", resources: ["packaged-control.mjs"]},
+        {mode: "umd-access", resources: ["packaged-control.mjs", "darkreader.js"]},
+    ];
     await stageExtensions({mode: "dynamic", origins, outputRoot});
-    const positive = join(outputRoot, "mv3-control-access");
-    const negative = join(outputRoot, "mv3");
-    const manifest = await readJSON(join(positive, "extension/manifest.json"));
-    const baseline = await readJSON(join(negative, "extension/manifest.json"));
-    assert.equal(baseline.web_accessible_resources, undefined);
-    assert.deepEqual(manifest, {...baseline, web_accessible_resources: [
-        {resources: ["packaged-control.mjs"], matches: ["http://127.0.0.1/*"]},
-    ]});
-    const compare = await readJSON(join(positive, "resources.sha256.json"));
-    const reference = await readJSON(join(negative, "resources.sha256.json"));
-    const {"manifest.json": positiveManifest, ...positiveFiles} = compare.files;
-    const {"manifest.json": negativeManifest, ...negativeFiles} = reference.files;
-    assert.notEqual(positiveManifest, negativeManifest);
-    assert.deepEqual(positiveFiles, negativeFiles);
-    assert.equal(positiveFiles["darkreader.js"], auditedFiles["darkreader.js"]);
-    await verify(process.execPath, [join(root, "scripts/verify-wrapper.mjs"), "mv3-control-access",
-        positive, join(positive, "extension")]);
+    let previous = join(outputRoot, "mv3");
+    assert.equal((await readJSON(join(previous, "extension/manifest.json"))).web_accessible_resources, undefined);
+    const outputs = ["mv2", "mv3"];
+    for (const {mode, resources} of stages) {
+        const variant = `mv3-${mode}`;
+        await stageExtensions({mode, origins, outputRoot});
+        outputs.push(variant);
+        assert.deepEqual((await readdir(outputRoot)).sort(), outputs);
 
-    for (const override of [{top: "https://example.test"}, {frame: "https://example.test"},
-        {resource: "https://127.0.0.1"}, {denied: "http://[::1]:56713"}]) {
-        await assert.rejects(stageExtensions({mode: "control-access", origins: override, outputRoot}),
-            /loopback fixture hosts/);
+        const staged = join(outputRoot, variant);
+        const extension = join(staged, "extension");
+        const baseline = await readJSON(join(previous, "extension/manifest.json"));
+        const manifest = await readJSON(join(extension, "manifest.json"));
+        assert.deepEqual(manifest, {...baseline, web_accessible_resources: [
+            {resources, matches: ["http://127.0.0.1/*"]},
+        ]});
+        const reference = await readJSON(join(previous, "resources.sha256.json"));
+        const receipt = await readJSON(join(staged, "resources.sha256.json"));
+        const {"manifest.json": previousManifest, ...previousFiles} = reference.files;
+        const {"manifest.json": currentManifest, ...currentFiles} = receipt.files;
+        assert.notEqual(currentManifest, previousManifest);
+        assert.deepEqual(currentFiles, previousFiles);
+        assert.equal(currentFiles["darkreader.js"], auditedFiles["darkreader.js"]);
+        await verify(process.execPath, [join(root, "scripts/verify-wrapper.mjs"), variant, staged, extension]);
+
+        for (const override of [{top: "http://localhost:56712"}, {frame: "https://example.test"},
+            {resource: "https://127.0.0.1"}, {denied: "http://[::1]:56713"}]) {
+            await assert.rejects(stageExtensions({mode, origins: override, outputRoot}), /loopback fixture hosts/);
+        }
+        previous = staged;
+    }
+
+    const variant = "mv3-umd-access";
+    const staged = join(outputRoot, variant), extension = join(staged, "extension");
+    const verifyArgs = [join(root, "scripts/verify-wrapper.mjs"), variant, staged, extension];
+    // Recalculate the receipt after each change to test checks independent of the receipt.
+    for (const [name, change, expected] of [
+        ["packaged-control.mjs", "remove", /Missing declared resource: packaged-control.mjs/],
+        ["darkreader.js", "remove", /Missing declared resource: darkreader.js/],
+        ["DarkReader-LICENSE.txt", "remove", /Packaged license differs from the audited file/],
+        ["DarkReader-LICENSE.txt", "replace", /Packaged license differs from the audited file/],
+        ["darkreader.js", "replace", /Packaged UMD differs from the audited file/],
+    ]) {
+        const path = join(extension, name);
+        const original = await readFile(path);
+        if (change === "remove") await rm(path);
+        else await writeFile(path, "changed");
+        const receipt = {variant, mode: "dynamic", ...await resourceReceipt(extension)};
+        await writeFile(join(staged, "resources.sha256.json"), JSON.stringify(receipt));
+        await assert.rejects(verify(process.execPath, verifyArgs), expected);
+        await writeFile(path, original);
     }
 });
 
