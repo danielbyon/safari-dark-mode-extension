@@ -1,6 +1,8 @@
 # Document-owned constructable marker
 
-The proposed marker owns one sheet in a document’s shared list. Its effect in Safari under the strict fixture’s CSP remains unmeasured. In the earlier Mac run, the existing `<style>` marker changed the ordinary page in both manifest variants. On the strict page Safari reported an inline-style refusal and the root kept its site colors. The fixture’s own constructed sheet targets a shadow root. [Mac observations at `c1c29d7`](../../docs/evidence/safari-capabilities/mac-safari-27.2-c1c29d7/observations.jsonl) · [Fixture mutation](fixtures/page.js)
+The proposed marker owns one sheet in a document’s shared list. At the time of the offline assessment (`2e1ed19`), its effect under the strict fixture’s CSP was unmeasured. In the earlier Mac run, the existing `<style>` marker changed the ordinary page in both manifest variants. On the strict page Safari reported an inline-style refusal and the root kept its site colors. The fixture’s own constructed sheet targets a shadow root. [Mac observations at `c1c29d7`](../../docs/evidence/safari-capabilities/mac-safari-27.2-c1c29d7/observations.jsonl) · [Fixture mutation](fixtures/page.js)
+
+Safari 27.2 subsequently applied and removed the document-owned marker on both fixtures at `17bf01b`. The strict fixture retained its site colors during the inline control. [Paired Mac measurements](../../docs/evidence/safari-capabilities/mac-safari-27.2-17bf01b/observations.jsonl)
 
 ## 1. Ownership and limits
 
