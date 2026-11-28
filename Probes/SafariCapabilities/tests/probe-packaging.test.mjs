@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -85,6 +85,40 @@ test("ordered manifests run an origin-checked preflight, and each variant retain
         }
     }
     assert.equal(digests.size, 4);
+});
+
+test("MV3 control access changes only the declaration for the inert module on the top fixture host", async t => {
+    const buildRoot = join(root, ".build");
+    await mkdir(buildRoot, {recursive: true});
+    const outputRoot = await mkdtemp(join(buildRoot, "control-access-"));
+    t.after(() => rm(outputRoot, {recursive: true, force: true}));
+    const origins = {...DEFAULT_ORIGINS, top: "http://127.0.0.1:56712"};
+    await stageExtensions({mode: "control-access", origins, outputRoot});
+    assert.deepEqual(await readdir(outputRoot), ["mv3-control-access"]);
+    await stageExtensions({mode: "dynamic", origins, outputRoot});
+    const positive = join(outputRoot, "mv3-control-access");
+    const negative = join(outputRoot, "mv3");
+    const manifest = await readJSON(join(positive, "extension/manifest.json"));
+    const baseline = await readJSON(join(negative, "extension/manifest.json"));
+    assert.equal(baseline.web_accessible_resources, undefined);
+    assert.deepEqual(manifest, {...baseline, web_accessible_resources: [
+        {resources: ["packaged-control.mjs"], matches: ["http://127.0.0.1/*"]},
+    ]});
+    const compare = await readJSON(join(positive, "resources.sha256.json"));
+    const reference = await readJSON(join(negative, "resources.sha256.json"));
+    const {"manifest.json": positiveManifest, ...positiveFiles} = compare.files;
+    const {"manifest.json": negativeManifest, ...negativeFiles} = reference.files;
+    assert.notEqual(positiveManifest, negativeManifest);
+    assert.deepEqual(positiveFiles, negativeFiles);
+    assert.equal(positiveFiles["darkreader.js"], auditedFiles["darkreader.js"]);
+    await verify(process.execPath, [join(root, "scripts/verify-wrapper.mjs"), "mv3-control-access",
+        positive, join(positive, "extension")]);
+
+    for (const override of [{top: "https://example.test"}, {frame: "https://example.test"},
+        {resource: "https://127.0.0.1"}, {denied: "http://[::1]:56713"}]) {
+        await assert.rejects(stageExtensions({mode: "control-access", origins: override, outputRoot}),
+            /loopback fixture hosts/);
+    }
 });
 
 test("the ordered loader observes preflight without requesting, registering or enabling a UMD", async () => {

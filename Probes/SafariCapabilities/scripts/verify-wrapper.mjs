@@ -7,13 +7,21 @@ const [variant, staged, packaged] = process.argv.slice(2);
 const receipt = JSON.parse(await readFile(join(staged, "resources.sha256.json"), "utf8"));
 assert.equal(receipt.variant, variant);
 const manifest = JSON.parse(await readFile(join(packaged, "manifest.json"), "utf8"));
+const controlAccess = variant === "mv3-control-access";
 const ordered = variant.endsWith("-ordered-preflight");
 const mode = ordered ? "ordered-preflight" : "dynamic";
 assert.equal(receipt.mode, mode);
-assert.equal(variant, `mv${manifest.manifest_version}${ordered ? "-ordered-preflight" : ""}`);
+if (controlAccess) {
+    assert.equal(manifest.manifest_version, 3);
+    assert.deepEqual(manifest.web_accessible_resources, [
+        {resources: ["packaged-control.mjs"], matches: ["http://127.0.0.1/*"]},
+    ]);
+} else {
+    assert.equal(variant, `mv${manifest.manifest_version}${ordered ? "-ordered-preflight" : ""}`);
+    assert.equal(manifest.web_accessible_resources, undefined);
+}
 assert.deepEqual(manifest.content_scripts.map(entry => entry.js),
     [ordered ? ["ordered-preflight.js", "content.js"] : ["content.js"]]);
-assert.equal(manifest.web_accessible_resources, undefined);
 const files = {};
 for (const name of Object.keys(receipt.files).sort()) {
     const bytes = await readFile(join(packaged, name));
