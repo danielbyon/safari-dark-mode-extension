@@ -2,6 +2,8 @@
 
 These cases measure the behaviors specified in the [feasibility plan](technical-feasibility.md), [candidate audit](rendering-candidate-audit.md) and [comparison protocol](rendering-comparison-protocol.md). Build the probe and start its fixtures with the [operator instructions](../../Probes/SafariCapabilities/README.md). Run the marker first and repeat candidate-sensitive cases with the audited library. Record one observation per variant, environment and condition.
 
+The [remaining Issue #3 acceptance matrix](issue-3-remaining-acceptance.md) identifies which requirements the independent marker can measure and which still depend on a rendering engine or a separate platform run.
+
 ## 1. Evidence by platform
 
 `NOT_RUN` means no qualifying observation exists for the stated combination. `LIMITED` requires a demonstrated restriction, `UNAVAILABLE` a verified missing capability, and `SUPPORTED` a successful run with its controls. A failed prerequisite makes a dependent observation inconclusive. A package build proves packaging. Deterministic tests prove behavior for the supplied inputs. Neither establishes how Safari dispatches events or enforces a user's grants.

@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Marker measurement</title>
+<h1>Marker measurement</h1>
+<p id="status" role="status">Connecting…</p>
+<fieldset><legend>Website permission calibration</legend>
+<label>Fixture role <select id="role"><option value="top">Top (127.0.0.1)</option><option value="frame">Frame (localhost)</option></select></label>
+<button type="button" id="deny">Compare Deny</button>
+<button type="button" id="allow">Compare Allow</button>
+<button type="button" id="ask">Compare Ask</button>
+<p><output id="grants"></output></p>
+<output id="calibration"></output>
+</fieldset>
+<fieldset><legend>Marker activation</legend>
+<button type="button" id="tab-on">Enable for this tab</button>
+<button type="button" id="tab-restore">Restore tab default</button>
+<label><input type="checkbox" id="pause" disabled>Pause everywhere</label>
+</fieldset>
+<script src="marker-popup.js"></script>
+</html>

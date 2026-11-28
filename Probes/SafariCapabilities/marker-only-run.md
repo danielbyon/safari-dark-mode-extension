@@ -1,0 +1,37 @@
+# Mac Safari marker measurement
+
+This trial measures computed colors and sheet ownership in a disposable regular Safari profile. One MV3 package supplies both the constructed marker and the inline reference. The fixture samples the document from the page; the extension independently records its decisions, writes and removals. The [remaining acceptance matrix](../../docs/plans/issue-3-remaining-acceptance.md) lists the other obligations.
+
+## 1. Identify the package and fixture
+
+From this probe directory with the locked dependencies installed, run:
+
+```sh
+export SAFARI_PROBE_ORIGINS='{"top":"http://127.0.0.1:56712","frame":"http://localhost:56712","resource":"http://127.0.0.1:56713","denied":"http://localhost:56713"}'
+npm run package:marker-only
+```
+
+Compare `.build/mv3-marker-only/resources.sha256.json` with the receipt for the candidate. Select `.build/mv3-marker-only/extension` in Safari's temporary-extension chooser. That directory contains `manifest.json` at its root. Start the loopback fixture with `npm run fixtures` in the same environment for the browser measurement.
+
+Use the same four loopback origins for the package and server. The top and frame listeners use port 56712. The resource and denied roles use port 56713. The roles resolve to 127.0.0.1 and localhost respectively. Safari's website grant may apply across ports. The probe independently checks its configured origins. Keep website access at Ask for unrelated hosts.
+
+Record the Safari and OS build, the verified package fingerprint, hashes of the served HTML, script and site CSS, and the strict response's CSP header. Compare fresh top-level documents at `/page.html?theme=light&inventory=1` and the same path with `&csp=strict`. Add `&marker=inline` to either for the inline reference. Ordinary and strict HTML bodies must match within each arm. Keep the fixture's CSP intact.
+
+| Measurement input | SHA-256 |
+|---|---|
+| Five packaged extension resources, sorted filename/digest receipt | `7a73c023dad4ab0cf04bb0ea7c32cfd8dc6bbe62435d75d0eebd4261d424b17c` |
+| Archive, manifest at its root (19,458 bytes) | `a7f4176dc26cd3b7ef2a7b62c058cbd2f0b95788f4e2efd722916d64b66b52c9` |
+| Inventory HTML, all four arms | `4fcc2d0f1aa69026bdc3fab5c3ffc72776a42e8e3dc1caf1b7e6dafe716de1ec` |
+| Site inventory script | `ea01d354460a4c0fb5c4512310a30167be6366e6d604c3e1505ac1724cb9296b` |
+| Light root stylesheet | `e1f4c1638175eff7f3f9dcd387c317a9963788a2bd79a903ea38157a32be6eac` |
+| Strict response CSP value | `5704f85f392cc79e7391ab258224b353721c8eaca4345a6b6c431420ccb283c4` |
+
+## 2. Compare the controls
+
+1. Use the lab window. Record the profile activation state and zero initial grants. The earlier temporary Personal activation remains in the [run history](../../docs/evidence/safari-capabilities/mac-safari-27.2-3ccc7da/observations.jsonl). Work only on fixture tabs. Record extension-off root colors and the site swatch in ordinary and strict documents.
+2. Load the verified extension directory. After installation and before any grant, recheck activation for every profile and the initial website rows. Confirm the disposable profile is active. The owner permits Personal activation during this fixture-only run. Leave its windows and website grants alone. Grant the localhost reference host only, and open its fixture in a reference tab. Set the top host (127.0.0.1) to Deny. Verify the selected website row and capture the denied top page's colors. If it has no content context, record that separately. In the **reference tab** popup choose the **top** fixture role and **Compare Deny**. Expect observed false. Set the top host to Allow, verify the selected row again, return to the same reference tab and choose **Compare Allow** for **top**. Expect observed true and qualified true. Repeat both comparisons if the background restarts. Discard conclusions that rely on an unqualified grant.
+3. Open a fresh **top-host** fixture tab for each positive arm. In that tab select **Pause everywhere** and **Enable for this tab**. Record appearance, unpause, wait for the current decision and settled styles, then record again. The light root must start at foreground `rgb(24, 35, 50)`, background `rgb(250, 250, 250)`. A working marker changes both to `rgb(224, 244, 255)` and `rgb(24, 26, 27)`. An inline node or an adopted sheet alone proves only insertion. On each inline arm pause again, record settled root colors and the style-element count, and verify removal of the node. If CSP refused the rule, unchanged colors and successful node removal are separate observations. Preserve console CSP classifications separately.
+4. On each constructed arm, verify the site's original A and B, then the added M by reference. Choose **Add C and reorder**. The site must report `[B,M,C,A]`. B initially makes the swatch green (`#26734d`); A now makes it blue (`#184674`) and C supplies its background (`#f5db91`). Pause and choose **Record appearance and sheets** twice. Before reloading, read `safariProbeObservations()` in the extension content world. Capture the two `marker-removal` rows, matched by generation and revision, with pass 1 changing membership from 1 to 0 and pass 2 from 0 to 0. Pair those rows with the page samples to verify the order `[B,C,A]`, both site swatch colors, and the restored root colors. A replacement sheet reported as “other” cannot establish identity. In the inline arm, the adoption list contains site sheets only.
+5. In a fresh eligible constructed document, choose **Switch site to a new dark sheet**. Record the later native-dark report, marker removal and the site's dark root. If the extension has already observed the change it must reject an older enabled decision. Browser-side revocation still depends on delivery. Record elapsed observation time rather than treating polling as immediate. Reload the same URL while paused and check the new document's baseline and site sheets. Deterministic replay covers obsolete delivery; a reload alone cannot prove Safari delivered a stale message.
+
+If the ordinary positive control fails, capture the first failing phase. Withhold strict-CSP and restoration conclusions that need that control. Stop on unintended host access, writes outside the trial, or loss of fixture identity. Retain only sanitized phase, color, order and membership records. Restore the fixture grants and remove the temporary extension and lab profile. Stop only the fixture listeners started for the run. Leave the unsigned-extension preference as the owner directed.

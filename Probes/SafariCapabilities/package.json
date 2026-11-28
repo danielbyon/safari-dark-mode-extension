@@ -10,6 +10,7 @@
     "build": "node scripts/build.mjs",
     "build:control-access": "node scripts/build.mjs control-access",
     "build:umd-access": "node scripts/build.mjs umd-access",
+    "build:marker-only": "node scripts/marker-only.mjs",
     "build:ordered": "node scripts/build.mjs ordered-preflight",
     "lint": "biome lint extension fixtures scripts tests",
     "typecheck": "tsc --noEmit",
@@ -20,6 +21,7 @@
     "package": "bash scripts/package-macos-ios.sh",
     "package:control-access": "bash scripts/package-macos-ios.sh control-access",
     "package:umd-access": "bash scripts/package-macos-ios.sh umd-access",
+    "package:marker-only": "npm run build:marker-only && bash scripts/package-macos-ios.sh marker-only",
     "package:ordered": "bash scripts/package-macos-ios.sh ordered-preflight"
   },
   "devDependencies": {

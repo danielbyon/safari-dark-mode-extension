@@ -13,6 +13,8 @@ import { parseOrigins, RESOURCE_PATHS } from "./origins.mjs";
 const asset = (name) => readFileSync(new URL(name, import.meta.url), "utf8");
 const pages = { page: asset("page.html"), frame: asset("frame.html") };
 const script = asset("page.js");
+const markerPage = asset("marker-inventory.html");
+const markerScript = asset("marker-inventory.js");
 const site = asset("site.css");
 const resource = asset("resource.css");
 const themes = {
@@ -187,6 +189,10 @@ export function createFixtureHandler(overrides) {
     if (path === "/site.css") return send(response, 200, "text/css", site);
     if (path === "/site-update.css") return send(response, 200, "text/css", `${site}\n.dynamic-sample { border-bottom: 2px solid currentColor; }`);
     if (path === "/page.js") return send(response, 200, "text/javascript", script);
+    if (path === "/marker-inventory.js") return send(response, 200, "text/javascript", markerScript);
+    if (path === "/page.html" && url.searchParams.get("inventory") === "1") {
+      return send(response, 200, "text/html; charset=utf-8", markerPage);
+    }
     if (path === "/frame.html" || ["/", "/page.html", "/next/page.html", "/private/page.html"].includes(path)) {
       return send(response, 200, "text/html; charset=utf-8", renderPage(url, origins, origin, path === "/frame.html"));
     }

@@ -2,7 +2,7 @@
 
 The marker adds one removable style to a controlled page. The candidate configuration runs the audited Dark Reader bundle against the same fixture. Use the [capability matrix](../../docs/plans/safari-capability-matrix.md) for procedures, controls and expected outcomes.
 
-The [MV3 resource comparison](mv3-resource-access.md) measured a fixture-scoped declaration. The [deferred private bundle](private-deferred-feasibility.md) and [document-owned marker](constructable-marker.md) are offline investigations. The proposed follow-up requires separate owner authorization. The [loading and marker controls](mac-loading-controls.md) document the earlier independent installations, messaging phases and strict-CSP comparison.
+The [MV3 resource comparison](mv3-resource-access.md) measured a fixture-scoped declaration. The [deferred private bundle](private-deferred-feasibility.md) remains an offline experiment. The [Mac marker procedure](marker-only-run.md) uses a separate MV3 package containing only first-party probe code. Its [ownership assessment](constructable-marker.md) describes the CSSOM assumptions under test. The [loading and marker controls](mac-loading-controls.md) document the earlier independent installations, messaging phases and strict-CSP comparison.
 
 ## 1. Build
 

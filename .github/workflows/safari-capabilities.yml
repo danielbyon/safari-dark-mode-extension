@@ -29,3 +29,4 @@ jobs:
       - run: npm run package:control-access
       - run: npm run build:umd-access
       - run: npm run package:umd-access
+      - run: npm run package:marker-only
