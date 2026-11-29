@@ -40,10 +40,11 @@ test("the private content bundle gates the audited factory on the latest locally
             assert.equal(run.end.nativeListeners, Number(initialized));
             assert.equal(run.afterDecision.registrations, Number(registered));
             assert.equal(run.afterDecision.fallback, false);
-            assert.equal(run.afterApply.fallback, enables > 0);
-            assert.equal(run.afterApply.activeObservers, enables ? 2 : 1);
-            assert.equal(run.end.fallback, revokedDuringAttempt);
-            assert.equal(run.end.activeObservers, revokedDuringAttempt ? 2 : 1);
+            const remainsActive = enables > 0 && !revokedDuringAttempt;
+            assert.equal(run.afterApply.fallback, remainsActive);
+            assert.equal(run.afterApply.activeObservers, remainsActive ? 2 : 1);
+            assert.equal(run.end.fallback, false);
+            assert.equal(run.end.activeObservers, 1);
             assert.deepEqual(run.createdElements, initialized ? (enables ? ["div", "style"] : ["div"]) : []);
             const observed = event => run.events.filter(row => row.event === event);
             assert.deepEqual(observed("deferred-initialized").map(row => row.enabled), initialized ? [false] : []);
@@ -87,15 +88,18 @@ test("the private content bundle gates the audited factory on the latest locally
     assert.equal(revoked.afterNestedRevocation.activeObservers, 1);
     assert.equal(revoked.end.authority, "revoked");
     const attempt = revoked.events.findIndex(row => row.event === "candidate-enable-attempt");
-    const applied = revoked.events.findIndex(row => row.event === "render-effects" && row.source === "after-apply");
-    const boundary = revoked.events.slice(attempt, applied + 1);
-    assert.deepEqual(boundary.map(row => row.event), [
-        "candidate-enable-attempt", "content-decision", "candidate-disabled", "ordinary-message",
-        "render-effects", "candidate-enabled", "render-effects",
-    ]);
-    const [start, denial, disabled, echo, teardown, enabled, afterApply] = boundary;
-    assert.deepEqual([start.revision, denial.revision, denial.enabled], [1, 2, false]);
-    assert.deepEqual([disabled.enabled, echo.phase, teardown.source, teardown.eligible],
-        [false, "after-disable", "after-teardown", false]);
-    assert.deepEqual([enabled.revision, enabled.enabled, afterApply.eligible], [1, true, false]);
+    // Revocation changes authority during the synchronous enable call. Cleanup
+    // runs as soon as that write returns, even if the engine briefly became active.
+    const boundary = revoked.events.slice(attempt);
+    const admission = boundary.filter(row => row.event === "content-decision");
+    assert.deepEqual(admission.map(row => [row.revision, row.enabled]), [[2, false]]);
+    const effects = boundary.filter(row => ["candidate-enable-attempt", "candidate-enabled", "candidate-disabled"].includes(row.event));
+    assert.deepEqual(effects.map(row => row.event), ["candidate-enable-attempt", "candidate-enabled", "candidate-disabled"]);
+    assert.deepEqual([effects[0].revision, effects[1].revision, effects[1].enabled, effects[2].enabled], [1, 1, true, false]);
+    assert.ok(boundary.indexOf(effects[0]) < boundary.indexOf(admission[0]));
+    assert.ok(boundary.indexOf(admission[0]) < boundary.indexOf(effects[1]));
+    const teardown = boundary.findLast(row => row.event === "render-effects");
+    assert.deepEqual([teardown?.source, teardown?.eligible], ["after-teardown", false]);
+    assert.ok(boundary.indexOf(teardown) > boundary.indexOf(effects[2]));
+    assert.equal(phases(revoked).at(-1), "after-disable");
 });
