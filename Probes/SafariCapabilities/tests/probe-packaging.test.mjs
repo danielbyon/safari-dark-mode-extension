@@ -1,3 +1,4 @@
+import { documentPortFixture } from "../scripts/document-port-fixture.mjs";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
@@ -18,9 +19,8 @@ const readJSON = async path => JSON.parse(await readFile(path, "utf8"));
 // content bundle that still takes the old direct-import path.
 async function checkOrderedContent(directory, scripts) {
     const sent = [], requested = [];
-    let deliver;
-    const port = {postMessage: message => sent.push(message), onDisconnect: {addListener() {}},
-        onMessage: {addListener: handler => { deliver = handler; }}};
+    const worker = documentPortFixture(message => sent.push(message));
+    const {deliver} = worker;
     const win = new EventTarget();
     win.top = win;
     const doc = Object.assign(new EventTarget(), {readyState: "complete", styleSheets: [],
@@ -28,9 +28,10 @@ async function checkOrderedContent(directory, scripts) {
     const realm = createContext({window: win, document: doc, location: new URL(`${DEFAULT_ORIGINS.top}/page.html`),
         crypto, performance, AbortController, setInterval() {}, MutationObserver: class {observe() {} takeRecords() {return [];}},
         matchMedia: () => ({matches: false, addListener() {}}),
-        browser: {runtime: {connect: () => port, getURL: name => {requested.push(name); return "";}}},
+        browser: {runtime: {connect: worker.connect, sendMessage: worker.register, getURL: name => {requested.push(name); return "";}}},
     });
     for (const script of scripts) runInContext(await readFile(join(directory, script), "utf8"), realm);
+    await worker.settle();
     const inputRevision = sent.findLast(message => message.type === "report").inputRevision;
     deliver({type: "decision", revision: 1, inputRevision, enabled: true, privileged: true, renderer: "candidate"});
     assert.deepEqual(requested, []);

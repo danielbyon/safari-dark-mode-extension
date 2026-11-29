@@ -1,11 +1,12 @@
 import { fixtureOrigins } from "./fixture-config.ts";
 import { captureNativeDark, type NativeAppearance } from "./native-dark.ts";
+import { createReceiverBinding, receiverToken } from "./receiver-binding.ts";
 
 type Port = browser.runtime.Port;
 type Fields = Record<string, string | number | boolean | null>;
 type Sample = {event: string; ms: number; fields: Fields};
 type Grant = {port: Port; revision: number; inputRevision: number; generation: number};
-type Decision = {type: string; instance: string; revision: number; inputRevision: number; enabled: boolean; renderer: string};
+type Decision = {type: string; revision: number; inputRevision: number; enabled: boolean; renderer: string};
 type Owner = {doc: Document; grant: Grant} & ({sheet: CSSStyleSheet} | {node: HTMLStyleElement});
 const foreground = "rgb(224, 244, 255)";
 const background = "rgb(24, 26, 27)";
@@ -45,10 +46,11 @@ function errorClass(error: unknown) {
 }
 
 function start(doc: Document) {
-    const registration = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, "0")).join("");
+    const registration = receiverToken();
     const media = matchMedia("(prefers-color-scheme: dark)");
     const samples: Sample[] = [];
     let port: Port | undefined;
+    let binding: ReturnType<typeof createReceiverBinding> | undefined;
     let url = location.href;
     let parked = false;
     let generation = 0;
@@ -65,24 +67,24 @@ function start(doc: Document) {
     (globalThis as typeof globalThis & {safariProbeObservations?: () => Sample[]}).safariProbeObservations =
         () => samples.map(row => ({...row, fields: {...row.fields}}));
 
-    function post(message: unknown) {
-        const current = port;
-        if (!current) return;
-        try { current.postMessage(message); }
-        catch {
-            // A send can fail before onDisconnect arrives, or after a nested callback opened a new port.
-            if (port === current) dropPort();
-        }
+    function post(message: object) {
+        binding?.send(message);
     }
-    function trace(event: string, fields: Fields = {}) {
+    function recordLocal(event: string, fields: Fields) {
         const ms = Math.round(performance.now());
         samples.push({event, ms, fields});
         if (samples.length > 256) samples.shift();
+        return ms;
+    }
+    function trace(event: string, fields: Fields = {}) {
+        const ms = recordLocal(event, fields);
         post({type: "trace", event, fields: {ms, ...fields}});
     }
 
     function dropPort(close = true) {
         const previous = port;
+        binding?.close();
+        binding = undefined;
         port = undefined;
         retired = undefined;
         wanted = undefined;
@@ -104,7 +106,7 @@ function start(doc: Document) {
             connect();
             return false;
         }
-        if (!port || !ready) return false;
+        if (!binding?.ready || !port || !ready) return false;
         const pending = [...doc.querySelectorAll<HTMLLinkElement>('link[rel~="stylesheet"]')].some(link => !link.disabled && !link.sheet);
         if (!native && pending && doc.readyState !== "complete") return false;
         const sheets = [...doc.styleSheets, ...(doc.adoptedStyleSheets ?? [])].filter(sheet =>
@@ -218,21 +220,44 @@ function start(doc: Document) {
     function connect() {
         if (port || parked || document !== doc || !fixture()) return;
         url = location.href;
+        const connection = receiverToken();
         let active: Port;
-        try { active = browser.runtime.connect({name: "probe-document"}); }
+        try { active = browser.runtime.connect({name: `probe-document:${connection}`}); }
         catch { trace("document-port-unavailable"); return; }
         port = active;
         reportedRevision = 0;
         let last = -1;
-        let instance: string | undefined;
+        const receiver = createReceiverBinding(registration, connection, {
+            register: request => browser.runtime.sendMessage(request),
+            post: message => active.postMessage(message),
+            onFailure() { if (port === active) dropPort(); },
+            onReady() {
+                if (port !== active) return;
+                trace("injected", {readyState: doc.readyState, top: window === window.top});
+                if (port !== active) return;
+                if (location.href !== url || doc !== document || parked) {
+                    refresh();
+                    return;
+                }
+                observer.observe(doc, {subtree: true, childList: true, characterData: true, attributes: true});
+                refresh(true);
+            },
+            onForeign(message) {
+                const type = message.type === "decision" || message.type === "read-result" ? message.type : "other";
+                const fields: Fields = {type};
+                if (typeof message.revision === "number" && Number.isSafeInteger(message.revision)) fields.revision = message.revision;
+                recordLocal("foreign-delivery-rejected", fields);
+            },
+        });
+        binding = receiver;
         active.onMessage.addListener(raw => {
+            if (port !== active || !receiver.accept(raw)) return;
             const message = raw as Decision;
-            if (port !== active || message?.type !== "decision" || typeof message.instance !== "string" ||
+            if (message.type !== "decision" ||
                 typeof message.enabled !== "boolean" ||
                 !Number.isSafeInteger(message.revision) || message.revision <= last) return;
             if (message.enabled && (!refresh() || !reportedRevision || message.inputRevision !== inputRevision || reportedRevision !== inputRevision)) return;
-            if (port !== active || message.revision <= last || (instance !== undefined && instance !== message.instance)) return;
-            instance = message.instance;
+            if (port !== active || message.revision <= last) return;
             last = message.revision;
             if (message.enabled && message.renderer === "marker") {
                 // Fixed Graphite CSS is identical across eligible decisions. Reattaching a
@@ -250,16 +275,6 @@ function start(doc: Document) {
             dropPort(false);
             trace("document-disconnected");
         });
-        post({type: "hello", registration});
-        if (port !== active) return;
-        trace("injected", {readyState: doc.readyState, top: window === window.top});
-        if (port !== active) return;
-        if (location.href !== url || doc !== document || parked) {
-            refresh();
-            return;
-        }
-        observer.observe(doc, {subtree: true, childList: true, characterData: true, attributes: true});
-        refresh(true);
     }
 
     const observer = new MutationObserver(() => refresh());

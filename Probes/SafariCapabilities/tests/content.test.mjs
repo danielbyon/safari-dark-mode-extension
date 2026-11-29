@@ -1,3 +1,4 @@
+import { documentPortFixture } from "../scripts/document-port-fixture.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { FrameRenderer } from "../extension/renderer.ts";
@@ -9,21 +10,13 @@ test("the document port applies only current decisions, including while the pack
     const imported = Promise.withResolvers();
     const dispatched = Promise.withResolvers();
     const enabled = Promise.withResolvers();
-    let deliver;
-    let disconnect;
+    const worker = documentPortFixture(message => {
+        sent.push(message);
+        if (message.event === "candidate-enabled") enabled.resolve();
+    });
+    const {deliver} = worker;
     const runtime = {
-        connect({ name }) {
-            assert.equal(name, "probe-document");
-            const port = {
-                onMessage: { addListener(handler) { deliver = handler; } },
-                onDisconnect: { addListener(handler) { disconnect = handler; port.disconnect = handler; } },
-                postMessage(message) {
-                    sent.push(message);
-                    if (message.event === "candidate-enabled") enabled.resolve();
-                },
-            };
-            return port;
-        },
+        connect: worker.connect,
         getURL(path) {
             if (path === "packaged-control.mjs") return new URL("../extension/packaged-control.mjs", import.meta.url).href;
             assert.equal(path, "darkreader.js");
@@ -55,7 +48,7 @@ test("the document port applies only current decisions, including while the pack
     let mutate;
     const globals = {
         location: new URL("http://127.0.0.1:8787/page.html"), document: doc, window: win, chrome: win.chrome,
-        browser: { runtime }, matchMedia: () => ({ matches: false, addListener() {} }),
+        browser: { runtime: {...runtime, sendMessage: worker.register} }, matchMedia: () => ({ matches: false, addListener() {} }),
         MutationObserver: class { constructor(callback) { mutate = callback; } observe() {} takeRecords() { return []; } },
     };
     Object.assign(globalThis, globals);
@@ -74,16 +67,17 @@ test("the document port applies only current decisions, including while the pack
         register.call(this, candidate);
     });
     await import("../extension/content.ts");
+    await worker.settle();
     const decision = (revision, overrides) => ({
         type: "decision", instance: "test", revision, inputRevision: sent.findLast(m => m.type === "report").inputRevision,
         reason: "active", enabled: true, privileged: false, fix: true,
         renderer: "marker", appearance: { mode: "adaptive", theme: "graphite", brightness: 100, linkColor: "#336699" },
         ...overrides,
     });
-    const registration = sent.find(message => message.type === "hello").registration;
+    const registration = sent.find(message => message.type === "ready").registration;
     assert.match(registration, /^[a-f0-9]{32}$/);
     assert.deepEqual(sent.find(message => message.type === "report"), {
-        type: "report", inputRevision: 1, nativeDark: "light", systemDark: false,
+        ...worker.links[0].authority, type: "report", inputRevision: 1, nativeDark: "light", systemDark: false,
     });
     deliver(decision(1));
     assert.equal(styles.size, 1);
@@ -109,7 +103,7 @@ test("the document port applies only current decisions, including while the pack
     const url = "http://127.0.0.1:8788/css/opaque.css";
     const first = hook(url);
     const request = sent.filter(message => message.type === "read").at(-1);
-    assert.deepEqual(request, { type: "read", revision: 5, id: request.id, url });
+    assert.deepEqual(request, { ...worker.links[0].authority, type: "read", revision: 5, id: request.id, url });
     deliver({ type: "read-result", revision: 6, id: request.id, ok: true, css: "wrong revision" });
     deliver({ type: "read-result", revision: 5, id: request.id, ok: true, css: "p {}" });
     assert.equal(await (await first).text(), "p {}");
@@ -134,30 +128,34 @@ test("the document port applies only current decisions, including while the pack
     mutate([{ target: { nodeType: 1, closest: () => null }, attributeName: "data-darkreader-mode" }]);
     assert.equal(sent.filter(message => message.event === "candidate-dom-mutation").at(-1).fields.eligible, false);
 
-    const oldDeliver = deliver;
+    const oldDeliver = worker.links[0].deliver;
     globalThis.location.hash = "next";
     win.dispatchEvent(new Event("hashchange"));
-    assert.equal(sent.filter(message => message.type === "hello").length, 2);
-    assert.equal(sent.filter(message => message.type === "hello").at(-1).registration, registration);
+    await worker.settle();
+    assert.equal(sent.filter(message => message.type === "ready").length, 2);
+    assert.equal(sent.filter(message => message.type === "ready").at(-1).registration, registration);
     oldDeliver(decision(100));
     assert.equal(styles.size, 0);
     deliver(decision(8));
     assert.equal(styles.size, 1);
-    disconnect();
+    worker.links.at(-1).disconnect();
     assert.equal(styles.size, 0);
     deliver(decision(9));
     assert.equal(styles.size, 0);
     assert.ok(globalThis.safariProbeObservations().some(message => message.event === "document-disconnected"));
     win.dispatchEvent(new Event("focus"));
+    await worker.settle();
     deliver(decision(1));
     assert.equal(styles.size, 1);
     win.dispatchEvent(new Event("pagehide"));
     assert.equal(styles.size, 0);
     win.dispatchEvent(new Event("focus"));
-    assert.equal(sent.filter(message => message.type === "hello").length, 3);
+    await worker.settle();
+    assert.equal(sent.filter(message => message.type === "ready").length, 3);
     win.dispatchEvent(new Event("pageshow"));
+    await worker.settle();
     doc.dispatchEvent(new Event("visibilitychange"));
-    assert.equal(sent.filter(message => message.type === "hello").length, 4);
-    assert.equal(sent.filter(message => message.type === "hello").at(-1).registration, registration);
+    assert.equal(sent.filter(message => message.type === "ready").length, 4);
+    assert.equal(sent.filter(message => message.type === "ready").at(-1).registration, registration);
     assert.equal(JSON.stringify(globalThis.safariProbeObservations()).includes(registration), false);
 });

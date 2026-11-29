@@ -1,17 +1,15 @@
+import { documentPortFixture } from "../scripts/document-port-fixture.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
 test("an unresolved site sheet delays capture and a failed packaged import leaves the page untouched", { timeout: 5000 }, async t => {
     const sent = [];
     const failure = Promise.withResolvers();
-    let deliver;
-    const port = {
-        postMessage(message) {
-            sent.push(message);
-            if (message.event === "candidate-load-stage" && message.fields.asset === "candidate" && message.fields.result === "rejected") failure.resolve();
-        },
-        onMessage: { addListener: handler => { deliver = handler; } }, onDisconnect: { addListener() {} },
-    };
+    const worker = documentPortFixture(message => {
+        sent.push(message);
+        if (message.event === "candidate-load-stage" && message.fields.asset === "candidate" && message.fields.result === "rejected") failure.resolve();
+    });
+    const {deliver} = worker;
     const win = new EventTarget();
     win.top = win;
     const doc = Object.assign(new EventTarget(), {
@@ -20,7 +18,7 @@ test("an unresolved site sheet delays capture and a failed packaged import leave
     });
     Object.assign(globalThis, {
         document: doc, window: win, location: new URL("http://localhost:8787/frame.html"),
-        browser: { runtime: { connect: () => port, getURL: () => new URL("./absent-bundle.js", import.meta.url).href } },
+        browser: { runtime: { connect: worker.connect, sendMessage: worker.register, getURL: () => new URL("./absent-bundle.js", import.meta.url).href } },
         MutationObserver: class { observe() {} takeRecords() { return []; } },
         matchMedia: () => ({ matches: false, addListener() {} }),
     });
@@ -31,6 +29,7 @@ test("an unresolved site sheet delays capture and a failed packaged import leave
         }
     });
     await import("../extension/content.ts");
+    await worker.settle();
     const decision = { type: "decision", revision: 1, inputRevision: 1, enabled: true, privileged: true, fix: true, renderer: "candidate",
         appearance: { mode: "adaptive", theme: "graphite", brightness: 100, linkColor: "#123456" } };
     deliver(decision);
@@ -40,7 +39,7 @@ test("an unresolved site sheet delays capture and a failed packaged import leave
     doc.readyState = "complete";
     win.dispatchEvent(new Event("load"));
     assert.ok(sent.some(row => row.event === "native-dark-read" && row.fields.reason === "unreadable"));
-    deliver(decision);
+    deliver({...decision, revision: 2});
     await failure.promise;
     assert.ok(sent.some(row => row.event === "ordinary-message" && row.fields.returned === "unavailable"));
     assert.ok(sent.some(row => row.event === "candidate-load-stage" && row.fields.stage === "evaluation" && row.fields.result === "unobserved"));

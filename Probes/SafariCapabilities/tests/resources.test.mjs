@@ -155,8 +155,9 @@ const origins = Object.fromEntries(["top", "frame", "resource", "denied"].map(ro
 const drain = () => new Promise(resolve => setImmediate(resolve));
 let registerBackground;
 function event() {
-    const listeners = [];
-    return {addListener: fn => listeners.push(fn), fire: (...args) => listeners.map(fn => fn(...args))};
+    const listeners = new Set();
+    return {addListener: fn => listeners.add(fn), removeListener: fn => listeners.delete(fn),
+        fire: (...args) => [...listeners].map(fn => fn(...args))};
 }
 function storage(data = {}) {
     return {
@@ -211,21 +212,36 @@ async function boot(t, stores = {}, incognito = false) {
         return p;
     }
     let serial = 0;
-    async function doc({id = 0, parent = -1, url = tab.url, commit = true, browserId = `doc-${++serial}`,
-        registration = "a".repeat(16) + serial.toString(16)} = {}) {
-        const frame = {frameId: id, parentFrameId: parent, tabId: tab.id, url, documentId: browserId};
+    async function doc(options = {}) {
+        serial++;
+        const {id = 0, parent = -1, url = tab.url, commit = true, browserId = `doc-${serial}`,
+            registration = "a".repeat(16) + serial.toString(16), handshake = true} = options;
+        const frame = {frameId: id, parentFrameId: parent, tabId: tab.id, url, documentId: options.frameDocumentId ?? browserId};
         if (id === 0) tab.url = url;
         if (commit) {
             safari.webNavigation.onBeforeNavigate.fire(frame);
             safari.webNavigation.onCommitted.fire({...frame, transitionQualifiers: []});
         }
         frames.set(id, frame);
-        const p = connect("probe-document", {id: runtime.id, tab: {...tab}, frameId: id, documentId: browserId, url, origin: new URL(url).origin});
-        p.onMessage.fire({type:"hello", registration});
-        p.onMessage.fire({type:"report", inputRevision:1, nativeDark:"light", systemDark:true});
+        const connection = options.connection ?? serial.toString(16).padStart(32, "0");
+        const p = connect(`probe-document:${connection}`, {id: runtime.id, tab: {...tab}, frameId: id, documentId: browserId, url, origin: new URL(url).origin});
+        await drain();
+        const challenge = p.last("challenge")?.challenge;
+        assert.match(challenge, /^[0-9a-f]{32}$/);
+        p.request = {type: "register-document", registration, connection, challenge};
+        p.register = (request = p.request, sender = p.sender) => runtime.onMessage.fire(request, sender)[0];
+        p.send = message => p.onMessage.fire({...p.binding, ...message});
+        if (handshake) {
+            const reply = await p.register();
+            assert.deepEqual(reply, {type: "registered", registration, connection, challenge, instance: reply?.instance});
+            assert.ok(reply.instance);
+            p.binding = {registration, connection, instance: reply.instance};
+            p.send({type: "ready"});
+            p.send({type: "report", inputRevision: 1, nativeDark: "light", systemDark: true});
+        }
         await drain();
         p.read = async (id, url = `${origins.resource}/css/opaque.css`, revision = p.last("decision")?.revision) => {
-            p.onMessage.fire({type:"read", id, revision, url});
+            p.send({type:"read", id, revision, url});
             await drain();
             return p.last("read-result");
         };
@@ -249,7 +265,7 @@ test("background binds popup and document roles to Safari senders and fails clos
         {id:"probe",tab:b.tab,url:"https://unlisted.example.test/page",frameId:0},
         {id:"probe",tab:b.tab,url:b.tab.url,frameId:0,origin:"null"},
         {id:"probe",tab:b.tab,url:b.tab.url}]) {
-        assert.equal(b.connect("probe-document", sender).closed, true);
+        assert.equal(b.connect(`probe-document:${"a".repeat(32)}`, sender).closed, true);
     }
     const doc = await b.doc();
     const e = await b.editor();
@@ -268,13 +284,13 @@ test("background binds popup and document roles to Safari senders and fails clos
     assert.equal(firstEcho.receiverCount, 1);
     assert.equal(firstEcho.phase, "before-import");
     assert.equal((await b.safari.runtime.onMessage.fire(echo, doc.sender)[0]).receiverCount, 2);
-    doc.onMessage.fire({type:"trace",event:"injected",fields:{readyState:"loading", at:1, url:"private URL"}});
+    doc.send({type:"trace",event:"injected",fields:{readyState:"loading", at:1, url:"private URL"}});
     assert.deepEqual((await e.act("refresh")).observations.findLast(row => row.event === "injected").readyState, "loading");
     assert.ok(!JSON.stringify(e.last("state").observations).includes("private URL"));
-    doc.onMessage.fire({type:"trace", event:"candidate-body-delivered", fields:{revision:8, bytes:34, ms:56}});
-    doc.onMessage.fire({type:"trace", event:"candidate-load-stage", fields:{mode:"dynamic", asset:"control",
+    doc.send({type:"trace", event:"candidate-body-delivered", fields:{revision:8, bytes:34, ms:56}});
+    doc.send({type:"trace", event:"candidate-load-stage", fields:{mode:"dynamic", asset:"control",
         stage:"import", result:"rejected", errorClass:"TypeError", message:"private URL", url:"private URL"}});
-    doc.onMessage.fire({type:"trace", event:"marker-root-style", fields:{result:"unchanged",
+    doc.send({type:"trace", event:"marker-root-style", fields:{result:"unchanged",
         beforeColor:"rgb(24, 35, 50)", expectedColor:"rgb(224, 244, 255)", afterColor:"rgb(24, 35, 50)",
         afterBackground:"private URL"}});
     const observations = (await e.act("refresh")).observations;
@@ -290,6 +306,133 @@ test("background binds popup and document roles to Safari senders and fails clos
     assert.equal(delivered.revision,8);
     assert.equal(delivered.ms,56);
     assert.equal(observations.findLast(row => row.event === "ordinary-receiver").phase,"before-import");
+});
+
+test("only the ordinary sender for a live challenge can register, and ready gates document traffic", async t => {
+    const b = await boot(t);
+    const top = await b.doc({handshake: false});
+    const frame = await b.doc({id: 1, parent: 0, url: `${origins.frame}/frame.html`, handshake: false});
+    const e = await b.editor();
+    const challenge = top.request.challenge;
+    assert.notEqual(frame.request.challenge, challenge);
+    for (const patch of [{id: "other"}, {tab: {...b.tab, id: 8}}, {frameId: 1}, {frameId: undefined},
+        {url: `${b.tab.url}?other`}, {origin: "null"}, {tab: {...b.tab, incognito: true}},
+        {documentId: undefined}, {documentId: "replaced"}]) {
+        assert.equal(await top.register(top.request, {...top.sender, ...patch}), undefined);
+    }
+    assert.equal(await frame.register({...frame.request, challenge}), undefined);
+    assert.equal(await top.register({...top.request, challenge: frame.request.challenge}), undefined);
+    top.onMessage.fire(top.request);
+    top.onMessage.fire({type: "ready", registration: top.request.registration, connection: top.request.connection, instance: "unknown"});
+    for (const p of [top, frame]) {
+        const {registration, connection, challenge} = p.request;
+        const reply = await p.register();
+        assert.deepEqual(reply, {type: "registered", registration, connection, challenge, instance: reply.instance});
+        assert.deepEqual(await p.register(), reply);
+        p.binding = {registration, connection, instance: reply.instance};
+        p.send({type: "trace", event: "injected"});
+        p.send({type: "report", inputRevision: 100, nativeDark: "dark", systemDark: true});
+        p.send({type: "read", id: 1, revision: 1, url});
+    }
+    await e.act("refresh");
+    b.safari.permissions.onRemoved.fire({});
+    await drain();
+    assert.deepEqual(top.messages, [{type: "challenge", connection: top.request.connection, challenge}]);
+    assert.deepEqual(frame.messages, [{type: "challenge", connection: frame.request.connection, challenge: frame.request.challenge}]);
+    assert.equal(e.last("state").decision, null);
+    assert.ok(!e.last("state").observations.some(row => row.event === "injected"));
+    top.send({type: "ready"});
+    top.send({type: "report", inputRevision: 1, nativeDark: "light", systemDark: true});
+    await b.calibrate(e, "top");
+    const decision = top.last("decision");
+    assert.equal(decision.enabled, true);
+    assert.equal(decision.inputRevision, 1);
+    assert.equal(frame.last("decision"), undefined);
+    assert.equal(globalThis.fetch.mock.callCount(), 0);
+});
+
+test("copied envelopes leave document decisions, reader requests and traces untouched", async t => {
+    const b = await boot(t);
+    const e = await b.editor();
+    await b.calibrate(e, "top");
+    await b.calibrate(e, "resource");
+    await e.act("renderer", "candidate");
+    const top = await b.doc();
+    const frame = await b.doc({id: 1, parent: 0, url: `${origins.frame}/frame.html`});
+    const decision = top.last("decision");
+    const read = {type: "read", id: 1, revision: decision.revision, url: `${origins.resource}/css/opaque.css`};
+    for (const foreign of [frame.binding, {...frame.binding, registration: top.binding.registration},
+        {registration: frame.binding.registration}]) {
+        for (const message of [{type: "ready"}, read, {type: "trace", event: "injected"},
+            {type: "report", inputRevision: 99, nativeDark: "dark", systemDark: false}]) {
+            top.onMessage.fire({...foreign, ...message});
+        }
+    }
+    await drain();
+    assert.equal(top.last("decision"), decision);
+    assert.equal(top.last("read-result"), undefined);
+    assert.equal(globalThis.fetch.mock.callCount(), 0);
+    assert.ok(!(await e.act("refresh")).observations.some(row => row.event === "injected"));
+    const result = await top.read(read.id);
+    assert.equal(result.css, css);
+    b.safari.permissions.onRemoved.fire({});
+    const revoked = top.last("decision");
+    assert.equal(revoked.enabled, false);
+    for (const message of [decision, result, revoked]) {
+        const {registration, connection, instance} = message;
+        assert.deepEqual({registration, connection, instance}, top.binding);
+    }
+});
+
+test("missing or conflicting authority on the receiving connection retires it", async t => {
+    const b = await boot(t);
+    const e = await b.editor();
+    await b.calibrate(e, "top");
+    for (const conflict of [{registration: undefined}, {registration: "f".repeat(32)},
+        {instance: undefined}, {instance: "previous-worker"}, {connection: undefined}]) {
+        const doc = await b.doc();
+        assert.equal(doc.last("decision").enabled, true);
+        doc.send({type: "report", inputRevision: 2, nativeDark: "dark", systemDark: true, ...conflict});
+        assert.equal(doc.closed, true);
+        assert.equal(await doc.register(), undefined);
+        assert.equal((await e.act("refresh")).decision, null);
+    }
+});
+
+test("a replacement port rejects a prior challenge and ignores the old connection of the same document", async t => {
+    const b = await boot(t);
+    const original = await b.doc();
+    const next = await b.doc({commit: false, browserId: original.sender.documentId,
+        registration: original.binding.registration});
+    assert.equal(original.closed, true);
+    assert.notEqual(original.request.challenge, next.request.challenge);
+    assert.notEqual(original.binding.connection, next.binding.connection);
+    assert.equal(await next.register(original.request), undefined);
+    const initial = next.last("decision");
+    next.onMessage.fire({...original.binding, type: "report", inputRevision: 50, nativeDark: "dark", systemDark: true});
+    await drain();
+    assert.equal(next.last("decision"), initial);
+    next.send({type: "report", inputRevision: 2, nativeDark: "light", systemDark: true});
+    await drain();
+    assert.equal(next.last("decision").inputRevision, 2);
+});
+
+test("conflicting claims on the same live challenge or identity fail closed", async t => {
+    const b = await boot(t);
+    for (const conflict of [{registration: "f".repeat(32)},
+        {registration: "invalid"}, {connection: "invalid"}]) {
+        const top = await b.doc();
+        assert.equal(await top.register({...top.request, ...conflict}), undefined);
+        assert.equal(top.closed, true);
+    }
+    for (const field of ["connection", "registration"]) {
+        const top = await b.doc();
+        const frame = await b.doc({id: 1, parent: 0, url: `${origins.frame}/frame.html`, handshake: false,
+            [field]: top.binding[field]});
+        assert.equal(await frame.register(), undefined);
+        assert.equal(top.closed, true);
+        assert.equal(frame.closed, true);
+    }
 });
 
 for (const [role, waitAt] of [["top", "grant"], ["top", "frame tree"], ["frame", "frame tree"]]) {
@@ -378,7 +521,7 @@ test("current document reports preserve preview and Use My Theme while independe
     const child = await b.doc({id:1, parent:0, url:`${origins.frame}/frame.html`});
     const e = await b.editor();
     const report = async (inputRevision, nativeDark, systemDark) => {
-        doc.onMessage.fire({type:"report", inputRevision, nativeDark, systemDark});
+        doc.send({type:"report", inputRevision, nativeDark, systemDark});
         await drain();
         return doc.last("decision");
     };
@@ -472,7 +615,7 @@ test("pause aborts an in-flight read, rejects its reply and survives a new backg
     e = await b.editor(); // Navigation ended the calibration popup session.
     const gate = Promise.withResolvers();
     globalThis.fetch.mock.mockImplementation(() => gate.promise);
-    d.onMessage.fire({type:"read", id:1, url:`${origins.resource}/css/gated.css`, revision:d.last("decision").revision});
+    d.send({type:"read", id:1, url:`${origins.resource}/css/gated.css`, revision:d.last("decision").revision});
     await drain();
     const [,init] = globalThis.fetch.mock.calls[0].arguments;
     assert.equal(init.signal.aborted,false);
@@ -579,7 +722,7 @@ test("a permission notification aborts pending transport and immediately disable
     const hold = Promise.withResolvers();
     globalThis.fetch.mock.mockImplementation(() => hold.promise);
     const old = d.last("decision").revision;
-    d.onMessage.fire({type:"read", id:1, revision:old, url:`${origins.resource}/css/gated.css`});
+    d.send({type:"read", id:1, revision:old, url:`${origins.resource}/css/gated.css`});
     await drain();
     b.granted.top = false;
     b.safari.permissions.onRemoved.fire({origins:[permissionPattern(origins.top)]});
@@ -690,22 +833,202 @@ test("discard reveals the latest saved settings, including scope-specific remova
     assert.deepEqual(afterRestart.last("state").decision.appearance,latest.decision.appearance);
 });
 
-test("document_start may connect before Safari commits a navigation without native document IDs", async t => {
+for (const role of ["top", "frame"]) {
+    test(`a disconnected ${role} document cannot gain read access by reconnecting after a same-URL commit without IDs`, async t => {
+        const b = await boot(t);
+        const e = await b.editor();
+        await b.calibrate(e, "top");
+        if (role === "frame") await b.calibrate(e, "frame");
+        await b.calibrate(e, "resource");
+        const parent = role === "frame" ? await b.doc() : undefined;
+        const options = parent ? {id: 1, parent: 0, url: `${origins.frame}/frame.html`} : {};
+        const outgoing = await b.doc({...options, browserId: null});
+        assert.equal(outgoing.last("decision").renderer, "marker");
+        assert.equal(outgoing.last("decision").enabled, true);
+        await (await b.editor()).act("renderer", "candidate");
+        assert.equal(outgoing.last("decision").renderer, "candidate");
+        outgoing.disconnect();
+        await drain();
+        const destination = {tabId: b.tab.id, frameId: outgoing.sender.frameId, url: outgoing.sender.url};
+        b.safari.webNavigation.onBeforeNavigate.fire(destination);
+        b.safari.webNavigation.onCommitted.fire(destination);
+        const delayed = await b.doc({...options, browserId: null, commit: false,
+            registration: outgoing.request.registration});
+        assert.equal(delayed.last("decision").privileged, false);
+        assert.equal((await delayed.read(1)).ok, false);
+        assert.equal(globalThis.fetch.mock.callCount(), 0);
+        if (parent) {
+            assert.equal(parent.closed, false);
+            assert.equal(parent.last("decision").enabled, true);
+        }
+    });
+}
+
+test("a same-URL commit cannot promote an outgoing document that reconnects without an ID", async t => {
     const b = await boot(t);
     const e = await b.editor();
-    await b.calibrate(e,"top");
-    await b.calibrate(e,"resource");
-    await e.act("renderer","candidate");
-    const destination = {tabId:b.tab.id, frameId:0, url:b.tab.url};
+    await b.calibrate(e, "top");
+    await b.calibrate(e, "resource");
+    await e.act("renderer", "candidate");
+    const outgoing = await b.doc({browserId: null});
+    assert.equal(outgoing.last("decision").enabled, true);
+    assert.equal(outgoing.last("decision").privileged, false);
+    const destination = {tabId: b.tab.id, frameId: 0, url: b.tab.url};
     b.safari.webNavigation.onBeforeNavigate.fire(destination);
-    const d = await b.doc({browserId:null,commit:false});
-    assert.equal(d.last("decision").enabled,false);
-    assert.equal((await d.read(1)).ok,false);
-    b.safari.webNavigation.onCommitted.fire({...destination, transitionQualifiers:[]});
+    const reconnect = await b.doc({browserId: null, commit: false, registration: outgoing.request.registration});
+    assert.equal(reconnect.last("decision").enabled, false);
+    b.safari.webNavigation.onCommitted.fire(destination);
     await drain();
-    assert.equal(d.closed,false);
-    assert.equal(d.last("decision").privileged,true);
-    assert.equal((await d.read(2)).css,css);
+    assert.equal(reconnect.closed, true);
+    assert.equal(reconnect.messages.some(message => message.privileged), false);
+    const incoming = await b.doc({browserId: null, commit: false});
+    assert.equal(incoming.last("decision").privileged, false);
+    assert.equal((await incoming.read(1)).ok, false);
+    assert.equal(globalThis.fetch.mock.callCount(), 0);
+});
+
+test("a commit with a matching browser document ID admits the early connection", async t => {
+    const b = await boot(t);
+    const e = await b.editor();
+    await b.calibrate(e, "top");
+    await b.calibrate(e, "resource");
+    await e.act("renderer", "candidate");
+    const destination = {tabId: b.tab.id, frameId: 0, url: b.tab.url, documentId: "next-document"};
+    b.safari.webNavigation.onBeforeNavigate.fire(destination);
+    const current = await b.doc({browserId: destination.documentId, commit: false});
+    assert.equal(current.last("decision").enabled, false);
+    b.safari.webNavigation.onCommitted.fire(destination);
+    await drain();
+    assert.equal(current.last("decision").privileged, true);
+    assert.equal((await current.read(1)).css, css);
+});
+
+test("a late stale connection leaves the current document and its child connected", async t => {
+    const b = await boot(t);
+    const stale = await b.doc();
+    const current = await b.doc();
+    const child = await b.doc({id: 1, parent: 0, url: `${origins.frame}/frame.html`});
+    const late = b.connect(stale.name, stale.sender);
+    await drain();
+    assert.equal(late.closed, true);
+    assert.equal(current.closed, false);
+    assert.equal(child.closed, false);
+    current.send({type: "report", inputRevision: 2, nativeDark: "dark", systemDark: true});
+    await drain();
+    assert.equal(current.last("decision").inputRevision, 2);
+});
+
+test("an unverified concurrent port leaves the incumbent and its child available until disconnect", async t => {
+    const b = await boot(t);
+    const current = await b.doc({browserId: null});
+    const child = await b.doc({id: 1, parent: 0, url: origins.frame + "/frame.html"});
+    for (const documentId of [undefined, "old-document"]) {
+        const late = b.connect(`probe-document:${"f".repeat(32)}`, {...current.sender, documentId});
+        await drain();
+        assert.equal(late.closed, true);
+        assert.equal(current.closed, false);
+        assert.equal(child.closed, false);
+    }
+    const lateChild = b.connect(`probe-document:${"e".repeat(32)}`, {...child.sender, documentId: undefined});
+    await drain();
+    assert.equal(lateChild.closed, true);
+    assert.equal(child.closed, false);
+    child.send({type: "report", inputRevision: 2, nativeDark: "light", systemDark: true});
+    await drain();
+    assert.equal(child.last("decision").inputRevision, 2);
+    current.send({type: "report", inputRevision: 2, nativeDark: "light", systemDark: true});
+    await drain();
+    assert.equal(current.last("decision").inputRevision, 2);
+    current.disconnect();
+    const next = await b.doc({commit: false, browserId: null, registration: current.request.registration});
+    assert.equal(next.closed, false);
+    assert.equal(next.last("decision").inputRevision, 1);
+    assert.equal(child.closed, true);
+});
+
+test("a first sender without the committed document ID can render the marker and cannot read", async t => {
+    const b = await boot(t);
+    const e = await b.editor();
+    await b.calibrate(e, "top");
+    await b.calibrate(e, "resource");
+    const frame = {tabId: b.tab.id, frameId: 0, parentFrameId: -1, url: b.tab.url, documentId: "committed"};
+    b.safari.webNavigation.onCommitted.fire(frame);
+    const wrong = b.connect(`probe-document:${"f".repeat(32)}`, {id: b.safari.runtime.id, tab: b.tab,
+        frameId: 0, url: frame.url, documentId: "other"});
+    assert.equal(wrong.closed, true);
+    const doc = await b.doc({commit: false, browserId: null, frameDocumentId: frame.documentId});
+    assert.equal(doc.last("decision").renderer, "marker");
+    assert.equal(doc.last("decision").enabled, true);
+    assert.equal((await e.act("refresh")).observations.findLast(row => row.event === "document-connected").fresh, false);
+    await (await b.editor()).act("renderer", "candidate");
+    assert.equal(doc.last("decision").privileged, false);
+    assert.equal((await doc.read(1)).ok, false);
+    assert.equal(globalThis.fetch.mock.callCount(), 0);
+});
+
+test("a port disconnected during its frame lookup cannot displace the incumbent", async t => {
+    const b = await boot(t);
+    const current = await b.doc();
+    const lookup = Promise.withResolvers();
+    t.mock.method(b.safari.webNavigation, "getAllFrames", () => lookup.promise, {times: 1});
+    const sender = {...current.sender, documentId: "incoming"};
+    const incoming = b.connect(`probe-document:${"f".repeat(32)}`, sender);
+    incoming.disconnect();
+    lookup.resolve([{...b.frames.get(0), documentId: sender.documentId}]);
+    await drain();
+    assert.equal(incoming.last("challenge"), undefined);
+    assert.equal(current.closed, false);
+});
+
+test("a failed send on a replaced port leaves its successor registered", async t => {
+    const b = await boot(t);
+    const current = await b.doc();
+    let successor;
+    t.mock.method(current, "postMessage", () => {
+        successor = b.doc({commit: false, browserId: current.sender.documentId});
+        throw Error("old port closed");
+    });
+    b.safari.permissions.onRemoved.fire({});
+    const next = await successor;
+    assert.equal(current.closed, true);
+    assert.equal(next.closed, false);
+    assert.equal(next.last("decision").inputRevision, 1);
+});
+
+test("a frame lookup started before commit cannot replace the confirmed early document", async t => {
+    const b = await boot(t);
+    const stale = await b.doc();
+    const destination = {...b.frames.get(0), documentId: "incoming"};
+    b.safari.webNavigation.onBeforeNavigate.fire(destination);
+    const current = await b.doc({browserId: destination.documentId, commit: false});
+    const lookup = Promise.withResolvers();
+    t.mock.method(b.safari.webNavigation, "getAllFrames", () => lookup.promise, {times: 1});
+    const late = b.connect(stale.name, stale.sender);
+    b.safari.webNavigation.onCommitted.fire(destination);
+    lookup.resolve([{...destination, documentId: stale.sender.documentId}]);
+    await drain();
+    assert.equal(late.closed, true);
+    assert.equal(current.closed, false);
+    current.send({type: "report", inputRevision: 2, nativeDark: "light", systemDark: true});
+    await drain();
+    assert.equal(current.last("decision").inputRevision, 2);
+});
+
+test("a failed revocation send disconnects the document and clears its published decision", async t => {
+    const b = await boot(t);
+    const e = await b.editor();
+    await b.calibrate(e, "top");
+    await e.act("renderer", "candidate");
+    const doc = await b.doc();
+    assert.equal(doc.last("decision").privileged, true);
+    const send = t.mock.method(doc, "postMessage", () => { throw Error("port unavailable"); });
+    b.granted.top = false;
+    b.safari.permissions.onRemoved.fire({origins: [`${origins.top}/*`]});
+    await drain();
+    assert.equal(doc.closed, true);
+    assert.equal(send.mock.callCount(), 1);
+    assert.equal(e.last("state").decision, null);
+    assert.equal(await doc.read(1), undefined);
 });
 
 test("a replaced popup cannot observe, discard, or save over its successor's draft", async t => {

@@ -9,6 +9,7 @@ import {
     DocumentReader, GrantCalibration, fixtureRoles, permissionPattern,
     type FixtureRole, type GrantSnapshot, type Setting,
 } from "./resource-loader.ts";
+import { receiverToken } from "./receiver-binding.ts";
 import { DEFAULT_SCHEDULE, isScheduleActive, isValidSchedule, type Schedule } from "./schedule.ts";
 
 type Port = browser.runtime.Port;
@@ -20,15 +21,20 @@ type Decision = {
     reason: string; appearance: Appearance; renderer: Renderer; privileged: boolean; inputRevision: number;
 };
 type LiveTab = { life: TabLifecycle; url: URL; documentId: string; private: boolean };
+type Binding = {registration: string; connection: string; instance: string};
 type Doc = {
     port: Port; tabId: number; frameId: number; url: URL; documentId?: string; private: boolean;
-    bindingId: string; tabAlias: number; alias: number; awaitingCommit: boolean; fresh: boolean; registration?: string; ancestors?: number[]; nativeDark?: Detection; systemDark: boolean; reader: DocumentReader;
+    bindingId: string; tabAlias: number; alias: number; awaitingCommit: boolean; fresh: boolean; ancestors?: number[]; nativeDark?: Detection; systemDark: boolean; reader: DocumentReader;
+    portConnection: string; challenge: string; binding?: Binding; ready: boolean;
     fingerprint?: string; decision?: Decision; eligibleRoles: Set<FixtureRole>; inputRevision: number;
 };
 type Editor = {port: Port; tabId: number; private: boolean; token?: symbol; connected: boolean; displaced: boolean};
 type Settings = {paused: boolean; renderer: Renderer; access: Access; schedule: Schedule; saved: SavedPreferences};
 
 const uid = () => Array.from(crypto.getRandomValues(new Uint32Array(3)), word => word.toString(16)).join("-");
+
+const connectionToken = /^[0-9a-f]{32}$/;
+const registrationToken = /^[0-9a-f]{16,128}$/;
 
 const fixturePages = new Set(["/", "/page.html", "/next/page.html", "/private/page.html", "/frame.html"]);
 
@@ -50,7 +56,7 @@ function object(value: unknown): value is Fields {
 }
 
 function post(port: Port, message: object) {
-    try { port.postMessage(message); } catch { /* A disconnected popup cannot receive the last refresh. */ }
+    try { port.postMessage(message); return true; } catch { return false; }
 }
 
 function roleOf(address: URL): FixtureRole | undefined {
@@ -173,9 +179,9 @@ export function registerBackground(api: typeof browser) {
     let nextDocumentAlias = 0;
     const editors = new Set<Editor>();
     const echoCounts = new Map<string, Map<number, number>>();
-    // A committed navigation can admit at most one content port, including on builds without documentId.
-    const navigating = new Map<string, string>();
-    const arrivals = new Map<string, {url: string; documentId?: string}>();
+    // A browser document ID ties one port to a fresh commit, even if the outgoing port already disconnected.
+    const navigating = new Map<string, {url: string}>();
+    const arrivals = new Map<string, {url: string; documentId: string}>();
     const settings: Settings = {
         paused: false, renderer: "marker", access: "valid", saved: DEFAULT_PREFERENCES, schedule: DEFAULT_SCHEDULE,
     };
@@ -225,6 +231,13 @@ export function registerBackground(api: typeof browser) {
         return documents.get(key(doc.tabId, doc.frameId)) === doc;
     }
 
+    function sendDocument(doc: Doc, message: object) {
+        if (!doc.ready || !doc.binding || !live(doc)) return false;
+        if (post(doc.port, {...message, ...doc.binding})) return true;
+        retireBinding(doc);
+        return false;
+    }
+
     /** Match each live port to Safari's current frame tree, including the ancestors of a nested frame. */
     async function authorizedFrames(doc: Doc, grants: GrantSnapshot): Promise<FixtureRole[] | undefined> {
         try {
@@ -240,7 +253,7 @@ export function registerBackground(api: typeof browser) {
                 visited.add(frameId);
                 const frame = byId.get(frameId);
                 const owner = documents.get(key(doc.tabId, frameId));
-                if (!frame || !owner || owner.awaitingCommit || (frame.tabId !== undefined && frame.tabId !== doc.tabId) || owner.private !== doc.private || frame.errorOccurred ||
+                if (!frame || !owner?.ready || owner.awaitingCommit || (frame.tabId !== undefined && frame.tabId !== doc.tabId) || owner.private !== doc.private || frame.errorOccurred ||
                     frame.url !== owner.url.href || (frameId === 0 && frame.url !== tab.url)) return;
                 const frameDocumentId = documentId(frame);
                 if (owner.documentId && frameDocumentId && owner.documentId !== frameDocumentId) return;
@@ -281,6 +294,7 @@ export function registerBackground(api: typeof browser) {
     }
 
     async function updateDocument(doc: Doc, grants: GrantSnapshot, epoch: number) {
+        if (!doc.ready) return;
         const roles = await authorizedFrames(doc, grants);
         if (epoch !== permissionEpoch || !live(doc)) return;
         const {data, decision} = inputs(doc, !!roles);
@@ -289,7 +303,7 @@ export function registerBackground(api: typeof browser) {
         if (fingerprint === doc.fingerprint) return;
         if (doc.decision?.enabled) doc.reader.invalidate();
         const next = ++revision;
-        const privileged = decision.render && settings.renderer === "candidate" && canObserveRevocation && doc.fresh && !!(doc.documentId || doc.registration) && !!roles &&
+        const privileged = decision.render && settings.renderer === "candidate" && canObserveRevocation && doc.fresh && !!roles &&
             roles.every(role => doc.eligibleRoles.has(role)) && doc.reader.bind(next);
         doc.fingerprint = fingerprint;
         doc.decision = {
@@ -297,7 +311,7 @@ export function registerBackground(api: typeof browser) {
             enabled: decision.render, fix: decision.render, privileged, appearance: data.preferences.appearance,
             inputRevision: doc.inputRevision,
         };
-        post(doc.port, doc.decision);
+        if (!sendDocument(doc, doc.decision)) return;
         observe(doc, "decision", {revision: next, reason: decision.reason, privileged});
     }
 
@@ -333,7 +347,7 @@ export function registerBackground(api: typeof browser) {
         const recordValue = tab.life.overrideRecord;
         const top = documents.get(key(tab.life.tabId, 0));
         if (!recordValue) return forgetOverride(tab.life.tabId);
-        try { await api.storage.session.set({[sessionKey(tab.life.tabId)]: {...recordValue, private: tab.private, browserDocument: top?.documentId ?? null, registration: top?.registration ?? null}}); }
+        try { await api.storage.session.set({[sessionKey(tab.life.tabId)]: {...recordValue, private: tab.private, browserDocument: top?.documentId ?? null, registration: top?.binding?.registration ?? null}}); }
         catch { record(tab.private, "session-storage-unavailable"); }
     }
 
@@ -358,7 +372,7 @@ export function registerBackground(api: typeof browser) {
                 typeof item.lifetimeId === "string" &&
                 (owner?.documentId && typeof item.browserDocument === "string"
                     ? item.browserDocument === owner.documentId
-                    : !!owner?.registration && item.registration === owner.registration) && (item.value === "on" || item.value === "off")) {
+                    : !!owner?.binding && item.registration === owner.binding.registration) && (item.value === "on" || item.value === "off")) {
                 stored = {tabId: id, hostname: url.hostname, lifetimeId: item.lifetimeId, value: item.value, private: incognito};
             } else if (item) {
                 record(incognito, "session-continuity-unproven");
@@ -377,7 +391,7 @@ export function registerBackground(api: typeof browser) {
         if (!live(doc)) return;
         documents.delete(key(doc.tabId, doc.frameId));
         doc.reader.invalidate();
-        doc.port.disconnect();
+        try { doc.port.disconnect(); } catch { /* The browser may have already closed the port. */ }
     }
 
     function dropFrames(id: number, frameId: number) {
@@ -387,7 +401,46 @@ export function registerBackground(api: typeof browser) {
         }
     }
 
-    function contentConnected(port: Port) {
+    function retireBinding(doc: Doc) {
+        if (!live(doc)) return;
+        dropFrames(doc.tabId, doc.frameId);
+        if (doc.frameId === 0) expireEditors(doc.tabId);
+        enqueue(() => refresh(doc.tabId));
+    }
+
+    function registerDocument(message: Fields, sender: browser.runtime.MessageSender) {
+        const {registration, connection, challenge} = message;
+        const tabId = sender.tab?.id;
+        const frameId = sender.frameId;
+        if (sender.id !== api.runtime.id || tabId === undefined || frameId === undefined) return;
+        const doc = documents.get(key(tabId, frameId));
+        // Safari identifies the sender of this ordinary message separately from the port.
+        if (!doc || doc.challenge !== challenge || sender.url !== doc.url.href || sender.url !== doc.port.sender?.url ||
+            sender.tab?.incognito !== doc.private || documentId(sender) !== doc.documentId ||
+            ("origin" in sender && sender.origin !== doc.url.origin)) return;
+        if (typeof connection !== "string" || !connectionToken.test(connection)) {
+            retireBinding(doc);
+            return;
+        }
+        // Same-URL replacements can have identical sender metadata when Safari omits documentId.
+        if (connection !== doc.portConnection) return;
+        if (typeof registration !== "string" || !registrationToken.test(registration) ||
+            (doc.binding && doc.binding.registration !== registration)) {
+            retireBinding(doc);
+            return;
+        }
+        for (const other of documents.values()) {
+            if (other !== doc && (other.binding?.connection === connection || other.binding?.registration === registration)) {
+                retireBinding(other);
+                if (live(doc)) retireBinding(doc);
+                return;
+            }
+        }
+        doc.binding = {registration, connection, instance};
+        return {type: "registered", challenge, ...doc.binding};
+    }
+
+    async function contentConnected(port: Port, portConnection: string) {
         const sender = port.sender;
         const tabId = sender?.tab?.id;
         const frameId = sender?.frameId;
@@ -399,10 +452,39 @@ export function registerBackground(api: typeof browser) {
         const k = key(tabId, frameId);
         const previous = documents.get(k);
         const arrival = arrivals.get(k);
-        arrivals.delete(k);
+        const navigation = navigating.get(k);
         const browserId = documentId(sender);
-        const fresh = !previous && arrival?.url === url.href && (!arrival.documentId || !browserId || arrival.documentId === browserId);
+        if (arrival && browserId && arrival.documentId !== browserId) return port.disconnect();
+        // Without both IDs, a concurrent connection cannot establish that the incumbent is stale.
+        if (previous && (!previous.documentId || !browserId)) return port.disconnect();
+
+        let disconnected = false;
+        let admitted: Doc | undefined;
+        port.onDisconnect.addListener(() => {
+            disconnected = true;
+            if (!admitted || !live(admitted)) return;
+            documents.delete(k);
+            admitted.reader.invalidate();
+            if (frameId === 0) expireEditors(tabId);
+            dropFrames(tabId, frameId);
+            enqueue(() => refresh(tabId));
+        });
+        if (previous && previous.documentId !== browserId) {
+            // A delayed port for an old document can arrive after its replacement has registered.
+            try {
+                const frames = await api.webNavigation.getAllFrames({tabId});
+                if (disconnected) return;
+                const current = frames.find(frame => frame.frameId === frameId);
+                if (!live(previous) || navigating.get(k) !== navigation || arrivals.get(k) !== arrival ||
+                    !current || (current.tabId !== undefined && current.tabId !== tabId) ||
+                    current.errorOccurred || current.url !== url.href ||
+                    documentId(current) !== browserId) return port.disconnect();
+            } catch { if (!disconnected) port.disconnect(); return; }
+        }
+        arrivals.delete(k);
+        const fresh = !previous && arrival?.url === url.href && arrival.documentId === browserId;
         if (previous) dropFrames(tabId, frameId);
+        if (disconnected) return;
         const reader = new DocumentReader({
             destinations, current: rev => live(doc) && queued === 0 && doc.decision?.revision === rev && doc.decision.privileged,
             authorized: (dest, rev) => authorizeRead(doc, dest, rev),
@@ -410,45 +492,50 @@ export function registerBackground(api: typeof browser) {
         });
         const tabAlias = tabAliases.get(tabId) ?? ++nextTabAlias;
         tabAliases.set(tabId, tabAlias);
+        const awaitingCommit = navigation?.url === url.href;
         const doc: Doc = {
-            bindingId: browserId ?? uid(), tabAlias, alias: ++nextDocumentAlias, awaitingCommit: navigating.get(k) === url.href,
+            portConnection, challenge: receiverToken(),
+            ready: false, bindingId: browserId ?? uid(), tabAlias, alias: ++nextDocumentAlias, awaitingCommit,
             port, tabId, frameId, url, documentId: browserId, private: incognito, fresh, reader, systemDark: false, inputRevision: 0,
             eligibleRoles: new Set(fixtureRoles.filter(role => context(incognito).proof.qualified(role))),
         };
+        admitted = doc;
         documents.set(k, doc);
         if (sender.tab.active && sender.tab.windowId !== undefined) activeTabs.set(sender.tab.windowId, tabId);
         enqueue(async () => {
             if (!live(doc)) return;
-            if (frameId === 0 && browserId) await bindTab(tabId, url, incognito, doc.bindingId);
             if (arrival) observe(doc, "matched-committed-navigation", {fresh});
             observe(doc, "document-connected", {fresh, browserDocumentId: !!browserId});
             await refresh(tabId);
         });
-        port.onDisconnect.addListener(() => {
-            if (!live(doc)) return;
-            documents.delete(k);
-            reader.invalidate();
-            if (frameId === 0) expireEditors(tabId);
-            dropFrames(tabId, frameId);
-            enqueue(() => refresh(tabId));
-        });
         port.onMessage.addListener(message => {
-            if (!object(message) || !live(doc)) return;
-            if (message.type === "hello" && !doc.registration && typeof message.registration === "string" &&
-                /^[0-9a-f]{16,128}$/.test(message.registration)) {
-                doc.registration = message.registration;
+            if (!live(doc) || !doc.binding) return;
+            const {registration, connection} = doc.binding;
+            // A copied envelope for another connection can arrive on this port.
+            if (object(message) && message.connection !== connection &&
+                ((typeof message.connection === "string" && connectionToken.test(message.connection)) ||
+                (typeof message.registration === "string" && registrationToken.test(message.registration) &&
+                    message.registration !== registration))) return;
+            if (!object(message) || message.connection !== connection || message.registration !== registration ||
+                message.instance !== instance) return retireBinding(doc);
+            if (message.type === "ready") {
+                if (doc.ready) return;
+                doc.ready = true;
                 enqueue(async () => {
-                    if (!live(doc) || frameId !== 0) return;
-                    await bindTab(tabId, url, incognito, doc.bindingId);
+                    if (!live(doc)) return;
+                    if (frameId === 0) await bindTab(tabId, doc.url, incognito, doc.bindingId);
                     await refresh(tabId);
                 });
-            } else if (message.type === "read") {
+                return;
+            }
+            if (!doc.ready) return;
+            if (message.type === "read") {
                 const {id, revision: rev, url: destination} = message;
                 if (typeof id !== "number" || typeof rev !== "number" || typeof destination !== "string") return;
                 void reader.read(id, rev, destination).then(reply => {
                     const freshReply = reply.ok && (!live(doc) || queued !== 0 || doc.decision?.revision !== rev || !doc.decision.privileged)
                         ? {ok: false, reason: "stale-response-rejected"} : reply;
-                    post(port, {type: "read-result", id, revision: rev, ...freshReply});
+                    sendDocument(doc, {type: "read-result", id, revision: rev, ...freshReply});
                 });
             } else if (message.type === "report" && typeof message.systemDark === "boolean" &&
                 (message.nativeDark === "light" || message.nativeDark === "dark" || message.nativeDark === "unknown")) {
@@ -462,6 +549,7 @@ export function registerBackground(api: typeof browser) {
                 traceContent(doc, message);
             }
         });
+        if (!post(port, {type: "challenge", connection: portConnection, challenge: doc.challenge})) retireBinding(doc);
     }
 
     function traceContent(doc: Doc, message: Fields) {
@@ -690,12 +778,15 @@ export function registerBackground(api: typeof browser) {
 
     // Register listeners during initial evaluation so Safari can wake either background implementation.
     api.runtime.onConnect.addListener(port => {
-        if (port.name === "probe-document") contentConnected(port);
+        const connection = /^probe-document:([0-9a-f]{32})$/.exec(port.name)?.[1];
+        if (connection) contentConnected(port, connection);
         else if (port.name === "probe-editor") editorConnected(port);
         else port.disconnect();
     });
     api.runtime.onMessage.addListener((message, sender) => {
-        if (!object(message) || message.type !== "probe-echo" || sender.id !== api.runtime.id || !address(sender.url) ||
+        if (!object(message)) return;
+        if (message.type === "register-document") return Promise.resolve(registerDocument(message, sender));
+        if (message.type !== "probe-echo" || sender.id !== api.runtime.id || !address(sender.url) ||
             sender.tab?.id === undefined || sender.frameId === undefined || !Number.isSafeInteger(message.id)) return;
         const phase = message.phase;
         if (phase !== undefined && phase !== "before-import" && phase !== "after-import" && phase !== "after-disable") return;
@@ -722,7 +813,7 @@ export function registerBackground(api: typeof browser) {
             for (const k of arrivals.keys()) if (k.startsWith(`${tabId}/`)) arrivals.delete(k);
             for (const k of navigating.keys()) if (k.startsWith(`${tabId}/`)) navigating.delete(k);
         } else arrivals.delete(key(tabId, frameId));
-        if (address(url)) navigating.set(key(tabId, frameId), url);
+        if (address(url)) navigating.set(key(tabId, frameId), {url});
         else navigating.delete(key(tabId, frameId));
         dropFrames(tabId, frameId);
         if (frameId === 0) expireEditors(tabId);
@@ -733,8 +824,10 @@ export function registerBackground(api: typeof browser) {
         const k = key(tabId, frameId);
         const prior = documents.get(k);
         const newId = documentId(event);
-        const early = !!prior?.awaitingCommit && prior.url.href === url?.href && navigating.get(k) === url.href &&
-            (!prior.documentId || !newId || prior.documentId === newId);
+        const navigation = navigating.get(k);
+        const pending = !!prior?.awaitingCommit && prior.url.href === url?.href && navigation?.url === url.href;
+        // The outgoing document can reconnect at the same URL before the replacement commits.
+        const early = pending && !!newId && prior.documentId === newId;
         const newDocument = !event.transitionQualifiers?.includes("forward_back");
         navigating.delete(k);
         if (prior) observe(prior, "navigation-committed", {browserDocumentId: !!newId});
@@ -744,13 +837,14 @@ export function registerBackground(api: typeof browser) {
             enqueue(() => refresh(tabId));
         } else if (!newId || newId !== prior?.documentId) dropFrames(tabId, frameId);
         arrivals.delete(k);
-        if (url && !documents.has(k) && newDocument) arrivals.set(k, {url: url.href, documentId: newId});
+        const admitArrival = newDocument && newId;
+        if (url && !documents.has(k) && admitArrival) arrivals.set(k, {url: url.href, documentId: newId});
         if (frameId !== 0) return;
         const tab = tabs.get(tabId);
         expireEditors(tabId);
         if (!url || (!early && tab && url.hostname !== tab.url.hostname)) {
             retireTab(tabId);
-            if (url && !event.transitionQualifiers?.includes("forward_back")) arrivals.set(k, {url: url.href, documentId: newId});
+            if (url && admitArrival) arrivals.set(k, {url: url.href, documentId: newId});
         } else if (!tab) {
             // A sleeping background can receive a cross-host commit before a replacement port arrives.
             enqueue(async () => {
@@ -786,7 +880,7 @@ export function registerBackground(api: typeof browser) {
                 doc.fingerprint = undefined;
                 if (doc.decision) {
                     doc.decision = {...doc.decision, revision: ++revision, enabled: false, fix: false, privileged: false, reason: "permission"};
-                    post(doc.port, doc.decision);
+                    sendDocument(doc, doc.decision);
                 }
             }
             enqueue(() => refresh());

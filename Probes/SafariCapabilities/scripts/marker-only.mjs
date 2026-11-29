@@ -46,7 +46,7 @@ export async function stageMarkerPackage(outputRoot = join(root, ".build"), over
     const allowedInputs = new Set([
         "extension/marker-only.ts", "extension/marker-popup.ts", "extension/marker-lab.ts",
         "extension/background.ts", "extension/eligibility.ts", "extension/lifecycle.ts", "extension/schedule.ts",
-        "extension/resource-loader.ts", "extension/native-dark.ts",
+        "extension/resource-loader.ts", "extension/native-dark.ts", "extension/receiver-binding.ts",
     ]);
     for (const input of Object.keys(bundle.metafile.inputs)) {
         assert.ok(allowedInputs.has(input), `Unexpected marker package input: ${input}`);

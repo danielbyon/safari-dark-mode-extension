@@ -34,6 +34,7 @@ function sheet(scheme = "") {
     return {media: {mediaText: ""}, cssRules: [{type: 1, selectorText: ":root", style: {getPropertyValue: () => scheme}}]};
 }
 
+const settled = () => new Promise(resolve => setImmediate(resolve));
 const lab = "http://127.0.0.1:56712/page.html?theme=light&inventory=1";
 function fixture(href = lab, controls = {}) {
     const location = new URL(href);
@@ -84,25 +85,44 @@ function fixture(href = lab, controls = {}) {
             backgroundColor: applied ? "rgb(24, 26, 27)" : "rgb(250, 250, 250)"};
     };
     win.top = win;
-    const runtime = {connect({name}) {
-        assert.equal(name, "probe-document");
+    const requests = [];
+    const runtime = {async sendMessage(request) {
+        assert.equal(request.type, "register-document");
+        requests.push(request);
+        if (controls.register) return controls.register(request);
+        const ownPort = ports.find(p => p.challenge === request.challenge && p.name === `probe-document:${request.connection}`);
+        if (!ownPort) return undefined;
+        return {...request, type: "registered", instance: ownPort.instance};
+    }, connect({name}) {
+        assert.match(name, /^probe-document:[0-9a-f]{32}$/);
         let receive, disconnect;
         const port = {
+            name, connection: name.slice("probe-document:".length), challenge: crypto.randomUUID().replaceAll("-", ""), instance: `worker-${ports.length}`,
             rows: [], onMessage: {addListener(fn) { receive = fn; }}, onDisconnect: {addListener(fn) { disconnect = fn; }},
             postMessage(message) {
-                assert.ok(["hello", "report", "trace"].includes(message.type));
+                assert.ok(["ready", "report", "trace"].includes(message.type));
+                assert.match(message.registration, /^[a-f0-9]{32}$/);
+                assert.match(message.connection, /^[a-f0-9]{32}$/);
+                assert.equal(message.instance, port.instance);
+                if (message.type !== "ready") {
+                    assert.equal(message.connection, port.rows[0].connection);
+                    assert.equal(message.registration, port.rows[0].registration);
+                }
                 port.rows.push(message);
                 controls.post?.(message);
             },
             disconnect() { if (!controls.delayDisconnect) disconnect(); },
             notifyDisconnect() { disconnect(); },
+            deliver(message) { receive(message); },
             decide(revision, enabled = true, extra = {}) {
-                receive({type: "decision", instance: "background", revision, enabled, renderer: "marker", privileged: false,
+                const authority = port.rows.find(row => row.type === "ready");
+                receive({...authority, type: "decision", revision, enabled, renderer: "marker", privileged: false,
                     reason: "preview", inputRevision: port.report()?.inputRevision, ...extra});
             },
             report() { return port.rows.findLast(row => row.type === "report"); },
         };
         ports.push(port);
+        if (!controls.manual) queueMicrotask(() => port.deliver({type: "challenge", connection: port.connection, challenge: port.challenge}));
         return port;
     }};
     const world = {window: win, document: doc, location, URL, DOMException, performance, crypto, browser: {runtime},
@@ -124,14 +144,20 @@ function fixture(href = lab, controls = {}) {
     runInNewContext(script, world, {contextCodeGeneration: {strings: false, wasm: false}, timeout: 3000});
     doc.readyState = "interactive";
     doc.fire("DOMContentLoaded");
-    return {doc, win, world, location, ports, a, b, nodes, constructed, controls, adoptionWrites, sample: (trusted = true) =>
+    return {doc, win, world, location, ports, requests, a, b, nodes, constructed, controls, adoptionWrites, sample: (trusted = true) =>
         doc.fire("click", {isTrusted: trusted, target: button}), mutate: () => { if (observing) mutate([]); }, poll: () => poll?.(),
         observing: () => observing, cssReads: () => cssReads,
         system(matches) { media.matches = matches; systemChange?.(); }, traces: () => structuredClone(world.safariProbeObservations())};
 }
 
-test("the packaged marker keeps its identity after a site reorder and a fresh equivalent decision", () => {
-    const f = fixture(`${lab}&csp=strict`);
+async function readyFixture(...args) {
+    const f = fixture(...args);
+    await settled();
+    return f;
+}
+
+test("the packaged marker keeps its identity after a site reorder and a fresh equivalent decision", async () => {
+    const f = await readyFixture(`${lab}&csp=strict`);
     const [p] = f.ports;
     assert.equal(p.report().nativeDark, "light");
     p.decide(1);
@@ -158,8 +184,8 @@ test("the packaged marker keeps its identity after a site reorder and a fresh eq
         [fields.revision, fields.generation, fields.pass, fields.before, fields.remaining]), [[1, 1, 1, 2, 0], [1, 1, 2, 0, 0]]);
 });
 
-test("attachment appends to the live document list and cleanup assigns only surviving sheets", () => {
-    const f = fixture(), [p] = f.ports;
+test("attachment appends to the live document list and cleanup assigns only surviving sheets", async () => {
+    const f = await readyFixture(), [p] = f.ports;
     const live = f.doc.adoptedStyleSheets, site = sheet();
     f.controls.beforeAdoptionWrite = () => {
         f.controls.beforeAdoptionWrite = undefined;
@@ -176,9 +202,9 @@ test("attachment appends to the live document list and cleanup assigns only surv
     assert.deepEqual(f.adoptionWrites, ["push", "push", "set"]);
 });
 
-test("the same package selects inline only for one exact marker=inline and removes its own node", () => {
+test("the same package selects inline only for one exact marker=inline and removes its own node", async () => {
     for (const query of ["&csp=strict&marker=inline", "&marker=inline-other", "&marker=inline&marker=other"]) {
-        const f = fixture(lab + query);
+        const f = await readyFixture(lab + query);
         const [p] = f.ports;
         const site = sheet();
         f.doc.styleSheets.push(site);
@@ -197,11 +223,11 @@ test("the same package selects inline only for one exact marker=inline and remov
         assert.ok(f.doc.styleSheets.includes(site));
         assert.deepEqual(Array.from(f.doc.adoptedStyleSheets), [f.a, f.b]);
     }
-    assert.equal(fixture(lab.replace("56712", "56714")).ports.length, 0);
+    assert.equal((await readyFixture(lab.replace("56712", "56714"))).ports.length, 0);
 });
 
-test("ordinary and adopted inventory changes invalidate every input transition, including unknown", () => {
-    const f = fixture(), [p] = f.ports;
+test("ordinary and adopted inventory changes invalidate every input transition, including unknown", async () => {
+    const f = await readyFixture(), [p] = f.ports;
     p.decide(1);
     const [owned] = f.constructed;
     owned.cssRules = sheet("dark").cssRules;
@@ -239,9 +265,9 @@ test("ordinary and adopted inventory changes invalidate every input transition, 
     assert.deepEqual(Array.from(f.doc.adoptedStyleSheets), [f.a, f.b, adoptedLight]);
 });
 
-test("a denial or local input change during preparation prevents attachment", () => {
+test("a denial or local input change during preparation prevents attachment", async () => {
     for (const change of ["deny", "sheet"]) {
-        const f = fixture(), [p] = f.ports;
+        const f = await readyFixture(), [p] = f.ports;
         f.controls.post = message => {
             if (message.fields?.result !== "prepared") return;
             if (change === "deny") p.decide(2, false);
@@ -254,8 +280,8 @@ test("a denial or local input change during preparation prevents attachment", ()
     }
 });
 
-test("nested eligible and disabled revisions drain in order without removing the newest handle", () => {
-    const f = fixture(), [p] = f.ports;
+test("nested eligible and disabled revisions drain in order without removing the newest handle", async () => {
+    const f = await readyFixture(), [p] = f.ports;
     f.controls.post = message => {
         if (message.event === "marker-inserted" && message.fields.revision === 1) p.decide(2, false);
         if (message.event === "marker-removal" && message.fields.pass === 1) p.decide(3);
@@ -269,26 +295,29 @@ test("nested eligible and disabled revisions drain in order without removing the
     assert.equal(f.doc.adoptedStyleSheets.at(-1), fresh);
 });
 
-test("port restart, history, pagehide and same-URL replacement admit only fresh document decisions", () => {
-    const f = fixture(), [old] = f.ports;
-    const hello = old.rows.find(row => row.type === "hello");
-    assert.match(hello.registration, /^[a-f0-9]{32}$/);
+test("port restart, history, pagehide and same-URL replacement admit only fresh document decisions", async () => {
+    const f = await readyFixture(), [old] = f.ports;
+    const first = old.rows[0];
+    assert.match(first.registration, /^[a-f0-9]{32}$/);
     old.decide(10);
     old.disconnect();
     assert.equal(f.doc.adoptedStyleSheets.length, 2);
     f.win.fire("focus");
     const restarted = f.ports.at(-1);
-    assert.equal(restarted.rows.find(row => row.type === "hello").registration, hello.registration);
-    restarted.decide(1, true, {instance: "restart"});
+    await settled();
+    assert.equal(restarted.rows[0].registration, first.registration);
+    assert.notEqual(restarted.rows[0].connection, first.connection);
+    restarted.decide(1);
     const current = f.doc.adoptedStyleSheets.at(-1);
     old.decide(999, false);
-    restarted.decide(100, false, {instance: "old-background"});
+    restarted.deliver({...first, type: "decision", revision: 100, enabled: false});
     assert.equal(f.doc.adoptedStyleSheets.at(-1), current);
     f.location.hash = "section";
-    restarted.decide(2, true, {instance: "restart"});
+    restarted.decide(2);
     assert.equal(f.ports.length, 3);
     const history = f.ports.at(-1);
     assert.equal(f.doc.adoptedStyleSheets.length, 2);
+    await settled();
     history.decide(1);
     f.win.fire("pagehide");
     assert.equal(f.observing(), false);
@@ -296,11 +325,12 @@ test("port restart, history, pagehide and same-URL replacement admit only fresh 
     f.win.fire("focus");
     assert.equal(f.ports.length, 3);
     f.win.fire("pageshow");
+    await settled();
     assert.equal(f.observing(), true);
     const restored = f.ports.at(-1);
     assert.equal(f.doc.adoptedStyleSheets.length, 2);
     restored.decide(1);
-    const replacement = fixture(f.location.href);
+    const replacement = await readyFixture(f.location.href);
     f.world.document = replacement.doc;
     replacement.ports[0].decide(1);
     const replacementList = replacement.doc.adoptedStyleSheets;
@@ -311,11 +341,11 @@ test("port restart, history, pagehide and same-URL replacement admit only fresh 
     assert.equal(replacement.doc.adoptedStyleSheets, replacementList);
     assert.deepEqual(Array.from(replacementList), [replacement.a, replacement.b, replacement.constructed[0]]);
     assert.deepEqual(replacement.adoptionWrites, ["push"]);
-    assert.notEqual(replacement.ports[0].rows[0].registration, hello.registration);
+    assert.notEqual(replacement.ports[0].rows[0].registration, first.registration);
 });
 
-test("the trusted second removal can find only the retired sheet in the live document list", () => {
-    const f = fixture(), [p] = f.ports;
+test("the trusted second removal can find only the retired sheet in the live document list", async () => {
+    const f = await readyFixture(), [p] = f.ports;
     p.decide(1);
     const [m] = f.constructed;
     // The site drops M before pause and later readopts it alongside a different sheet.
@@ -331,8 +361,8 @@ test("the trusted second removal can find only the retired sheet in the live doc
         [fields.pass, fields.before, fields.remaining]), [[1, 0, 0], [2, 2, 0]]);
 });
 
-test("unreadable sources report unknown and a failed preparation leaves site sheets alone", () => {
-    const f = fixture(), [p] = f.ports;
+test("unreadable sources report unknown and a failed preparation leaves site sheets alone", async () => {
+    const f = await readyFixture(), [p] = f.ports;
     const opaque = sheet("dark");
     Object.defineProperty(opaque, "cssRules", {get() { throw new DOMException("private URL", "SecurityError"); }});
     f.doc.adoptedStyleSheets.push(opaque);
@@ -352,7 +382,7 @@ test("unreadable sources report unknown and a failed preparation leaves site she
 });
 
 test("the packaged entry and the inventory page sample the same reordered sheet through both removals", async () => {
-    const f = fixture(), [p] = f.ports;
+    const f = await readyFixture(), [p] = f.ports;
     const records = [];
     const buttons = {sample: events(), reorder: events(), dark: events()};
     const lightLink = {
@@ -391,9 +421,9 @@ test("the packaged entry and the inventory page sample the same reordered sheet 
     assert.deepEqual(click("sample").order, ["B", "C", "A", "D"]);
 });
 
-test("a failed port send prevents attachment or retires the active marker before disconnect delivery", () => {
+test("a failed port send prevents attachment or retires the active marker before disconnect delivery", async () => {
     for (const active of [false, true]) {
-        const f = fixture(lab, {delayDisconnect: true}), [failed] = f.ports;
+        const f = await readyFixture(lab, {delayDisconnect: true}), [failed] = f.ports;
         const adopted = f.doc.adoptedStyleSheets;
         if (active) failed.decide(1);
         f.controls.post = message => {
@@ -413,6 +443,7 @@ test("a failed port send prevents attachment or retires the active marker before
         f.win.fire("focus");
         const fresh = f.ports.at(-1);
         assert.notEqual(fresh, failed);
+        await settled();
         fresh.decide(1);
         failed.notifyDisconnect();
         assert.equal(f.observing(), true);
@@ -420,43 +451,45 @@ test("a failed port send prevents attachment or retires the active marker before
     }
 });
 
-test("a late error from a reentrant send cannot drop the replacement port", () => {
-    const f = fixture(), [old] = f.ports;
+test("a late error from a reentrant send cannot drop the replacement port", async () => {
+    const f = await readyFixture(), [old] = f.ports;
     f.controls.post = message => {
         if (message.fields?.result !== "prepared") return;
         f.controls.post = undefined;
         old.notifyDisconnect();
         f.win.fire("focus");
-        f.ports.at(-1).decide(1, true, {instance: "replacement"});
+        // The replacement cannot accept a decision until its own ordinary reply arrives.
         throw new Error("old port closed");
     };
     old.decide(1);
     assert.equal(f.ports.length, 2);
+    await settled();
+    f.ports.at(-1).decide(1);
     assert.equal(f.observing(), true);
     assert.equal(f.constructed.length, 2);
     assert.deepEqual(Array.from(f.doc.adoptedStyleSheets), [f.a, f.b, f.constructed[1]]);
 });
 
-test("out-of-scope paths and credentials never start observation, and the calibration frame still connects", () => {
+test("out-of-scope paths and credentials never start observation, and the calibration frame still connects", async () => {
     for (const href of [lab.replace("/page.html", "/other.html"), lab.replace("127.0.0.1", "user:pass@127.0.0.1"),
         lab.replace("56712", "56713")]) {
-        const f = fixture(href);
+        const f = await readyFixture(href);
         f.poll(); f.system(false); f.win.fire("focus");
         assert.equal(f.ports.length, 0);
         assert.equal(f.observing(), false);
         assert.equal(f.cssReads(), 0);
     }
-    const frame = fixture("http://localhost:56712/frame.html");
+    const frame = await readyFixture("http://localhost:56712/frame.html");
     assert.equal(frame.ports.length, 1);
     assert.equal(frame.ports[0].report().nativeDark, "light");
 });
 
-test("out-of-scope history and rejected connections stop CSS sampling until a new fixture connection", () => {
-    const rejected = fixture(lab, {post(message) { if (message.type === "hello") throw new Error("rejected"); }});
+test("out-of-scope history and rejected connections stop CSS sampling until a new fixture connection", async () => {
+    const rejected = await readyFixture(lab, {post(message) { if (message.type === "ready") throw new Error("rejected"); }});
     rejected.poll(); rejected.system(false);
     assert.equal(rejected.cssReads(), 0);
     assert.equal(rejected.observing(), false);
-    const f = fixture(), [old] = f.ports;
+    const f = await readyFixture(), [old] = f.ports;
     old.decide(1);
     const reads = f.cssReads();
     f.location.pathname = "/unrelated";
@@ -470,6 +503,7 @@ test("out-of-scope history and rejected connections stop CSS sampling until a ne
     f.win.fire("popstate");
     const fresh = f.ports.at(-1);
     assert.notEqual(fresh, old);
+    await settled();
     assert.equal(fresh.report().systemDark, false);
     assert.equal(f.doc.adoptedStyleSheets.length, 2);
     fresh.decide(1);
@@ -479,4 +513,145 @@ test("out-of-scope history and rejected connections stop CSS sampling until a ne
     f.poll(); f.system(true); f.doc.fire("DOMContentLoaded"); f.win.fire("load");
     assert.equal(f.cssReads(), disconnectedReads);
     assert.equal(f.observing(), false);
+});
+
+test("foreign envelopes before and after registration only produce sanitized local evidence", async () => {
+    const f = fixture(lab, {manual: true}), [port] = f.ports;
+    const other = await readyFixture();
+    const foreign = other.ports[0].rows[0];
+    const delivery = { ...foreign, type: "decision", revision: 500, enabled: true, renderer: "marker", inputRevision: 1 };
+    port.deliver(delivery);
+    port.deliver({type: "challenge", connection: foreign.connection, challenge: other.ports[0].challenge});
+    port.deliver({type: "challenge", connection: foreign.connection, challenge: other.ports[0].challenge});
+    await settled();
+    assert.equal(f.requests.length, 0);
+    assert.deepEqual(port.rows, []);
+    assert.equal(f.observing(), false);
+    assert.equal(f.cssReads(), 0);
+    assert.equal(f.constructed.length, 0);
+
+    port.deliver({type: "challenge", connection: port.connection, challenge: port.challenge});
+    await settled();
+    assert.equal(port.rows[0].type, "ready");
+    port.decide(2);
+    const [owned] = f.constructed;
+    const before = port.rows.length;
+    port.deliver({...delivery, enabled: false});
+    port.deliver({...delivery, type: "https://private.invalid/should-never-be-retained", revision: "secret"});
+    assert.equal(port.rows.length, before);
+    assert.equal(f.doc.adoptedStyleSheets.at(-1), owned);
+    const rejected = f.traces().filter(row => row.event === "foreign-delivery-rejected");
+    assert.deepEqual(rejected.map(row => row.fields), [
+        {type: "decision", revision: 500}, {type: "decision", revision: 500}, {type: "other"},
+    ]);
+    assert.ok(!JSON.stringify(rejected).includes(foreign.connection));
+    port.decide(3, false);
+    assert.equal(f.doc.adoptedStyleSheets.length, 2);
+    port.decide(4);
+    assert.equal(f.doc.adoptedStyleSheets.length, 3);
+});
+
+test("missing authority and contradictory authority retire only the current marker binding", async () => {
+    for (const override of [{connection: undefined}, {registration: undefined}, {instance: undefined},
+        {instance: "another-worker"}, {registration: "e".repeat(32)}]) {
+        const f = await readyFixture(), [port] = f.ports;
+        port.decide(1);
+        assert.equal(f.doc.adoptedStyleSheets.length, 3);
+        port.decide(2, true, override);
+        assert.equal(f.doc.adoptedStyleSheets.length, 2);
+        assert.equal(f.observing(), false);
+        port.decide(3);
+        assert.equal(f.doc.adoptedStyleSheets.length, 2);
+        f.win.fire("focus"); await settled();
+        const fresh = f.ports.at(-1);
+        assert.notEqual(fresh.rows[0].connection, port.rows[0].connection);
+        fresh.decide(1);
+        assert.equal(f.doc.adoptedStyleSheets.length, 3);
+    }
+});
+
+test("two distinct challenges for the same nonce retire a pending registration", async () => {
+    const f = fixture(lab, {manual: true, register: request => ({...request, type: "registered", instance: "worker-0"})});
+    const [port] = f.ports;
+    for (const challenge of [port.challenge, "f".repeat(32)]) port.deliver({type: "challenge", connection: port.connection, challenge});
+    await settled();
+    assert.equal(f.requests.length, 1);
+    assert.deepEqual(port.rows, []);
+    assert.equal(f.cssReads(), 0);
+    assert.equal(f.observing(), false);
+    assert.equal(f.doc.adoptedStyleSheets.length, 2);
+});
+
+test("a late ordinary reply cannot revive a closed port or replace a fresh binding", async () => {
+    const pending = Promise.withResolvers();
+    const f = fixture(lab, {register: () => pending.promise});
+    await settled();
+    const [old] = f.ports, [request] = f.requests;
+    old.notifyDisconnect();
+    f.controls.register = undefined;
+    f.win.fire("focus"); await settled();
+    const fresh = f.ports.at(-1);
+    fresh.decide(3);
+    const marker = f.doc.adoptedStyleSheets.at(-1);
+    pending.resolve({...request, type: "registered", instance: old.instance});
+    await settled();
+    assert.deepEqual(old.rows, []);
+    old.decide(999, false);
+    assert.equal(f.doc.adoptedStyleSheets.at(-1), marker);
+    fresh.decide(4, false);
+    assert.equal(f.doc.adoptedStyleSheets.length, 2);
+});
+
+test("registration requires a correlated ordinary reply even when the port delivers a positive shape", async () => {
+    for (const changes of [{registration: "e".repeat(32)}, {connection: "f".repeat(32)},
+        {challenge: "unrelated"}, {instance: ""}]) {
+        const f = fixture(lab, {manual: true, register: request => ({
+            ...request, type: "registered", instance: "worker-0", ...changes,
+        })});
+        const [port] = f.ports;
+        port.deliver({type: "challenge", connection: port.connection, challenge: port.challenge});
+        await settled();
+        assert.deepEqual(port.rows, []);
+        port.deliver({...f.requests[0], type: "registered", instance: "worker-0"});
+        port.decide(1);
+        assert.equal(f.cssReads(), 0);
+        assert.equal(f.constructed.length, 0);
+        assert.equal(f.observing(), false);
+    }
+});
+
+test("an established receiver ignores a foreign challenge and retires immediately on a conflicting local challenge", async () => {
+    const f = await readyFixture(), [port] = f.ports;
+    const other = await readyFixture(), [foreign] = other.ports;
+    port.decide(1);
+    const marker = f.doc.adoptedStyleSheets.at(-1);
+    port.deliver({type: "challenge", connection: foreign.connection, challenge: foreign.challenge});
+    assert.equal(f.requests.length, 1);
+    assert.equal(f.doc.adoptedStyleSheets.at(-1), marker);
+    port.decide(2, false);
+    assert.equal(f.doc.adoptedStyleSheets.length, 2);
+    port.decide(3);
+    port.deliver({type: "challenge", connection: port.connection, challenge: foreign.challenge});
+    assert.equal(f.requests.length, 1);
+    assert.equal(f.doc.adoptedStyleSheets.length, 2);
+    assert.equal(f.observing(), false);
+    port.decide(4);
+    assert.equal(f.doc.adoptedStyleSheets.length, 2);
+});
+
+test("focus retries a sole unsuccessful ordinary registration with a fresh connection", async () => {
+    for (const register of [() => undefined, () => Promise.reject(new Error("unavailable"))]) {
+        const f = await readyFixture(lab, {register, delayDisconnect: true});
+        const [old] = f.ports, [request] = f.requests;
+        assert.deepEqual(old.rows, []);
+        f.controls.register = undefined;
+        f.win.fire("focus");
+        await settled();
+        assert.equal(f.ports.length, 2);
+        const fresh = f.ports[1];
+        assert.equal(fresh.rows[0].registration, request.registration);
+        assert.notEqual(fresh.rows[0].connection, request.connection);
+        fresh.decide(1);
+        assert.equal(f.constructed.length, 1);
+    }
 });

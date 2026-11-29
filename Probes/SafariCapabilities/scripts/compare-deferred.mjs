@@ -1,3 +1,4 @@
+import { documentPortFixture } from "./document-port-fixture.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { Session } from "node:inspector/promises";
@@ -29,27 +30,21 @@ async function exercise(script, scenario) {
     const media = {matches: true, addListener() {}};
     const location = new URL("/page.html", DEFAULT_ORIGINS.top);
     const rows = [], received = [], listeners = [], observers = new Set();
-    let deliver, disconnect, pendingRevocation, afterNestedRevocation;
+    let pendingRevocation, afterNestedRevocation;
     let authority = scenario === "never-authorized" ? "denied" : "granted";
     const denial = {type: "decision", revision: 2, enabled: false, renderer: "candidate", privileged: false,
         inputRevision: 1, reason: "permission", fix: false};
+    const worker = documentPortFixture(message => {
+        rows.push(message);
+        if (scenario === "revoked-during-enable-attempt" && message.event === "candidate-enable-attempt") {
+            authority = "revoked";
+            deliver(denial);
+            afterNestedRevocation = snapshot();
+        }
+    });
+    const {deliver} = worker;
     const runtime = {
-        connect({name}) {
-            assert.equal(name, "probe-document");
-            return {
-                postMessage(message) {
-                    rows.push(message);
-                    if (scenario === "revoked-during-enable-attempt" && message.event === "candidate-enable-attempt") {
-                        authority = "revoked";
-                        deliver(denial);
-                        afterNestedRevocation = snapshot();
-                    }
-                },
-                onMessage: {addListener(fn) { deliver = fn; }},
-                onDisconnect: {addListener(fn) { disconnect = fn; }},
-                disconnect() { disconnect(); },
-            };
-        },
+        connect: worker.connect,
         onMessage: {addListener(fn) { listeners.push(fn); }},
         sendMessage({type, id, phase}) {
             if (type !== "probe-echo" || !Number.isSafeInteger(id)) return;
@@ -62,7 +57,7 @@ async function exercise(script, scenario) {
                 if (scenario === "system-changed") media.matches = false;
                 if (scenario === "native-dark-changed") scheme = "dark";
                 if (scenario === "new-dark-site-sheet") document.styleSheets.push(siteSheet(() => "dark"));
-                if (scenario === "disconnected") disconnect();
+                if (scenario === "disconnected") worker.links.at(-1).disconnect();
                 if (scenario === "superseded-during-send" && received.length === 1) deliver({...decision, revision: 2});
                 if (scenario === "delivered-revocation" || scenario === "pending-revocation") {
                     authority = "revoked";
@@ -87,7 +82,7 @@ async function exercise(script, scenario) {
             disconnect() { observers.delete(this); }
             takeRecords() { return []; }
         },
-        matchMedia: () => media, chrome: {runtime}, browser: {runtime},
+        matchMedia: () => media, chrome: {runtime}, browser: {runtime: {...runtime, sendMessage: worker.register}},
     };
     world.window = world.self = world.top = world;
     function snapshot() {
@@ -101,7 +96,8 @@ async function exercise(script, scenario) {
     }
     const realm = createContext(world, {codeGeneration: {strings: false, wasm: false}});
     new Script(script, {filename: scenario}).runInContext(realm, {timeout: 5000});
-    assert.equal(rows.filter(row => row.type === "hello").length, 1);
+    await worker.settle();
+    assert.equal(rows.filter(row => row.type === "ready").length, 1);
     document.readyState = "interactive";
     document.dispatchEvent(new Event("DOMContentLoaded"));
     const report = rows.findLast(row => row.type === "report");
@@ -161,12 +157,13 @@ async function exercise(script, scenario) {
     assert.equal(rows.some(row => row.type === "read"), false);
     assert.equal(events.some(row => row.event.endsWith("-failed")), false);
     assert.ok(!createdElements.includes("script"));
-    return {scenario, connections: rows.filter(row => row.type === "hello").length, initialReport: report,
+    const publicReport = ({type, nativeDark, systemDark, inputRevision}) => ({type, nativeDark, systemDark, inputRevision});
+    return {scenario, connections: worker.links.length, initialReport: publicReport(report),
         atEntry, afterDecision, afterApply, end, events, messages: deniedMessages ?? messages, received, createdElements,
         ...(afterNestedRevocation && {afterNestedRevocation}),
         ...(scenario === "new-dark-site-sheet" && {siteSheets: {
             rootColorSchemes: document.styleSheets.map(sheet => sheet.cssRules[0].style.getPropertyValue("color-scheme")),
-            reports: rows.filter(row => row.type === "report"),
+            reports: rows.filter(row => row.type === "report").map(publicReport),
         }}),
     };
 }

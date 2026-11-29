@@ -91,11 +91,19 @@ test("the staged editor uses the trusted popup protocol and the background refus
         tabs: {onCreated: event(), onRemoved: event(), onActivated: event()}};
     runInNewContext(await readFile(join(dir, "background.js"), "utf8"), {browser: api, crypto, URL, fetch: assert.fail});
     const replies = [];
-    const doc = {name: "probe-document", sender: {id: "marker", frameId: 0, tab: {id: 7, incognito: false},
+    const connection = "b".repeat(32);
+    const doc = {name: `probe-document:${connection}`, sender: {id: "marker", frameId: 0, tab: {id: 7, incognito: false},
         url: `${lab.top}/page.html`, origin: lab.top}, onMessage: event(), onDisconnect: event(),
         postMessage: message => replies.push(message), disconnect: assert.fail};
     api.runtime.onConnect.fire(doc);
-    doc.onMessage.fire({type: "read", id: 1, revision: 1, url: `${lab.resource}/css/opaque.css`});
+    const challenge = replies.find(reply => reply.type === "challenge")?.challenge;
+    assert.ok(challenge);
+    const registration = "a".repeat(32);
+    const registered = await api.runtime.onMessage.fire({type: "register-document", registration, connection, challenge}, doc.sender);
+    assert.equal(registered?.type, "registered");
+    const binding = {registration, connection, instance: registered.instance};
+    doc.onMessage.fire({type: "ready", ...binding});
+    doc.onMessage.fire({type: "read", ...binding, id: 1, revision: 1, url: `${lab.resource}/css/opaque.css`});
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(replies.find(reply => reply.type === "read-result")?.reason, "marker-only");
 });

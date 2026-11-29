@@ -1,5 +1,6 @@
 import { captureNativeDark, type NativeAppearance } from "./native-dark.ts";
 import { CandidateReads, FrameRenderer, effectSample, type Candidate, type RenderInput, type Trace } from "./renderer.ts";
+import { createReceiverBinding, receiverToken } from "./receiver-binding.ts";
 import { fixtureOrigins } from "./fixture-config.ts";
 
 import { createCandidateLoader, type MessagePhase } from "./candidate-loader.ts";
@@ -18,9 +19,10 @@ if ([fixtureOrigins.top, fixtureOrigins.frame, fixtureOrigins.denied].includes(l
 
 function start() {
     const records: Observation[] = [];
-    const registration = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
+    const registration = receiverToken();
     const system = matchMedia("(prefers-color-scheme: dark)");
     let port: browser.runtime.Port | undefined;
+    let binding: ReturnType<typeof createReceiverBinding> | undefined;
     let decision: RenderInput | undefined;
     let observedURL = location.href;
     let appearance: NativeAppearance | undefined;
@@ -42,8 +44,8 @@ function start() {
     // The inspector can read the document's last observations after a port disconnect.
     world.safariProbeObservations = () => records.map(row => ({ ...row, fields: { ...row.fields } }));
 
-    function post(message: unknown) {
-        try { port?.postMessage(message); } catch { /* A disconnect can precede its notification. */ }
+    function post(message: object) {
+        return binding?.send(message) === true;
     }
 
     function probeMessage(phase: MessagePhase) {
@@ -70,7 +72,7 @@ function start() {
     type Pending = { revision: number; finish: (result?: string) => void };
     const pending = new Map<number, Pending>();
     const reads = new CandidateReads((url, revision, signal) => new Promise((resolve, reject) => {
-        if (!port || signal.aborted) { reject(new Error("Document port unavailable")); return; }
+        if (!binding?.ready || signal.aborted) { reject(new Error("Document port unavailable")); return; }
         const id = ++serial;
         const finish = (css?: string) => {
             pending.delete(id);
@@ -81,9 +83,8 @@ function start() {
         const abort = () => { trace("content-read-invalidated", { id, revision }); finish(); };
         pending.set(id, { revision, finish });
         signal.addEventListener("abort", abort, { once: true });
-        try { port.postMessage({ type: "read", id, revision, url }); }
-        catch { finish(); }
-    }), revision => Boolean(port && decision?.enabled && decision.privileged && decision.revision === revision &&
+        if (!post({ type: "read", id, revision, url })) finish();
+    }), revision => Boolean(binding?.ready && decision?.enabled && decision.privileged && decision.revision === revision &&
         location.href === observedURL && system.matches === systemDark && detect?.().scheme === appearance?.scheme), trace);
     const renderer = new FrameRenderer(document, reads, trace, () => loader.afterDisable());
 
@@ -121,33 +122,64 @@ function start() {
         }
         refreshInputs("mutation");
     });
+    // A trace, renderer or port callback may deliver a newer decision synchronously.
+    // Publish its authority immediately, then finish any in-progress DOM write before
+    // reconciling the latest decision. An older teardown cannot erase the newer render.
+    let writing = false;
+    let queued: (() => void) | undefined;
+    function reconcile(operation: () => void) {
+        queued = operation;
+        if (writing) return;
+        writing = true;
+        try {
+            while (queued) {
+                const run = queued;
+                queued = undefined;
+                run();
+            }
+        } finally { writing = false; }
+    }
+
     function transition(next?: RenderInput & { inputRevision: number }) {
-        // Drain synchronous old-generation records before drawing the time boundary.
-        if (registered && candidateMutation(observer.takeRecords())) sampleEffects("before-decision", true);
-        generation++;
-        const expected = generation;
+        const expected = ++generation;
         decision = next;
-        try { renderer.disable(); }
-        catch { trace("teardown-error", { generation }); }
-        observer.takeRecords();
-        if (registered) sampleEffects("after-teardown", true);
-        if (!next?.enabled) return;
-        const apply = () => {
-            if (expected !== generation || decision !== next || !port) return;
+        const current = () => {
+            if (!next || expected !== generation || !binding?.ready) return false;
             refreshInputs("poll");
-            if (expected !== generation || decision !== next || next.inputRevision !== inputRevision) return;
+            return expected === generation && next.inputRevision === inputRevision;
+        };
+        const apply = () => {
+            if (!next || !current()) return;
             try { renderer.apply(next); } catch { trace("render-error", { generation }); }
             observer.takeRecords();
             sampleEffects("after-apply", true);
         };
-        if (next.renderer === "candidate" && !registered) {
-            const current = () => {
-                if (expected !== generation || decision !== next || !port) return false;
-                refreshInputs("poll");
-                return expected === generation && decision === next && next.inputRevision === inputRevision;
-            };
-            void loader.load(next.revision, current).then(ready => { if (ready) apply(); });
-        } else apply();
+        reconcile(() => {
+            if (registered && candidateMutation(observer.takeRecords())) sampleEffects("before-decision", true);
+            if (expected !== generation) return;
+            try { renderer.disable(); }
+            catch { trace("teardown-error", { generation }); }
+            if (expected !== generation) return;
+            observer.takeRecords();
+            if (registered) sampleEffects("after-teardown", true);
+            if (!next?.enabled || expected !== generation) return;
+            if (next.renderer === "candidate" && !registered) {
+                void loader.load(next.revision, current).then(ready => {
+                    if (ready && expected === generation) reconcile(apply);
+                });
+            } else apply();
+        });
+    }
+
+    function retire(disconnect = true) {
+        const previous = port;
+        binding?.close();
+        binding = undefined;
+        port = undefined;
+        transition();
+        if (disconnect) {
+            try { previous?.disconnect(); } catch { /* The transport may already be closed. */ }
+        }
     }
 
     function refreshInputs(trigger: string, force = false) {
@@ -156,10 +188,7 @@ function start() {
             // A same-document URL change ends the preview. Reconnect so a reply
             // already queued on the old port cannot render the previous path.
             observedURL = location.href;
-            const previous = port;
-            port = undefined;
-            transition();
-            previous?.disconnect();
+            retire();
             connect();
             return;
         }
@@ -168,37 +197,53 @@ function start() {
             systemDark !== system.matches;
         const invalidates = (appearance?.scheme === "dark") !== (result.scheme === "dark") ||
             (window === window.top && systemDark !== system.matches);
-        if (trigger !== "poll" || changed) trace("native-dark-read", { trigger, ...result });
         if (changed || force) {
             if (appearance?.scheme !== result.scheme || systemDark !== system.matches) inputRevision++;
             appearance = result;
             systemDark = system.matches;
             if (invalidates) transition();
-            post({ type: "report", nativeDark: result.scheme, systemDark, inputRevision });
         }
+        // Commit local invalidation before any trace or report can reenter the receiver.
+        if (trigger !== "poll" || changed) trace("native-dark-read", { trigger, ...result });
+        if (changed || force) post({ type: "report", nativeDark: appearance?.scheme, systemDark, inputRevision });
     }
     function connect() {
         if (port || parked) return;
         try {
-            const current = browser.runtime.connect({ name: "probe-document" });
+            const connection = receiverToken();
+            const current = browser.runtime.connect({ name: `probe-document:${connection}` });
             port = current;
+            const receiver = createReceiverBinding(registration, connection, {
+                register: request => browser.runtime.sendMessage(request),
+                post: message => current.postMessage(message),
+                onReady() {
+                    if (port !== current) return;
+                    trace("injected", { at: injectedAt, readyState: injectedState, top: window === window.top });
+                    if (port === current) refreshInputs("connect", true);
+                },
+                onFailure() { if (port === current) retire(); },
+            });
+            binding = receiver;
             type FrameMessage = ({type: "decision"; instance: string; reason: string; inputRevision: number} & RenderInput)
                 | {type: "read-result"; revision: number; id: number; ok: boolean; css?: string};
             let lastRevision = -1;
             current.onMessage.addListener(raw => {
+                if (port !== current || !receiver.accept(raw)) return;
                 const message = raw as FrameMessage;
-                if (port !== current) return;
                 if (message.type === "decision") {
-                    if (!detect || !Number.isSafeInteger(message.revision)) return;
+                    if (!Number.isSafeInteger(message.revision)) return;
                     if (lastRevision >= message.revision) return;
+                    lastRevision = message.revision;
+                    if (!detect) return;
                     if (message.enabled) {
                         refreshInputs("poll");
                         // Only the background can grant an exception for the document's latest inputs.
-                        if (port !== current || message.inputRevision !== inputRevision) return;
+                        if (port !== current || lastRevision !== message.revision) return;
+                        if (message.inputRevision !== inputRevision) { transition(); return; }
                     }
-                    lastRevision = message.revision;
                     trace("content-decision", { revision: message.revision, enabled: message.enabled, privileged: message.privileged });
-                    transition(message);
+                    if (port === current && lastRevision === message.revision &&
+                        (!message.enabled || message.inputRevision === inputRevision)) transition(message);
                 } else if (message.type === "read-result") {
                     const request = pending.get(message.id);
                     if (request && request.revision === message.revision) {
@@ -209,14 +254,10 @@ function start() {
             });
             current.onDisconnect.addListener(() => {
                 if (port !== current) return;
-                port = undefined;
-                transition();
+                retire(false);
                 trace("document-disconnected");
             });
-            post({ type: "hello", registration });
-            trace("injected", { at: injectedAt, readyState: injectedState, top: window === window.top });
-            refreshInputs("connect", true);
-        } catch { port = undefined; trace("document-port-unavailable"); }
+        } catch { retire(); trace("document-port-unavailable"); }
     }
 
     connect();
@@ -244,10 +285,7 @@ function start() {
     window.addEventListener("hashchange", () => refreshInputs("hash"));
     window.addEventListener("pagehide", () => {
         parked = true;
-        const current = port;
-        port = undefined;
-        transition();
-        current?.disconnect();
+        retire();
     });
     window.addEventListener("pageshow", () => { parked = false; connect(); });
     window.addEventListener("focus", connect);
