@@ -1,0 +1,11 @@
+{
+  "artifact": "observations.jsonl",
+  "jsonlSha256": "68c1268d3d0d6d16996ff4920b7bf636e62739de562226b51ac1601da81d5a42",
+  "recordCount": 17,
+  "jsonlValidated": true,
+  "sourceRawContentsSha256": "6c2159907d598306e5fb4178b78b76808ffa6d3cb78d64ec14d076b991f945ec",
+  "earlierContentsSha256": "2d428346b1d6fa49623966e20b66d47335eddb5d34b627f211565661441b50c6",
+  "unrelatedOrigins": "Replaced with stable unrelated-host aliases.",
+  "privateIdentifiers": "Replaced with consistent worker, receiver, popup, and profile aliases.",
+  "historicalPackageFingerprintsPreserved": true
+}

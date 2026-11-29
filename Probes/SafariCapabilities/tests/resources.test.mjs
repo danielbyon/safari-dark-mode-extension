@@ -8,6 +8,29 @@ const url = "https://styles.example.test/resource.css";
 const css = ".distinctive { color: purple }";
 const grants = { top: true, frame: true, resource: true, denied: false };
 
+function assertRegistered(reply, {registration, connection, challenge}) {
+    assert.deepEqual(Object.keys(reply ?? {}).sort(),
+        ["challenge", "connection", "diagnostics", "instance", "registration", "type"].sort());
+    assert.deepEqual({type: reply.type, registration: reply.registration, connection: reply.connection,
+        challenge: reply.challenge}, {type: "registered", registration, connection, challenge});
+    assert.ok(reply.instance);
+    assert.deepEqual(Object.keys(reply.diagnostics ?? {}).sort(),
+        ["connectionAlias", "documentAlias", "registrationAlias", "tabAlias", "workerAlias"].sort());
+    assert.match(reply.diagnostics.workerAlias, /^W-[a-f0-9]{8}$/);
+    assert.match(reply.diagnostics.tabAlias, /^T-[a-f0-9]{8}-[1-9][0-9]*$/);
+    assert.match(reply.diagnostics.documentAlias, /^D-[a-f0-9]{8}-[1-9][0-9]*$/);
+    assert.match(reply.diagnostics.connectionAlias, /^C-[a-f0-9]{8}-[1-9][0-9]*$/);
+    assert.match(reply.diagnostics.registrationAlias, /^R-[a-f0-9]{8}-[1-9][0-9]*$/);
+    const namespace = reply.diagnostics.workerAlias.slice(2);
+    assert.ok(reply.diagnostics.tabAlias.startsWith(`T-${namespace}-`));
+    assert.ok(reply.diagnostics.documentAlias.startsWith(`D-${namespace}-`));
+    assert.ok(reply.diagnostics.connectionAlias.startsWith(`C-${namespace}-`));
+    assert.ok(reply.diagnostics.registrationAlias.startsWith(`R-${namespace}-`));
+    for (const raw of [registration, connection, reply.instance]) {
+        assert.equal(JSON.stringify(reply.diagnostics).includes(raw), false);
+    }
+}
+
 test("calibration needs actual allow and deny with the requester still authorized", () => {
     const calibration = new GrantCalibration();
     assert.equal(permissionPattern("http://localhost:8788"), "http://localhost/*");
@@ -233,8 +256,7 @@ async function boot(t, stores = {}, incognito = false) {
         p.send = message => p.onMessage.fire({...p.binding, ...message});
         if (handshake) {
             const reply = await p.register();
-            assert.deepEqual(reply, {type: "registered", registration, connection, challenge, instance: reply?.instance});
-            assert.ok(reply.instance);
+            assertRegistered(reply, {registration, connection, challenge});
             p.binding = {registration, connection, instance: reply.instance};
             p.send({type: "ready"});
             p.send({type: "report", inputRevision: 1, nativeDark: "light", systemDark: true});
@@ -327,7 +349,7 @@ test("only the ordinary sender for a live challenge can register, and ready gate
     for (const p of [top, frame]) {
         const {registration, connection, challenge} = p.request;
         const reply = await p.register();
-        assert.deepEqual(reply, {type: "registered", registration, connection, challenge, instance: reply.instance});
+        assertRegistered(reply, {registration, connection, challenge});
         assert.deepEqual(await p.register(), reply);
         p.binding = {registration, connection, instance: reply.instance};
         p.send({type: "trace", event: "injected"});

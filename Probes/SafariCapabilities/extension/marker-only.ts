@@ -7,6 +7,10 @@ type Fields = Record<string, string | number | boolean | null>;
 type Sample = {event: string; ms: number; fields: Fields};
 type Grant = {port: Port; revision: number; inputRevision: number; generation: number};
 type Decision = {type: string; revision: number; inputRevision: number; enabled: boolean; renderer: string};
+type DiagnosticIdentity = {
+    workerAlias: string; tabAlias: string; documentAlias: string; connectionAlias: string; registrationAlias: string;
+};
+type AcceptedDecision = {revision: number; inputRevision: number; enabled: boolean};
 type Owner = {doc: Document; grant: Grant} & ({sheet: CSSStyleSheet} | {node: HTMLStyleElement});
 const foreground = "rgb(224, 244, 255)";
 const background = "rgb(24, 26, 27)";
@@ -45,12 +49,30 @@ function errorClass(error: unknown) {
     return ["TypeError", "SyntaxError", "SecurityError", "NotAllowedError", "NotSupportedError"].includes(name) ? name : "Other";
 }
 
+function diagnosticIdentity(reply: unknown): DiagnosticIdentity | null {
+    if (typeof reply !== "object" || reply === null || !("diagnostics" in reply)) return null;
+    const value = reply.diagnostics;
+    if (typeof value !== "object" || value === null) return null;
+    const aliases = value as Record<string, unknown>;
+    if (typeof aliases.workerAlias !== "string" || !/^W-[a-f0-9]{8}$/.test(aliases.workerAlias) ||
+        typeof aliases.tabAlias !== "string" || !/^T-[a-f0-9]{8}-[1-9][0-9]*$/.test(aliases.tabAlias) ||
+        typeof aliases.documentAlias !== "string" || !/^D-[a-f0-9]{8}-[1-9][0-9]*$/.test(aliases.documentAlias) ||
+        typeof aliases.connectionAlias !== "string" || !/^C-[a-f0-9]{8}-[1-9][0-9]*$/.test(aliases.connectionAlias) ||
+        typeof aliases.registrationAlias !== "string" || !/^R-[a-f0-9]{8}-[1-9][0-9]*$/.test(aliases.registrationAlias)) return null;
+    return {
+        workerAlias: aliases.workerAlias, tabAlias: aliases.tabAlias, documentAlias: aliases.documentAlias,
+        connectionAlias: aliases.connectionAlias, registrationAlias: aliases.registrationAlias,
+    };
+}
+
 function start(doc: Document) {
     const registration = receiverToken();
     const media = matchMedia("(prefers-color-scheme: dark)");
     const samples: Sample[] = [];
     let port: Port | undefined;
     let binding: ReturnType<typeof createReceiverBinding> | undefined;
+    let identity: DiagnosticIdentity | null = null;
+    let acceptedDecision: AcceptedDecision | null = null;
     let url = location.href;
     let parked = false;
     let generation = 0;
@@ -64,6 +86,23 @@ function start(doc: Document) {
     let retired: Owner | undefined;
     let writing = false;
 
+    function diagnostics() {
+        const appearance = colors(doc);
+        return {
+            identity: identity ? {...identity} : null,
+            registered: !!binding?.ready,
+            acceptedDecision: acceptedDecision ? {...acceptedDecision} : null,
+            localReport: {
+                inputRevision, nativeDark: native?.scheme ?? "unknown", systemDark: systemDark ?? media.matches,
+            },
+            marker: {
+                occurrences: owner ? occurrences(owner) : 0,
+                foreground: appearance.foreground, background: appearance.background,
+            },
+        };
+    }
+
+    (globalThis as typeof globalThis & {safariProbeDiagnostics?: typeof diagnostics}).safariProbeDiagnostics = diagnostics;
     (globalThis as typeof globalThis & {safariProbeObservations?: () => Sample[]}).safariProbeObservations =
         () => samples.map(row => ({...row, fields: {...row.fields}}));
 
@@ -77,8 +116,9 @@ function start(doc: Document) {
         return ms;
     }
     function trace(event: string, fields: Fields = {}) {
-        const ms = recordLocal(event, fields);
-        post({type: "trace", event, fields: {ms, ...fields}});
+        const correlated = identity ? {...fields, ...identity} : fields;
+        const ms = recordLocal(event, correlated);
+        post({type: "trace", event, fields: {ms, ...correlated}});
     }
 
     function dropPort(close = true) {
@@ -90,6 +130,8 @@ function start(doc: Document) {
         wanted = undefined;
         observer.disconnect();
         reconcile();
+        identity = null;
+        acceptedDecision = null;
         if (close) {
             try { previous?.disconnect(); } catch { /* The failed send may have already closed this port. */ }
         }
@@ -124,7 +166,9 @@ function start(doc: Document) {
             const current = port;
             reconcile();
             if (port === current && inputRevision === revision) {
-                trace("native-dark-read", {...result});
+                const appearance = colors(doc);
+                trace("native-dark-read", {...result, inputRevision: revision, systemDark,
+                    occurrences: owner ? occurrences(owner) : 0, foreground: appearance.foreground, background: appearance.background});
                 if (current && port === current && inputRevision === revision) {
                     reportedRevision = revision;
                     post({type: "report", nativeDark: result.scheme, systemDark, inputRevision});
@@ -180,7 +224,8 @@ function start(doc: Document) {
             const before = occurrences(handle);
             removeOwned(handle);
             const remaining = occurrences(handle);
-            trace("marker-removal", {...fields, before, remaining});
+            const appearance = colors(doc);
+            trace("marker-removal", {...fields, before, remaining, foreground: appearance.foreground, background: appearance.background});
             return remaining === 0;
         } catch (error) {
             trace("teardown-error", {...fields, errorClass: errorClass(error)});
@@ -220,6 +265,8 @@ function start(doc: Document) {
     function connect() {
         if (port || parked || document !== doc || !fixture()) return;
         url = location.href;
+        identity = null;
+        acceptedDecision = null;
         const connection = receiverToken();
         let active: Port;
         try { active = browser.runtime.connect({name: `probe-document:${connection}`}); }
@@ -228,9 +275,17 @@ function start(doc: Document) {
         reportedRevision = 0;
         let last = -1;
         const receiver = createReceiverBinding(registration, connection, {
-            register: request => browser.runtime.sendMessage(request),
+            register: async request => {
+                const reply = await browser.runtime.sendMessage(request);
+                if (port === active) identity = diagnosticIdentity(reply);
+                return reply;
+            },
             post: message => active.postMessage(message),
-            onFailure() { if (port === active) dropPort(); },
+            onFailure() {
+                if (port !== active) return;
+                recordLocal("receiver-binding-retired-uncertain", identity ? {...identity} : {});
+                dropPort();
+            },
             onReady() {
                 if (port !== active) return;
                 trace("injected", {readyState: doc.readyState, top: window === window.top});
@@ -246,7 +301,8 @@ function start(doc: Document) {
                 const type = message.type === "decision" || message.type === "read-result" ? message.type : "other";
                 const fields: Fields = {type};
                 if (typeof message.revision === "number" && Number.isSafeInteger(message.revision)) fields.revision = message.revision;
-                recordLocal("foreign-delivery-rejected", fields);
+                if (identity && binding?.ready && port === active) trace("foreign-delivery-rejected", fields);
+                else recordLocal("foreign-delivery-rejected", fields);
             },
         });
         binding = receiver;
@@ -256,6 +312,13 @@ function start(doc: Document) {
             if (message.type !== "decision" ||
                 typeof message.enabled !== "boolean" ||
                 !Number.isSafeInteger(message.revision) || message.revision <= last) return;
+            if (!Number.isSafeInteger(message.inputRevision) || message.inputRevision < 0) {
+                // Invalid input cannot be accepted; remove the marker without advancing its revision.
+                wanted = undefined;
+                recordLocal("decision-rejected", {revision: message.revision, reason: "input-revision"});
+                reconcile();
+                return;
+            }
             if (message.enabled && (!refresh() || !reportedRevision || message.inputRevision !== inputRevision || reportedRevision !== inputRevision)) return;
             if (port !== active || message.revision <= last) return;
             last = message.revision;
@@ -267,7 +330,9 @@ function start(doc: Document) {
                 }
                 retired = undefined;
             } else wanted = undefined;
-            trace("content-decision", {revision: last, enabled: message.enabled, generation});
+            acceptedDecision = {revision: last, inputRevision: message.inputRevision, enabled: message.enabled};
+            trace("content-decision", {revision: last, inputRevision: acceptedDecision.inputRevision,
+                enabled: message.enabled, generation});
             reconcile();
         });
         active.onDisconnect.addListener(() => {

@@ -22,11 +22,20 @@ type Decision = {
 };
 type LiveTab = { life: TabLifecycle; url: URL; documentId: string; private: boolean };
 type Binding = {registration: string; connection: string; instance: string};
+type DiagnosticDecision = {revision: number; inputRevision: number; enabled: boolean};
+type DiagnosticReport = {inputRevision: number; nativeDark: Detection; systemDark: boolean};
+type MarkerDiagnostic = {occurrences: number | null; foreground: string | null; background: string | null; result: string | null};
+/** Measurement labels stay separate across regular and private browsing contexts. */
+type DiagnosticAliases = {
+    workerAlias: string; namespace: string; tabAliases: Map<number, number>;
+    nextTab: number; nextDocument: number; nextConnection: number; nextRegistration: number;
+};
 type Doc = {
     port: Port; tabId: number; frameId: number; url: URL; documentId?: string; private: boolean;
     bindingId: string; tabAlias: number; alias: number; awaitingCommit: boolean; fresh: boolean; ancestors?: number[]; nativeDark?: Detection; systemDark: boolean; reader: DocumentReader;
-    portConnection: string; challenge: string; binding?: Binding; ready: boolean;
+    portConnection: string; connectionAlias: string; registrationAlias?: string; challenge: string; binding?: Binding; ready: boolean;
     fingerprint?: string; decision?: Decision; eligibleRoles: Set<FixtureRole>; inputRevision: number;
+    acceptedDecision?: DiagnosticDecision; localReport?: DiagnosticReport; marker: MarkerDiagnostic;
 };
 type Editor = {port: Port; tabId: number; private: boolean; token?: symbol; connected: boolean; displaced: boolean};
 type Settings = {paused: boolean; renderer: Renderer; access: Access; schedule: Schedule; saved: SavedPreferences};
@@ -82,15 +91,17 @@ const traceEvents = new Set([
     "candidate-enabled", "candidate-disabled", "marker-inserted", "marker-root-style", "content-read-invalidated", "render-effects",
     "candidate-dom-mutation", "teardown-error", "render-error", "candidate-load-stage",
     "candidate-enable-attempt", "candidate-enable-failed", "candidate-disable-failed",
-    "document-disconnected", "document-port-unavailable", "content-decision",
+    "document-disconnected", "document-port-unavailable", "content-decision", "marker-removal",
+    "foreign-delivery-rejected",
 ]);
-const traceNumbers = new Set("ms at revision bytes id generation receiverCount sheets rules hash opaque fixVersion".split(" "));
-const traceFlags = new Set("top enabled eligible echoed privileged".split(" "));
+const traceNumbers = new Set("ms at revision bytes id generation receiverCount sheets rules hash opaque fixVersion inputRevision occurrences before remaining pass".split(" "));
+const traceFlags = new Set("top enabled eligible echoed privileged systemDark".split(" "));
 const rootColorFields = new Set(["beforeColor", "beforeBackground", "expectedColor", "expectedBackground", "afterColor", "afterBackground"]);
 const markerResults = new Set(["applied", "unchanged", "already-matched", "mismatch", "unavailable"]);
 const traceEnums = new Set(("before-import after-import after-disable unavailable promise undefined object function threw " +
     "mutation before-decision after-teardown after-apply snapshot poll connect document-ready visible history hash " +
-    "system light dark unknown unreadable no-declaration root-declaration ambiguous loading interactive complete dynamic").split(" "));
+    "system light dark unknown unreadable no-declaration root-declaration ambiguous loading interactive complete dynamic " +
+    "decision read-result other").split(" "));
 
 function scopeFor(name: unknown, url: URL): Scope {
     switch (name) {
@@ -170,13 +181,23 @@ function parseAccess(value: unknown): Access {
 /** One instance owns the live ports, grant samples and pending reads for this background lifetime. */
 export function registerBackground(api: typeof browser) {
     const instance = uid();
+    const diagnosticContexts = new Map<boolean, DiagnosticAliases>();
+    function aliasesFor(privateContext: boolean) {
+        let value = diagnosticContexts.get(privateContext);
+        if (!value) {
+            const workerAlias = `W-${crypto.getRandomValues(new Uint32Array(1))[0].toString(16).padStart(8, "0")}`;
+            value = {workerAlias, namespace: workerAlias.slice(2), tabAliases: new Map(),
+                nextTab: 0, nextDocument: 0, nextConnection: 0, nextRegistration: 0};
+            diagnosticContexts.set(privateContext, value);
+        }
+        return value;
+    }
+    const label = (kind: "T" | "D" | "C" | "R", aliases: DiagnosticAliases, value: number) =>
+        `${kind}-${aliases.namespace}-${value}`;
     const canObserveRevocation = typeof api.permissions?.onRemoved?.addListener === "function";
     const tabs = new Map<number, LiveTab>();
     const documents = new Map<string, Doc>();
     const activeTabs = new Map<number, number>();
-    const tabAliases = new Map<number, number>();
-    let nextTabAlias = 0;
-    let nextDocumentAlias = 0;
     const editors = new Set<Editor>();
     const echoCounts = new Map<string, Map<number, number>>();
     // A browser document ID ties one port to a fresh commit, even if the outgoing port already disconnected.
@@ -201,8 +222,49 @@ export function registerBackground(api: typeof browser) {
     }
 
     function observe(doc: Doc, event: string, fields: Fields = {}) {
-        record(doc.private, event, {tab: doc.tabAlias, document: doc.alias, role: roleOf(doc.url),
+        const aliases = aliasesFor(doc.private);
+        record(doc.private, event, {workerAlias: aliases.workerAlias, tabAlias: label("T", aliases, doc.tabAlias),
+            documentAlias: label("D", aliases, doc.alias), connectionAlias: doc.connectionAlias,
+            registrationAlias: doc.registrationAlias ?? null, role: roleOf(doc.url),
             frame: doc.frameId === 0 ? "top" : "child", ...fields});
+    }
+
+    /** Give the popup safe labels and the latest measurements for one live document. */
+    function diagnosticDocument(doc: Doc) {
+        const aliases = aliasesFor(doc.private);
+        return {
+            tabAlias: label("T", aliases, doc.tabAlias), documentAlias: label("D", aliases, doc.alias),
+            frame: doc.frameId === 0 ? "top" : "child", connectionAlias: doc.connectionAlias,
+            registrationAlias: doc.registrationAlias ?? null, registered: doc.ready && !!doc.binding,
+            publishedDecision: doc.decision ? {
+                revision: doc.decision.revision, inputRevision: doc.decision.inputRevision, enabled: doc.decision.enabled,
+            } : null,
+            acceptedDecision: doc.acceptedDecision ?? null,
+            localReport: doc.localReport ?? {
+                inputRevision: doc.inputRevision, nativeDark: doc.nativeDark ?? "unknown", systemDark: doc.systemDark,
+            },
+            marker: {...doc.marker},
+        };
+    }
+
+    /** Keep the popup snapshot within its privacy context; aliases never authorize messages. */
+    function diagnosticsForEditor(e: Editor) {
+        const aliases = aliasesFor(e.private);
+        const candidate = documents.get(key(e.tabId, 0));
+        const top = candidate?.private === e.private ? candidate : undefined;
+        const tabAlias = top?.tabAlias ?? aliases.tabAliases.get(e.tabId);
+        return {
+            workerAlias: aliases.workerAlias,
+            popupBinding: {
+                tabAlias: tabAlias === undefined ? null : label("T", aliases, tabAlias),
+                topDocumentAlias: top ? label("D", aliases, top.alias) : null,
+                connectionAlias: top?.connectionAlias ?? null,
+                registered: !!top?.ready && !!top.binding,
+            },
+            documents: [...documents.values()].filter(doc => doc.private === e.private && live(doc))
+                .sort((a, b) => a.tabAlias - b.tabAlias || a.alias - b.alias)
+                .map(diagnosticDocument),
+        };
     }
 
     function enqueue(task: () => Promise<void>, failure?: () => void) {
@@ -335,6 +397,7 @@ export function registerBackground(api: typeof browser) {
             savedRevision: settings.saved.revision, preview: tab?.life.ownsEditor(e.token) ? tab.life.preview : null,
             override: tab?.life.tabOverride ?? null, private: e.private, grants,
             calibration: c.calibration, observations: c.observations, decision: documents.get(key(e.tabId, 0))?.decision ?? null,
+            diagnostics: diagnosticsForEditor(e),
         });
     }
 
@@ -436,8 +499,14 @@ export function registerBackground(api: typeof browser) {
                 return;
             }
         }
+        const aliases = aliasesFor(doc.private);
+        if (!doc.registrationAlias) doc.registrationAlias = label("R", aliases, ++aliases.nextRegistration);
         doc.binding = {registration, connection, instance};
-        return {type: "registered", challenge, ...doc.binding};
+        return {type: "registered", challenge, ...doc.binding, diagnostics: {
+            workerAlias: aliases.workerAlias, tabAlias: label("T", aliases, doc.tabAlias),
+            documentAlias: label("D", aliases, doc.alias),
+            connectionAlias: doc.connectionAlias, registrationAlias: doc.registrationAlias,
+        }};
     }
 
     async function contentConnected(port: Port, portConnection: string) {
@@ -490,13 +559,19 @@ export function registerBackground(api: typeof browser) {
             authorized: (dest, rev) => authorizeRead(doc, dest, rev),
             fetch: (dest, options) => fetch(dest, options), trace: event => observe(doc, event),
         });
-        const tabAlias = tabAliases.get(tabId) ?? ++nextTabAlias;
-        tabAliases.set(tabId, tabAlias);
+        const aliases = aliasesFor(incognito);
+        let tabAlias = aliases.tabAliases.get(tabId);
+        if (tabAlias === undefined) {
+            tabAlias = ++aliases.nextTab;
+            aliases.tabAliases.set(tabId, tabAlias);
+        }
         const awaitingCommit = navigation?.url === url.href;
         const doc: Doc = {
             portConnection, challenge: receiverToken(),
-            ready: false, bindingId: browserId ?? uid(), tabAlias, alias: ++nextDocumentAlias, awaitingCommit,
+            ready: false, bindingId: browserId ?? uid(), tabAlias, alias: ++aliases.nextDocument, awaitingCommit,
             port, tabId, frameId, url, documentId: browserId, private: incognito, fresh, reader, systemDark: false, inputRevision: 0,
+            connectionAlias: label("C", aliases, ++aliases.nextConnection),
+            marker: {occurrences: null, foreground: null, background: null, result: null},
             eligibleRoles: new Set(fixtureRoles.filter(role => context(incognito).proof.qualified(role))),
         };
         admitted = doc;
@@ -570,10 +645,48 @@ export function registerBackground(api: typeof browser) {
                 if (name === "result" && typeof value === "string" && markerResults.has(value)) fields[name] = value;
                 if (rootColorFields.has(name) && (value === null || (typeof value === "string" && /^rgba?\([0-9., %/]+\)$/.test(value)))) fields[name] = value;
             }
+            if ((message.event === "native-dark-read" || message.event === "marker-removal") &&
+                (name === "foreground" || name === "background") &&
+                (value === null || (typeof value === "string" && /^rgba?\([0-9., %/]+\)$/.test(value)))) fields[name] = value;
             if (["phase","returned","trigger","source","scheme","reason","readyState","mode"].includes(name) &&
                 typeof value === "string" && traceEnums.has(value)) fields[name] = value;
             if (["swatchColor","swatchBackground","swatchBorder","controlOutline"].includes(name) &&
                 typeof value === "string" && /^(?:rgba?\([0-9., %/]+\)|[0-9.]+px)$/.test(value)) fields[name] = value;
+        }
+        if (message.event === "content-decision" && Number.isSafeInteger(fields.revision) &&
+            Number.isSafeInteger(fields.inputRevision) && typeof fields.enabled === "boolean") {
+            // This acknowledgment belongs to the current registered port, even if it trails publication.
+            if (!doc.acceptedDecision || (fields.revision as number) > doc.acceptedDecision.revision) {
+                doc.acceptedDecision = {
+                    revision: fields.revision as number, inputRevision: fields.inputRevision as number, enabled: fields.enabled,
+                };
+            }
+        } else if (message.event === "native-dark-read" && Number.isSafeInteger(fields.inputRevision) &&
+            (fields.scheme === "light" || fields.scheme === "dark" || fields.scheme === "unknown") &&
+            typeof fields.systemDark === "boolean") {
+            doc.localReport = {inputRevision: fields.inputRevision as number, nativeDark: fields.scheme, systemDark: fields.systemDark};
+            doc.marker = {
+                ...doc.marker,
+                occurrences: Number.isSafeInteger(fields.occurrences) ? fields.occurrences as number : doc.marker.occurrences,
+                foreground: typeof fields.foreground === "string" || fields.foreground === null ? fields.foreground : doc.marker.foreground,
+                background: typeof fields.background === "string" || fields.background === null ? fields.background : doc.marker.background,
+            };
+        } else if (message.event === "marker-inserted" && Number.isSafeInteger(fields.occurrences)) {
+            doc.marker.occurrences = fields.occurrences as number;
+        } else if (message.event === "marker-root-style") {
+            doc.marker = {
+                ...doc.marker,
+                result: typeof fields.result === "string" ? fields.result : doc.marker.result,
+                foreground: typeof fields.afterColor === "string" || fields.afterColor === null ? fields.afterColor : doc.marker.foreground,
+                background: typeof fields.afterBackground === "string" || fields.afterBackground === null ? fields.afterBackground : doc.marker.background,
+            };
+        } else if (message.event === "marker-removal") {
+            doc.marker = {
+                ...doc.marker,
+                occurrences: Number.isSafeInteger(fields.remaining) ? fields.remaining as number : doc.marker.occurrences,
+                foreground: typeof fields.foreground === "string" || fields.foreground === null ? fields.foreground : doc.marker.foreground,
+                background: typeof fields.background === "string" || fields.background === null ? fields.background : doc.marker.background,
+            };
         }
         observe(doc, message.event, fields);
     }
@@ -722,9 +835,10 @@ export function registerBackground(api: typeof browser) {
     function retireTab(id: number) {
         dropFrames(id, 0);
         expireEditors(id);
-        tabs.get(id)?.life.close();
+        const removed = tabs.get(id);
+        removed?.life.close();
         tabs.delete(id);
-        tabAliases.delete(id);
+        if (removed) aliasesFor(removed.private).tabAliases.delete(id);
         for (const k of echoCounts.keys()) if (k.startsWith(`${id}/`)) echoCounts.delete(k);
         for (const [windowId, tabId] of activeTabs) if (tabId === id) activeTabs.delete(windowId);
         for (const k of arrivals.keys()) if (k.startsWith(`${id}/`)) arrivals.delete(k);

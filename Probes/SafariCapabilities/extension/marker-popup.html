@@ -18,5 +18,9 @@
 <button type="button" id="tab-restore">Restore tab default</button>
 <label><input type="checkbox" id="pause" disabled>Pause everywhere</label>
 </fieldset>
+<fieldset><legend>Document identity and appearance</legend>
+<pre id="diagnostics" aria-live="polite" style="max-width: 360px; max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 11px monospace">Waiting for worker diagnostics</pre>
+<p>For a fresh page read, call <code>safariProbeDiagnostics()</code> in the extension content world and match its aliases to the latest worker observations above.</p>
+</fieldset>
 <script src="marker-popup.js"></script>
 </html>

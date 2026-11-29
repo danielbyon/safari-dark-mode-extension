@@ -87,6 +87,29 @@ test("the staged editor uses the trusted popup protocol and the background refus
         {type: "action", action: "pause", value: true},
     ]);
 
+    assert.ok(elements.has("diagnostics"));
+    const diagnosticState = {
+        workerAlias: "W-0123abcd",
+        popupBinding: {tabAlias: "T-0123abcd-2", topDocumentAlias: "D-0123abcd-7", connectionAlias: "C-0123abcd-4", registered: true},
+        documents: [{tabAlias: "T-0123abcd-2", documentAlias: "D-0123abcd-7", frame: "top", connectionAlias: "C-0123abcd-4",
+            registrationAlias: "R-0123abcd-9", registered: true,
+            publishedDecision: {revision: 12, inputRevision: 4, enabled: true},
+            acceptedDecision: {revision: 12, inputRevision: 4, enabled: true},
+            localReport: {inputRevision: 4, nativeDark: "light", systemDark: false},
+            marker: {occurrences: 1, foreground: "rgb(224, 244, 255)", background: "rgb(24, 26, 27)"},
+            tabId: 7, documentId: "raw-document", connection: "raw-connection", registration: "raw-registration"}],
+    };
+    port.onMessage.fire({type: "state", paused: false, diagnostics: diagnosticState, instance: "raw-worker"});
+    const rendered = elements.get("diagnostics").textContent;
+    assert.match(rendered, /Worker: W-0123abcd/);
+    assert.match(rendered, /Popup: T-0123abcd-2 \/ D-0123abcd-7 \(registered\)/);
+    assert.match(rendered, /last published r12\/i4 enabled; last accepted r12\/i4 enabled/);
+    assert.match(rendered, /last marker instances 1/);
+    assert.match(rendered, /rgb\(224, 244, 255\)/);
+    for (const raw of ["raw-worker", "raw-document", "raw-connection", "raw-registration", "tabId"]) {
+        assert.equal(rendered.includes(raw), false);
+    }
+
     const api = {runtime: {id: "marker", onConnect: event(), onMessage: event()}, storage: {local: {get: async () => ({})}},
         tabs: {onCreated: event(), onRemoved: event(), onActivated: event()}};
     runInNewContext(await readFile(join(dir, "background.js"), "utf8"), {browser: api, crypto, URL, fetch: assert.fail});
@@ -101,6 +124,17 @@ test("the staged editor uses the trusted popup protocol and the background refus
     const registration = "a".repeat(32);
     const registered = await api.runtime.onMessage.fire({type: "register-document", registration, connection, challenge}, doc.sender);
     assert.equal(registered?.type, "registered");
+    assert.match(registered.diagnostics.workerAlias, /^W-[a-f0-9]{8}$/);
+const namespace = registered.diagnostics.workerAlias.slice(2);
+assert.deepEqual([registered.diagnostics.tabAlias, registered.diagnostics.documentAlias,
+    registered.diagnostics.connectionAlias, registered.diagnostics.registrationAlias],
+[`T-${namespace}-1`, `D-${namespace}-1`, `C-${namespace}-1`, `R-${namespace}-1`]);
+    assert.deepEqual(Object.keys(registered.diagnostics).sort(),
+        ["connectionAlias", "documentAlias", "registrationAlias", "tabAlias", "workerAlias"].sort());
+    const exportedIdentity = JSON.stringify(registered.diagnostics);
+    for (const raw of [connection, registration, registered.instance, "browser-doc-a"]) {
+        assert.equal(exportedIdentity.includes(raw), false);
+    }
     const binding = {registration, connection, instance: registered.instance};
     doc.onMessage.fire({type: "ready", ...binding});
     doc.onMessage.fire({type: "read", ...binding, id: 1, revision: 1, url: `${lab.resource}/css/opaque.css`});

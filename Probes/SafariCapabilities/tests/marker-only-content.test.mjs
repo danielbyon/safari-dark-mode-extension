@@ -92,7 +92,11 @@ function fixture(href = lab, controls = {}) {
         if (controls.register) return controls.register(request);
         const ownPort = ports.find(p => p.challenge === request.challenge && p.name === `probe-document:${request.connection}`);
         if (!ownPort) return undefined;
-        return {...request, type: "registered", instance: ownPort.instance};
+        return {...request, type: "registered", instance: ownPort.instance,
+            diagnostics: Object.hasOwn(controls, "diagnostics") ? controls.diagnostics : {
+                workerAlias: "W-0123abcd", tabAlias: "T-0123abcd-2", documentAlias: "D-0123abcd-7",
+                connectionAlias: "C-0123abcd-4", registrationAlias: "R-0123abcd-9",
+            }};
     }, connect({name}) {
         assert.match(name, /^probe-document:[0-9a-f]{32}$/);
         let receive, disconnect;
@@ -147,7 +151,8 @@ function fixture(href = lab, controls = {}) {
     return {doc, win, world, location, ports, requests, a, b, nodes, constructed, controls, adoptionWrites, sample: (trusted = true) =>
         doc.fire("click", {isTrusted: trusted, target: button}), mutate: () => { if (observing) mutate([]); }, poll: () => poll?.(),
         observing: () => observing, cssReads: () => cssReads,
-        system(matches) { media.matches = matches; systemChange?.(); }, traces: () => structuredClone(world.safariProbeObservations())};
+        system(matches) { media.matches = matches; systemChange?.(); }, traces: () => structuredClone(world.safariProbeObservations()),
+        diagnostics: () => structuredClone(world.safariProbeDiagnostics())};
 }
 
 async function readyFixture(...args) {
@@ -515,7 +520,7 @@ test("out-of-scope history and rejected connections stop CSS sampling until a ne
     assert.equal(f.observing(), false);
 });
 
-test("foreign envelopes before and after registration only produce sanitized local evidence", async () => {
+test("foreign deliveries are exported only after registration with sanitized receiver aliases", async () => {
     const f = fixture(lab, {manual: true}), [port] = f.ports;
     const other = await readyFixture();
     const foreign = other.ports[0].rows[0];
@@ -538,12 +543,21 @@ test("foreign envelopes before and after registration only produce sanitized loc
     const before = port.rows.length;
     port.deliver({...delivery, enabled: false});
     port.deliver({...delivery, type: "https://private.invalid/should-never-be-retained", revision: "secret"});
-    assert.equal(port.rows.length, before);
+    assert.equal(port.rows.length, before + 2, "only the two post-registration rejections are sent to the worker");
     assert.equal(f.doc.adoptedStyleSheets.at(-1), owned);
     const rejected = f.traces().filter(row => row.event === "foreign-delivery-rejected");
-    assert.deepEqual(rejected.map(row => row.fields), [
-        {type: "decision", revision: 500}, {type: "decision", revision: 500}, {type: "other"},
+    assert.deepEqual(rejected.map(row => [row.fields.type, row.fields.revision]), [
+        ["decision", 500], ["decision", 500], ["other", undefined],
     ]);
+    assert.equal(rejected[0].fields.workerAlias, undefined, "pre-registration evidence has no trusted identity");
+    for (const row of rejected.slice(1)) {
+        assert.equal(row.fields.workerAlias, "W-0123abcd");
+        assert.equal(row.fields.tabAlias, "T-0123abcd-2");
+        assert.equal(row.fields.documentAlias, "D-0123abcd-7");
+        assert.equal(row.fields.connectionAlias, "C-0123abcd-4");
+        assert.equal(row.fields.registrationAlias, "R-0123abcd-9");
+    }
+    assert.equal(port.rows.filter(row => row.type === "trace" && row.event === "foreign-delivery-rejected").length, 2);
     assert.ok(!JSON.stringify(rejected).includes(foreign.connection));
     port.decide(3, false);
     assert.equal(f.doc.adoptedStyleSheets.length, 2);
@@ -560,6 +574,10 @@ test("missing authority and contradictory authority retire only the current mark
         port.decide(2, true, override);
         assert.equal(f.doc.adoptedStyleSheets.length, 2);
         assert.equal(f.observing(), false);
+        assert.ok(f.traces().some(row => row.event === "receiver-binding-retired-uncertain"),
+            "uncertain receiver identity has a distinct local record");
+        assert.equal(f.traces().some(row => row.event === "foreign-delivery-rejected"), false,
+            "an authority failure is not mislabeled as an identifiable foreign delivery");
         port.decide(3);
         assert.equal(f.doc.adoptedStyleSheets.length, 2);
         f.win.fire("focus"); await settled();
@@ -654,4 +672,58 @@ test("focus retries a sole unsuccessful ordinary registration with a fresh conne
         fresh.decide(1);
         assert.equal(f.constructed.length, 1);
     }
+});
+
+test("the inspector snapshot ties receiver acceptance and computed marker state to sanitized aliases", async () => {
+    const f = await readyFixture(lab, {diagnostics: {
+        workerAlias: "W-0123abcd", tabAlias: "T-0123abcd-2", documentAlias: "D-0123abcd-7",
+        connectionAlias: "C-0123abcd-4", registrationAlias: "R-0123abcd-9",
+    }});
+    const [port] = f.ports;
+    port.decide(1);
+
+    const snapshot = f.diagnostics();
+    assert.deepEqual(snapshot, {
+        identity: {workerAlias: "W-0123abcd", tabAlias: "T-0123abcd-2", documentAlias: "D-0123abcd-7",
+            connectionAlias: "C-0123abcd-4", registrationAlias: "R-0123abcd-9"},
+        registered: true,
+        acceptedDecision: {revision: 1, inputRevision: 1, enabled: true},
+        localReport: {inputRevision: 1, nativeDark: "light", systemDark: true},
+        marker: {occurrences: 1, foreground: "rgb(224, 244, 255)", background: "rgb(24, 26, 27)"},
+    });
+    const exported = JSON.stringify(snapshot);
+    for (const raw of [port.connection, port.instance, port.rows[0].registration]) {
+        assert.equal(exported.includes(raw), false);
+    }
+    const accepted = f.traces().findLast(row => row.event === "content-decision");
+    assert.deepEqual([accepted.fields.workerAlias, accepted.fields.tabAlias, accepted.fields.documentAlias,
+        accepted.fields.connectionAlias, accepted.fields.registrationAlias, accepted.fields.inputRevision],
+        ["W-0123abcd", "T-0123abcd-2", "D-0123abcd-7", "C-0123abcd-4", "R-0123abcd-9", 1]);
+});
+
+test("missing diagnostic aliases do not gate a registered marker decision", async () => {
+    const f = await readyFixture(lab, {diagnostics: null});
+    const [port] = f.ports;
+    port.decide(1);
+
+    assert.equal(f.diagnostics().registered, true);
+    assert.equal(f.diagnostics().identity, null);
+    assert.equal(f.constructed.length, 1);
+});
+
+test("a disabled decision without a valid input revision removes the marker without advancing acceptance", async () => {
+    const f = await readyFixture(), [port] = f.ports;
+    port.decide(1);
+    const [initial] = f.constructed;
+    assert.ok(f.doc.adoptedStyleSheets.includes(initial));
+
+    port.decide(2, false, {inputRevision: undefined});
+    assert.ok(!f.doc.adoptedStyleSheets.includes(initial));
+    assert.deepEqual(f.traces().filter(row => row.event === "content-decision").map(row => row.fields.revision), [1]);
+    assert.equal(f.traces().findLast(row => row.event === "decision-rejected")?.fields.reason, "input-revision");
+
+    port.decide(2, true);
+    assert.equal(f.diagnostics().acceptedDecision.revision, 2);
+    assert.equal(f.diagnostics().acceptedDecision.inputRevision, 1);
+    assert.equal(f.doc.adoptedStyleSheets.length, 3);
 });

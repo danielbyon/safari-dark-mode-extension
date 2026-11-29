@@ -55,8 +55,9 @@ function laboratory({omitDocumentId = false} = {}) {
         };
         runInNewContext(workerScript, {browser: worker, crypto, URL, AbortController, fetch: assert.fail});
         const receiver = signal();
+        const states = [];
         editor = {onMessage: receiver, onDisconnect: signal(), sender: {id: runtime.id, url: runtime.getURL("popup.html")},
-            name: "probe-editor", postMessage() {}, disconnect() {}};
+            name: "probe-editor", states, postMessage(message) { states.push(structuredClone(message)); }, disconnect() {}};
     }
 
     async function calibrate() {
@@ -72,9 +73,9 @@ function laboratory({omitDocumentId = false} = {}) {
         }
     }
 
-    function open(tabId, frameId = 0, scheme = "light") {
+    function open(tabId, frameId = 0, scheme = "light", incognito = false) {
         const url = frameId ? frameURL : topURL, documentId = `fixture-${++serial}`;
-        if (!frameId) tabs.set(tabId, {id: tabId, active: true, windowId: tabId, incognito: false, url});
+        if (!frameId) tabs.set(tabId, {id: tabId, active: true, windowId: tabId, incognito, url});
         const frame = {tabId, frameId, parentFrameId: frameId ? 0 : -1, url, ...(omitDocumentId ? {} : {documentId})};
         const previous = frames.get(`${tabId}/${frameId}`);
         if (previous) worker.webNavigation.onBeforeNavigate.fire(frame);
@@ -141,15 +142,22 @@ function laboratory({omitDocumentId = false} = {}) {
                 return record.reply;
             },
         };
-        runInNewContext(documentScript, {document: doc, window: win, URL, crypto, performance, location: new URL(url),
+        const world = {document: doc, window: win, URL, crypto, performance, location: new URL(url),
             browser: {runtime}, CSSStyleSheet: class {media = {mediaText: ""}; cssRules = []; replaceSync() {}},
             MutationObserver: class {observe() {} disconnect() {}}, matchMedia: () => ({matches: true, addListener() {}}),
-            setInterval(fn) { poll = fn; }, fetch: assert.fail}, {contextCodeGeneration: {strings: false, wasm: false}});
+            setInterval(fn) { poll = fn; }, fetch: assert.fail};
+        runInNewContext(documentScript, world, {contextCodeGeneration: {strings: false, wasm: false}});
+        page.diagnostics = () => world.safariProbeDiagnostics();
         return page;
     }
 
     startWorker();
     return {open, controls, calibrate, get worker() { return worker; },
+        get latestState() { return editor.states.findLast(message => message.type === "state"); },
+        async refreshEditor() {
+            editor.onMessage.fire({type: "action", action: "refresh"});
+            await drain();
+        },
         async pause(value) {
             editor = {...editor, onMessage: signal(), onDisconnect: signal()};
             worker.runtime.onConnect.fire(editor);
@@ -180,12 +188,148 @@ function assertBound(page) {
     assert.ok(instance);
     const ordinary = page.ordinary.find(r => r.request.challenge === challenge && r.request.connection === connection);
     assert.deepEqual(ordinary?.request, {type: "register-document", registration, connection, challenge});
-    assert.deepEqual(ordinary.reply, {type: "registered", registration, connection, challenge, instance});
+    assert.deepEqual({type: ordinary.reply?.type, registration: ordinary.reply?.registration,
+        connection: ordinary.reply?.connection, challenge: ordinary.reply?.challenge, instance: ordinary.reply?.instance},
+    {type: "registered", registration, connection, challenge, instance});
+    const diagnosticAliases = ordinary.reply?.diagnostics;
+    assert.deepEqual(Object.keys(diagnosticAliases ?? {}).sort(),
+        ["connectionAlias", "documentAlias", "registrationAlias", "tabAlias", "workerAlias"].sort());
+    assert.match(diagnosticAliases.workerAlias, /^W-[a-f0-9]{8}$/);
+    assert.match(diagnosticAliases.tabAlias, /^T-[a-f0-9]{8}-[1-9][0-9]*$/);
+    assert.match(diagnosticAliases.documentAlias, /^D-[a-f0-9]{8}-[1-9][0-9]*$/);
+    assert.match(diagnosticAliases.connectionAlias, /^C-[a-f0-9]{8}-[1-9][0-9]*$/);
+    assert.match(diagnosticAliases.registrationAlias, /^R-[a-f0-9]{8}-[1-9][0-9]*$/);
+    const namespace = diagnosticAliases.workerAlias.slice(2);
+    assert.ok(diagnosticAliases.tabAlias.startsWith(`T-${namespace}-`));
+    assert.ok(diagnosticAliases.documentAlias.startsWith(`D-${namespace}-`));
+    assert.ok(diagnosticAliases.connectionAlias.startsWith(`C-${namespace}-`));
+    assert.ok(diagnosticAliases.registrationAlias.startsWith(`R-${namespace}-`));
+    for (const raw of [registration, connection, instance, "fixture-1"]) {
+        assert.equal(JSON.stringify(diagnosticAliases).includes(raw), false);
+    }
     for (const message of [...link.toContent.filter(m => m.type !== "challenge"), ...link.toWorker.filter(m => m.type !== "ready")]) {
         assert.deepEqual([message.registration, message.connection, message.instance], [registration, connection, instance], message.type);
     }
-    return {registration, connection, instance};
+    return {registration, connection, instance, diagnostics: diagnosticAliases};
 }
+
+test("popup diagnostics correlate the published decision with its registered receiver and marker", async () => {
+    const lab = laboratory();
+    await lab.calibrate();
+    const page = lab.open(1);
+    await drain();
+
+    const binding = assertBound(page);
+    const local = page.diagnostics();
+    const privatePage = lab.open(2, 0, "light", true);
+    await drain();
+    const privateAliases = assertBound(privatePage).diagnostics;
+    assert.notEqual(privateAliases.workerAlias, binding.diagnostics.workerAlias,
+        "regular and private documents use separate worker aliases");
+    for (const name of ["tabAlias", "documentAlias", "connectionAlias", "registrationAlias"]) {
+        assert.notEqual(privateAliases[name], binding.diagnostics[name], `${name} is scoped to its privacy context`);
+    }
+    await lab.refreshEditor();
+    const state = lab.latestState;
+    assert.ok(state, "the popup receives worker state for the active fixture tab");
+    assert.deepEqual(Object.keys(state.diagnostics).sort(), ["documents", "popupBinding", "workerAlias"].sort());
+    assert.match(state.diagnostics.workerAlias, /^W-[a-f0-9]{8}$/);
+    assert.equal(state.diagnostics.workerAlias, binding.diagnostics.workerAlias);
+    assert.deepEqual(Object.keys(state.diagnostics.popupBinding).sort(),
+        ["connectionAlias", "registered", "tabAlias", "topDocumentAlias"].sort());
+
+    const receiver = local.identity;
+    assert.equal(local.registered, true);
+    assert.deepEqual([receiver.workerAlias, receiver.tabAlias, receiver.documentAlias,
+        receiver.connectionAlias, receiver.registrationAlias],
+    [binding.diagnostics.workerAlias, binding.diagnostics.tabAlias, binding.diagnostics.documentAlias,
+        binding.diagnostics.connectionAlias, binding.diagnostics.registrationAlias]);
+
+    const popup = state.diagnostics.popupBinding;
+    assert.deepEqual(popup, {tabAlias: receiver.tabAlias, topDocumentAlias: receiver.documentAlias,
+        connectionAlias: receiver.connectionAlias, registered: true});
+    const [document] = state.diagnostics.documents.filter(item => item.documentAlias === receiver.documentAlias);
+    assert.deepEqual(Object.keys(document).sort(), ["acceptedDecision", "connectionAlias", "documentAlias", "frame",
+        "localReport", "marker", "publishedDecision", "registered", "registrationAlias", "tabAlias"].sort());
+    assert.equal(state.diagnostics.documents.some(item => item.documentAlias === privatePage.diagnostics().identity.documentAlias), false,
+        "the regular popup does not include diagnostics from the separate private context");
+    assert.equal(document.tabAlias, receiver.tabAlias);
+    assert.equal(document.connectionAlias, receiver.connectionAlias);
+    assert.equal(document.registrationAlias, receiver.registrationAlias);
+    const decisionTuple = value => [value?.revision, value?.inputRevision, value?.enabled];
+    assert.deepEqual(decisionTuple(document.publishedDecision), decisionTuple(local.acceptedDecision));
+    assert.deepEqual(decisionTuple(document.acceptedDecision), decisionTuple(local.acceptedDecision));
+    assert.deepEqual([document.localReport.inputRevision, document.localReport.nativeDark, document.localReport.systemDark],
+        [local.localReport.inputRevision, local.localReport.nativeDark, local.localReport.systemDark]);
+    assert.deepEqual([document.marker.occurrences, document.marker.foreground, document.marker.background],
+        [local.marker.occurrences, local.marker.foreground, local.marker.background]);
+    assert.equal(document.publishedDecision.enabled, true, "positive control publishes an enabled decision");
+    assert.equal(document.marker.occurrences, 1, "the receiver owns one marker in this document");
+    for (const raw of [binding.registration, binding.connection, binding.instance, "fixture-1"]) {
+        assert.equal(JSON.stringify(state.diagnostics).includes(raw), false);
+    }
+});
+
+test("popup marker state follows the owned removal trace when the local read is delayed", async () => {
+    const lab = laboratory();
+    await lab.calibrate();
+    const page = lab.open(1);
+    await drain();
+    assert.equal(page.adopted.length, 1);
+
+    lab.controls.holdToWorker = (target, message) =>
+        target === page && message.type === "trace" && message.event === "native-dark-read";
+    page.change("dark");
+    await drain();
+    assert.equal(page.adopted.length, 0, "the receiver removed its marker");
+
+    lab.controls.holdToWorker = undefined;
+    await lab.refreshEditor();
+    const [document] = lab.latestState.diagnostics.documents;
+    assert.equal(document.publishedDecision.enabled, false);
+    assert.equal(document.marker.occurrences, 0, "the popup snapshot consumes the marker-removal trace");
+});
+
+test("popup records a delayed receiver acceptance after a newer decision was published", async () => {
+    const lab = laboratory();
+    await lab.calibrate();
+    const acknowledgements = [];
+    lab.controls.holdToWorker = (target, message) => {
+        if (message.type === "trace" && message.event === "content-decision") {
+            acknowledgements.push({target, message});
+            return true;
+        }
+        return false;
+    };
+    const page = lab.open(1);
+    await drain();
+    page.change("dark");
+    await drain();
+    const messages = acknowledgements.map(({message}) => message);
+    const allow = messages.find(message => message.fields.enabled);
+    const deny = messages.findLast(message => !message.fields.enabled);
+    assert.ok(allow && deny, "the receiver accepted its allow and subsequent deny");
+    assert.equal(deny.fields.revision, page.link.last("decision").revision,
+        "the latest deny acknowledgment matches the worker's latest publication");
+
+    lab.controls.holdToWorker = undefined;
+    page.link.submit(allow);
+    await drain();
+    await lab.refreshEditor();
+    let [document] = lab.latestState.diagnostics.documents;
+    assert.equal(document.publishedDecision.revision, deny.fields.revision);
+    assert.deepEqual(document.acceptedDecision, {
+        revision: allow.fields.revision, inputRevision: allow.fields.inputRevision, enabled: true,
+    }, "the receiver's delayed acceptance remains observable against the newer publication");
+
+    page.link.submit(deny);
+    await drain();
+    await lab.refreshEditor();
+    [document] = lab.latestState.diagnostics.documents;
+    assert.deepEqual(document.acceptedDecision, {
+        revision: deny.fields.revision, inputRevision: deny.fields.inputRevision, enabled: false,
+    }, "the later accepted decision advances the observed receiver state");
+});
 
 test("two top documents on one worker ignore each other's decisions before and after their own decision", async () => {
     const lab = laboratory();
@@ -216,6 +360,22 @@ test("two top documents on one worker ignore each other's decisions before and a
     assert.equal(a.instance, b.instance);
     assert.notEqual(a.registration, b.registration);
     assert.notEqual(a.connection, b.connection);
+    const delivered = second.link.toWorker.findLast(message =>
+        message.type === "trace" && message.event === "foreign-delivery-rejected");
+    assert.ok(delivered, "an identified foreign decision is reported over the current registered connection");
+    assert.deepEqual([delivered.fields.workerAlias, delivered.fields.tabAlias, delivered.fields.documentAlias,
+        delivered.fields.connectionAlias, delivered.fields.registrationAlias],
+    [b.diagnostics.workerAlias, b.diagnostics.tabAlias, b.diagnostics.documentAlias,
+        b.diagnostics.connectionAlias, b.diagnostics.registrationAlias]);
+    await lab.refreshEditor();
+    const observed = lab.latestState.observations.findLast(row =>
+        row.event === "foreign-delivery-rejected" && row.documentAlias === b.diagnostics.documentAlias);
+    assert.ok(observed, "the worker records the rejection under the browser-identified receiver");
+    assert.deepEqual([observed.workerAlias, observed.tabAlias, observed.connectionAlias, observed.registrationAlias],
+        [b.diagnostics.workerAlias, b.diagnostics.tabAlias, b.diagnostics.connectionAlias, b.diagnostics.registrationAlias]);
+    for (const raw of [a.registration, a.connection, a.instance, b.registration, b.connection, b.instance, "fixture-1"]) {
+        assert.equal(JSON.stringify(observed).includes(raw), false);
+    }
 });
 
 test("frame and top reports stay with their browser-identified document and real revocation tears down immediately", async () => {
