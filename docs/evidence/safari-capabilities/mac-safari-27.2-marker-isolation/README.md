@@ -36,3 +36,21 @@ The same five-file marker measured top-host revocation on an ordinary light page
 A subsequent reload under Deny created a new document with zero adopted sheets. Restoring Allow brought the marker colors and one sheet to that replacement before any further manual reload. W2 published top-grant epochs 4, 5 and 6 across Allow, Deny and Allow. The reference popup reported the top grant false during Deny while its own grant stayed true. The old qualified calibration remained visible throughout the sampled transition.
 
 The page samples establish settled disappearance and recovery. The interval between the grant change and sheet removal, the exact teardown path, child-frame behavior and renderer-owned work in flight remain unmeasured.
+
+## 5. Tab override lifetime
+
+The fixture’s default already rendered the marker. To observe the override directly, the operator compared the worker’s editor state before and after selecting **Enable for this tab**. The first attempt reached a Safari connection-error page during reload. The operator restarted the loopback server, checked the served page against its recorded hash, and set the override again. The following results come from the served trial. [Worker readbacks, interrupted trial and cleanup](tab-override.jsonl)
+
+| Operation in the lab | Worker W2 readback |
+|---|---|
+| Enable in the original tab | Tab alias 4 held `on` at revision 48. |
+| Push a path, replace the path, change the fragment, reload the same URL | Alias 4 retained `on` at revisions 50, 52, 54 and 55. |
+| Duplicate the tab | The duplicate had alias 5 and a null override at revision 56. The original still held `on`. Both popups reported active. |
+| Go back and forward on the original host | Alias 4 retained `on` at revisions 59 and 61. |
+| Visit the reference host and go back | The override was null on the reference host and remained null on return. The probe assigned new tab aliases in the same Safari tab. |
+
+W2 stayed at permission epoch 6 with pause off and the top role qualified. These samples measure the stored override visible to the editor. The effect of overriding an opposing saved rule, explicit restore, closed-tab restoration and session recovery still need controls. A changed probe document alias alone cannot distinguish a replaced page from a new content connection.
+
+After the worker inspector closed, two ordinary echo attempts yielded no worker identity. The popup reported a disconnected background, including after a fixture reload. This left the starting identity for an uninspected idle interval unknown.
+
+Safari showed Ask for both fixture hosts before uninstall. The marker disappeared from Extensions, both loopback listeners closed, and the disposable profile disappeared from Profiles after the owner confirmed deletion. Allow unsigned extensions read on after uninstall and off after profile cleanup. The operator made no cleanup toggle.
