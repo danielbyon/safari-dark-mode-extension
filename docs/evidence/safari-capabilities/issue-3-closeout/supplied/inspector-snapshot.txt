@@ -1,0 +1,198 @@
+"{
+  \"href\": \"http://127.0.0.1:56712/page.html?theme=light&inventory=1\",
+  \"timeOrigin\": 1795996290488,
+  \"diagnostics\": {
+    \"identity\": null,
+    \"registered\": false,
+    \"acceptedDecision\": null,
+    \"localReport\": {
+      \"inputRevision\": 1,
+      \"nativeDark\": \"light\",
+      \"systemDark\": true
+    },
+    \"marker\": {
+      \"occurrences\": 0,
+      \"foreground\": \"rgb(224, 244, 255)\",
+      \"background\": \"rgb(24, 26, 27)\"
+    }
+  },
+  \"recent\": [
+    {
+      \"event\": \"marker-root-style\",
+      \"ms\": 3863898,
+      \"fields\": {
+        \"revision\": 64,
+        \"generation\": 10,
+        \"result\": \"applied\",
+        \"beforeColor\": \"rgb(24, 35, 50)\",
+        \"beforeBackground\": \"rgb(250, 250, 250)\",
+        \"expectedColor\": \"rgb(224, 244, 255)\",
+        \"expectedBackground\": \"rgb(24, 26, 27)\",
+        \"afterColor\": \"rgb(224, 244, 255)\",
+        \"afterBackground\": \"rgb(24, 26, 27)\",
+        \"workerAlias\": \"W-f6d8cf9f\",
+        \"tabAlias\": \"T-f6d8cf9f-1\",
+        \"documentAlias\": \"D-f6d8cf9f-85\",
+        \"connectionAlias\": \"C-f6d8cf9f-85\",
+        \"registrationAlias\": \"R-f6d8cf9f-55\"
+      }
+    },
+    {
+      \"event\": \"marker-removal\",
+      \"ms\": 4003910,
+      \"fields\": {
+        \"revision\": 64,
+        \"generation\": 10,
+        \"pass\": 1,
+        \"before\": 1,
+        \"remaining\": 0,
+        \"foreground\": \"rgb(24, 35, 50)\",
+        \"background\": \"rgb(250, 250, 250)\",
+        \"workerAlias\": \"W-f6d8cf9f\",
+        \"tabAlias\": \"T-f6d8cf9f-1\",
+        \"documentAlias\": \"D-f6d8cf9f-85\",
+        \"connectionAlias\": \"C-f6d8cf9f-85\",
+        \"registrationAlias\": \"R-f6d8cf9f-55\"
+      }
+    },
+    {
+      \"event\": \"document-disconnected\",
+      \"ms\": 4003910,
+      \"fields\": {}
+    },
+    {
+      \"event\": \"injected\",
+      \"ms\": 4041298,
+      \"fields\": {
+        \"readyState\": \"complete\",
+        \"top\": true,
+        \"workerAlias\": \"W-f6d8cf9f\",
+        \"tabAlias\": \"T-f6d8cf9f-1\",
+        \"documentAlias\": \"D-f6d8cf9f-89\",
+        \"connectionAlias\": \"C-f6d8cf9f-89\",
+        \"registrationAlias\": \"R-f6d8cf9f-57\"
+      }
+    },
+    {
+      \"event\": \"native-dark-read\",
+      \"ms\": 4041298,
+      \"fields\": {
+        \"scheme\": \"light\",
+        \"reason\": \"root-declaration\",
+        \"inputRevision\": 1,
+        \"systemDark\": true,
+        \"occurrences\": 0,
+        \"foreground\": \"rgb(24, 35, 50)\",
+        \"background\": \"rgb(250, 250, 250)\",
+        \"workerAlias\": \"W-f6d8cf9f\",
+        \"tabAlias\": \"T-f6d8cf9f-1\",
+        \"documentAlias\": \"D-f6d8cf9f-89\",
+        \"connectionAlias\": \"C-f6d8cf9f-89\",
+        \"registrationAlias\": \"R-f6d8cf9f-57\"
+      }
+    },
+    {
+      \"event\": \"content-decision\",
+      \"ms\": 4041302,
+      \"fields\": {
+        \"revision\": 66,
+        \"inputRevision\": 1,
+        \"enabled\": true,
+        \"generation\": 11,
+        \"workerAlias\": \"W-f6d8cf9f\",
+        \"tabAlias\": \"T-f6d8cf9f-1\",
+        \"documentAlias\": \"D-f6d8cf9f-89\",
+        \"connectionAlias\": \"C-f6d8cf9f-89\",
+        \"registrationAlias\": \"R-f6d8cf9f-57\"
+      }
+    },
+    {
+      \"event\": \"marker-stage\",
+      \"ms\": 4041302,
+      \"fields\": {
+        \"revision\": 66,
+        \"generation\": 11,
+        \"mode\": \"constructed\",
+        \"stage\": \"construct\",
+        \"result\": \"created\",
+        \"workerAlias\": \"W-f6d8cf9f\",
+        \"tabAlias\": \"T-f6d8cf9f-1\",
+        \"documentAlias\": \"D-f6d8cf9f-89\",
+        \"connectionAlias\": \"C-f6d8cf9f-89\",
+        \"registrationAlias\": \"R-f6d8cf9f-57\"
+      }
+    },
+    {
+      \"event\": \"marker-stage\",
+      \"ms\": 4041302,
+      \"fields\": {
+        \"revision\": 66,
+        \"generation\": 11,
+        \"stage\": \"replace\",
+        \"result\": \"prepared\",
+        \"workerAlias\": \"W-f6d8cf9f\",
+        \"tabAlias\": \"T-f6d8cf9f-1\",
+        \"documentAlias\": \"D-f6d8cf9f-89\",
+        \"connectionAlias\": \"C-f6d8cf9f-89\",
+        \"registrationAlias\": \"R-f6d8cf9f-57\"
+      }
+    },
+    {
+      \"event\": \"marker-inserted\",
+      \"ms\": 4041302,
+      \"fields\": {
+        \"revision\": 66,
+        \"generation\": 11,
+        \"occurrences\": 1,
+        \"workerAlias\": \"W-f6d8cf9f\",
+        \"tabAlias\": \"T-f6d8cf9f-1\",
+        \"documentAlias\": \"D-f6d8cf9f-89\",
+        \"connectionAlias\": \"C-f6d8cf9f-89\",
+        \"registrationAlias\": \"R-f6d8cf9f-57\"
+      }
+    },
+    {
+      \"event\": \"marker-root-style\",
+      \"ms\": 4041302,
+      \"fields\": {
+        \"revision\": 66,
+        \"generation\": 11,
+        \"result\": \"applied\",
+        \"beforeColor\": \"rgb(24, 35, 50)\",
+        \"beforeBackground\": \"rgb(250, 250, 250)\",
+        \"expectedColor\": \"rgb(224, 244, 255)\",
+        \"expectedBackground\": \"rgb(24, 26, 27)\",
+        \"afterColor\": \"rgb(224, 244, 255)\",
+        \"afterBackground\": \"rgb(24, 26, 27)\",
+        \"workerAlias\": \"W-f6d8cf9f\",
+        \"tabAlias\": \"T-f6d8cf9f-1\",
+        \"documentAlias\": \"D-f6d8cf9f-89\",
+        \"connectionAlias\": \"C-f6d8cf9f-89\",
+        \"registrationAlias\": \"R-f6d8cf9f-57\"
+      }
+    },
+    {
+      \"event\": \"marker-removal\",
+      \"ms\": 4172299,
+      \"fields\": {
+        \"revision\": 66,
+        \"generation\": 11,
+        \"pass\": 1,
+        \"before\": 1,
+        \"remaining\": 0,
+        \"foreground\": \"rgb(24, 35, 50)\",
+        \"background\": \"rgb(250, 250, 250)\",
+        \"workerAlias\": \"W-f6d8cf9f\",
+        \"tabAlias\": \"T-f6d8cf9f-1\",
+        \"documentAlias\": \"D-f6d8cf9f-89\",
+        \"connectionAlias\": \"C-f6d8cf9f-89\",
+        \"registrationAlias\": \"R-f6d8cf9f-57\"
+      }
+    },
+    {
+      \"event\": \"document-disconnected\",
+      \"ms\": 4172299,
+      \"fields\": {}
+    }
+  ]
+}" 

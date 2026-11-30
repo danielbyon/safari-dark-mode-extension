@@ -1,0 +1,181 @@
+"{
+  \"href\": \"http://127.0.0.1:56712/page.html?theme=light&inventory=1\",
+  \"timeOrigin\": 1795996290491,
+  \"diagnostics\": {
+    \"identity\": null,
+    \"registered\": false,
+    \"acceptedDecision\": null,
+    \"localReport\": {
+      \"inputRevision\": 1,
+      \"nativeDark\": \"light\",
+      \"systemDark\": true
+    },
+    \"marker\": {
+      \"occurrences\": 0,
+      \"foreground\": \"rgb(224, 244, 255)\",
+      \"background\": \"rgb(24, 26, 27)\"
+    }
+  },
+  \"recent\": [
+    {
+      \"event\": \"marker-root-style\",
+      \"ms\": 4041302,
+      \"fields\": {
+        \"revision\": 66,
+        \"generation\": 11,
+        \"result\": \"applied\",
+        \"beforeColor\": \"rgb(24, 35, 50)\",
+        \"beforeBackground\": \"rgb(250, 250, 250)\",
+        \"expectedColor\": \"rgb(224, 244, 255)\",
+        \"expectedBackground\": \"rgb(24, 26, 27)\",
+        \"afterColor\": \"rgb(224, 244, 255)\",
+        \"afterBackground\": \"rgb(24, 26, 27)\",
+        \"workerAlias\": \"W-f6d8cf9f\",
+        \"tabAlias\": \"T-f6d8cf9f-1\",
+        \"documentAlias\": \"D-f6d8cf9f-89\",
+        \"connectionAlias\": \"C-f6d8cf9f-89\",
+        \"registrationAlias\": \"R-f6d8cf9f-57\"
+      }
+    },
+    {
+      \"event\": \"marker-removal\",
+      \"ms\": 4172299,
+      \"fields\": {
+        \"revision\": 66,
+        \"generation\": 11,
+        \"pass\": 1,
+        \"before\": 1,
+        \"remaining\": 0,
+        \"foreground\": \"rgb(24, 35, 50)\",
+        \"background\": \"rgb(250, 250, 250)\",
+        \"workerAlias\": \"W-f6d8cf9f\",
+        \"tabAlias\": \"T-f6d8cf9f-1\",
+        \"documentAlias\": \"D-f6d8cf9f-89\",
+        \"connectionAlias\": \"C-f6d8cf9f-89\",
+        \"registrationAlias\": \"R-f6d8cf9f-57\"
+      }
+    },
+    {
+      \"event\": \"document-disconnected\",
+      \"ms\": 4172299,
+      \"fields\": {}
+    },
+    {
+      \"event\": \"injected\",
+      \"ms\": 4501511,
+      \"fields\": {
+        \"readyState\": \"complete\",
+        \"top\": true,
+        \"workerAlias\": \"W-0189f87d\",
+        \"tabAlias\": \"T-0189f87d-1\",
+        \"documentAlias\": \"D-0189f87d-2\",
+        \"connectionAlias\": \"C-0189f87d-2\",
+        \"registrationAlias\": \"R-0189f87d-1\"
+      }
+    },
+    {
+      \"event\": \"native-dark-read\",
+      \"ms\": 4501511,
+      \"fields\": {
+        \"scheme\": \"light\",
+        \"reason\": \"root-declaration\",
+        \"inputRevision\": 1,
+        \"systemDark\": true,
+        \"occurrences\": 0,
+        \"foreground\": \"rgb(224, 244, 255)\",
+        \"background\": \"rgb(24, 26, 27)\",
+        \"workerAlias\": \"W-0189f87d\",
+        \"tabAlias\": \"T-0189f87d-1\",
+        \"documentAlias\": \"D-0189f87d-2\",
+        \"connectionAlias\": \"C-0189f87d-2\",
+        \"registrationAlias\": \"R-0189f87d-1\"
+      }
+    },
+    {
+      \"event\": \"content-decision\",
+      \"ms\": 4501512,
+      \"fields\": {
+        \"revision\": 1,
+        \"inputRevision\": 1,
+        \"enabled\": false,
+        \"generation\": 11,
+        \"workerAlias\": \"W-0189f87d\",
+        \"tabAlias\": \"T-0189f87d-1\",
+        \"documentAlias\": \"D-0189f87d-2\",
+        \"connectionAlias\": \"C-0189f87d-2\",
+        \"registrationAlias\": \"R-0189f87d-1\"
+      }
+    },
+    {
+      \"event\": \"content-decision\",
+      \"ms\": 4501514,
+      \"fields\": {
+        \"revision\": 2,
+        \"inputRevision\": 1,
+        \"enabled\": false,
+        \"generation\": 11,
+        \"workerAlias\": \"W-0189f87d\",
+        \"tabAlias\": \"T-0189f87d-1\",
+        \"documentAlias\": \"D-0189f87d-2\",
+        \"connectionAlias\": \"C-0189f87d-2\",
+        \"registrationAlias\": \"R-0189f87d-1\"
+      }
+    },
+    {
+      \"event\": \"document-disconnected\",
+      \"ms\": 4595722,
+      \"fields\": {}
+    },
+    {
+      \"event\": \"injected\",
+      \"ms\": 4597702,
+      \"fields\": {
+        \"readyState\": \"complete\",
+        \"top\": true,
+        \"workerAlias\": \"W-0189f87d\",
+        \"tabAlias\": \"T-0189f87d-1\",
+        \"documentAlias\": \"D-0189f87d-4\",
+        \"connectionAlias\": \"C-0189f87d-4\",
+        \"registrationAlias\": \"R-0189f87d-3\"
+      }
+    },
+    {
+      \"event\": \"native-dark-read\",
+      \"ms\": 4597702,
+      \"fields\": {
+        \"scheme\": \"light\",
+        \"reason\": \"root-declaration\",
+        \"inputRevision\": 1,
+        \"systemDark\": true,
+        \"occurrences\": 0,
+        \"foreground\": \"rgb(224, 244, 255)\",
+        \"background\": \"rgb(24, 26, 27)\",
+        \"workerAlias\": \"W-0189f87d\",
+        \"tabAlias\": \"T-0189f87d-1\",
+        \"documentAlias\": \"D-0189f87d-4\",
+        \"connectionAlias\": \"C-0189f87d-4\",
+        \"registrationAlias\": \"R-0189f87d-3\"
+      }
+    },
+    {
+      \"event\": \"content-decision\",
+      \"ms\": 4597703,
+      \"fields\": {
+        \"revision\": 4,
+        \"inputRevision\": 1,
+        \"enabled\": false,
+        \"generation\": 11,
+        \"workerAlias\": \"W-0189f87d\",
+        \"tabAlias\": \"T-0189f87d-1\",
+        \"documentAlias\": \"D-0189f87d-4\",
+        \"connectionAlias\": \"C-0189f87d-4\",
+        \"registrationAlias\": \"R-0189f87d-3\"
+      }
+    },
+    {
+      \"event\": \"document-disconnected\",
+      \"ms\": 4617678,
+      \"fields\": {}
+    }
+  ]
+}"
