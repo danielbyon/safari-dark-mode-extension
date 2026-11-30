@@ -1,0 +1,183 @@
+Array (91) = $2
+0
+{event: "injected", ms: 3432339, fields: Object}
+1
+{event: "native-dark-read", ms: 3432340, fields: Object}
+2
+{event: "content-decision", ms: 3432394, fields: Object}
+3
+{event: "content-decision", ms: 3433388, fields: Object}
+4
+{event: "content-decision", ms: 3443808, fields: Object}
+5
+{event: "document-disconnected", ms: 3448832, fields: {}}
+6
+{event: "injected", ms: 3449961, fields: Object}
+7
+{event: "native-dark-read", ms: 3449962, fields: Object}
+8
+{event: "content-decision", ms: 3449962, fields: Object}
+9
+{event: "document-disconnected", ms: 3453366, fields: {}}
+10
+{event: "injected", ms: 3494730, fields: Object}
+11
+{event: "native-dark-read", ms: 3494730, fields: Object}
+12
+{event: "content-decision", ms: 3494733, fields: Object}
+13
+{event: "marker-stage", ms: 3494733, fields: Object}
+14
+{event: "marker-stage", ms: 3494733, fields: Object}
+15
+{event: "marker-inserted", ms: 3494733, fields: Object}
+16
+{event: "marker-root-style", ms: 3494733, fields: Object}
+17
+{event: "marker-removal", ms: 3495469, fields: Object}
+18
+{event: "document-disconnected", ms: 3495469, fields: {}}
+19
+{event: "injected", ms: 3500287, fields: Object}
+20
+{event: "native-dark-read", ms: 3500287, fields: Object}
+21
+{event: "content-decision", ms: 3500296, fields: Object}
+22
+{event: "marker-stage", ms: 3500296, fields: Object}
+23
+{event: "marker-stage", ms: 3500296, fields: Object}
+24
+{event: "marker-inserted", ms: 3500296, fields: Object}
+25
+{event: "marker-root-style", ms: 3500296, fields: Object}
+26
+{event: "marker-removal", ms: 3501111, fields: Object}
+27
+{event: "document-disconnected", ms: 3501111, fields: {}}
+28
+{event: "injected", ms: 3501330, fields: Object}
+29
+{event: "native-dark-read", ms: 3501330, fields: Object}
+30
+{event: "content-decision", ms: 3501332, fields: Object}
+31
+{event: "marker-stage", ms: 3501332, fields: Object}
+32
+{event: "marker-stage", ms: 3501332, fields: Object}
+33
+{event: "marker-inserted", ms: 3501332, fields: Object}
+34
+{event: "marker-root-style", ms: 3501332, fields: Object}
+35
+{event: "marker-removal", ms: 3501532, fields: Object}
+36
+{event: "document-disconnected", ms: 3501532, fields: {}}
+37
+{event: "injected", ms: 3504359, fields: Object}
+38
+{event: "native-dark-read", ms: 3504359, fields: Object}
+39
+{event: "content-decision", ms: 3504360, fields: Object}
+40
+{event: "marker-stage", ms: 3504360, fields: Object}
+41
+{event: "marker-stage", ms: 3504360, fields: Object}
+42
+{event: "marker-inserted", ms: 3504361, fields: Object}
+43
+{event: "marker-root-style", ms: 3504361, fields: Object}
+44
+{event: "marker-removal", ms: 3504571, fields: Object}
+45
+{event: "document-disconnected", ms: 3504571, fields: {}}
+46
+{event: "injected", ms: 3504764, fields: Object}
+47
+{event: "native-dark-read", ms: 3504764, fields: Object}
+48
+{event: "content-decision", ms: 3504766, fields: Object}
+49
+{event: "marker-stage", ms: 3504766, fields: Object}
+50
+{event: "marker-stage", ms: 3504766, fields: Object}
+51
+{event: "marker-inserted", ms: 3504766, fields: Object}
+52
+{event: "marker-root-style", ms: 3504766, fields: Object}
+53
+{event: "marker-removal", ms: 3507589, fields: Object}
+54
+{event: "document-disconnected", ms: 3507589, fields: {}}
+55
+{event: "injected", ms: 3679643, fields: Object}
+56
+{event: "native-dark-read", ms: 3679643, fields: Object}
+57
+{event: "content-decision", ms: 3679646, fields: Object}
+58
+{event: "marker-stage", ms: 3679646, fields: Object}
+59
+{event: "marker-stage", ms: 3679646, fields: Object}
+60
+{event: "marker-inserted", ms: 3679646, fields: Object}
+61
+{event: "marker-root-style", ms: 3679646, fields: Object}
+62
+{event: "marker-removal", ms: 3680484, fields: Object}
+63
+{event: "document-disconnected", ms: 3680484, fields: {}}
+64
+{event: "injected", ms: 3685004, fields: Object}
+65
+{event: "native-dark-read", ms: 3685004, fields: Object}
+66
+{event: "content-decision", ms: 3685013, fields: Object}
+67
+{event: "marker-stage", ms: 3685013, fields: Object}
+68
+{event: "marker-stage", ms: 3685013, fields: Object}
+69
+{event: "marker-inserted", ms: 3685013, fields: Object}
+70
+{event: "marker-root-style", ms: 3685013, fields: Object}
+71
+{event: "marker-removal", ms: 3691170, fields: Object}
+72
+{event: "document-disconnected", ms: 3691170, fields: {}}
+73
+{event: "injected", ms: 3691715, fields: Object}
+74
+{event: "native-dark-read", ms: 3691715, fields: Object}
+75
+{event: "content-decision", ms: 3691716, fields: Object}
+76
+{event: "marker-stage", ms: 3691716, fields: Object}
+77
+{event: "marker-stage", ms: 3691716, fields: Object}
+78
+{event: "marker-inserted", ms: 3691716, fields: Object}
+79
+{event: "marker-root-style", ms: 3691716, fields: Object}
+80
+{event: "marker-removal", ms: 3692154, fields: Object}
+81
+{event: "document-disconnected", ms: 3692154, fields: {}}
+82
+{event: "injected", ms: 3692361, fields: Object}
+83
+{event: "native-dark-read", ms: 3692361, fields: Object}
+84
+{event: "content-decision", ms: 3692362, fields: Object}
+85
+{event: "marker-stage", ms: 3692362, fields: Object}
+86
+{event: "marker-stage", ms: 3692362, fields: Object}
+87
+{event: "marker-inserted", ms: 3692362, fields: Object}
+88
+{event: "marker-root-style", ms: 3692363, fields: Object}
+89
+{event: "marker-removal", ms: 3750486, fields: Object}
+90
+{event: "document-disconnected", ms: 3750486, fields: {}}

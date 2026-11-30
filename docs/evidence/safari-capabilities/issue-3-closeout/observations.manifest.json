@@ -1,0 +1,96 @@
+{
+  "artifact": "reported-observations.jsonl",
+  "jsonlSha256": "3cf49db4008d11628b1caf02d7663755c6fcea667b7c015ff8c91813da311dae",
+  "recordCount": 13,
+  "jsonlValidated": true,
+  "taskPin": "2026.11.27",
+  "policyRevision": "a536fa90a473c346ac5df8b12125a6d2e877ee78",
+  "sourceArchive": {
+    "tag": "archive/issue-3-safari-probe-source-2026-11-29",
+    "tagObject": "4761fe66ff58f2bb8a5c91b39394c16f4df2921f",
+    "commit": "e827c4b04204e31bff3e9e2a2481f526f8c1a786",
+    "tree": "d4ea072f1696e0d3a2984245d33b9a6cfd8c18d6",
+    "originalIssue3Baseline": "278158ff451193486e2a11925083d65952ab0478"
+  },
+  "capturedInputs": [
+    {
+      "path": "supplied/event-inventory.txt",
+      "bytes": 5298,
+      "sha256": "d21047172f21058d2187320e71edf3888b7579ce2db3bfe7d9ab901136ee1d41",
+      "provenance": "owner-supplied text attachment, copied verbatim",
+      "format": "verbatim console text; not a JSON document"
+    },
+    {
+      "path": "supplied/marker-removal-trace.txt",
+      "bytes": 8242,
+      "sha256": "1544852fce9c1f9ddbc57927ba02d0406dabe2f27f80789392e2901b4f3ebca4",
+      "provenance": "owner-supplied text attachment, copied verbatim",
+      "format": "verbatim console text; not a JSON document"
+    },
+    {
+      "path": "supplied/inspector-snapshot.txt",
+      "bytes": 5946,
+      "sha256": "3404d05010b9a1f723c601b37463e59ae916abd922e841f0dd257d0b04d2d403",
+      "provenance": "owner-supplied text attachment, copied verbatim",
+      "format": "verbatim console text; not a JSON document"
+    },
+    {
+      "path": "supplied/worker-registration-snapshot.txt",
+      "bytes": 5273,
+      "sha256": "0c79b6e0563f4ef3be931daa321984c40eed0aca9935953287547b0b89f0a27d",
+      "provenance": "owner-supplied text attachment, copied verbatim",
+      "format": "verbatim console text; not a JSON document"
+    }
+  ],
+  "scope": {
+    "screenshots": "not included in the evidence files; supplied conversation screenshots show the fixture page and extension popup but do not identify the browser document or tie it to the inspected content execution",
+    "ignoredProbeScratch": "preserved in the original probe worktree and not copied into the public archive",
+    "browserActions": "no affected-document reload, stylesheet reordering, removal control, or preview qualification",
+    "currentListenerReadback": "listeners on 127.0.0.1 and ::1 at ports 56712 and 56713; process identity and served content unverified"
+  },
+  "recordInventory": [
+    "inspector-diagnostic",
+    "later-inspector-diagnostic",
+    "popup-registered-row",
+    "top-host-calibration-report",
+    "record-only-fixture-sample",
+    "worker-view-f6d8cf9f-D83",
+    "worker-view-f6d8cf9f-D91",
+    "unexpected-order-fixture-report",
+    "marker-removal-and-disconnect-summary",
+    "aborted-fixture-navigation-check",
+    "historical-pr11-ci-run",
+    "current-loopback-listener-readback",
+    "conversation-reported-final-identity-reconciliation"
+  ],
+  "inputShapeChecks": {
+    "eventInventory": {
+      "source": "supplied/event-inventory.txt",
+      "declaredArrayLength": 91,
+      "indexedEntries": 91,
+      "indexRange": [
+        0,
+        90
+      ],
+      "eventRows": 91,
+      "collapsedObjectFields": 80,
+      "explicitEmptyObjectFields": 11,
+      "limit": "Object values collapsed by the console are not present in the capture."
+    },
+    "consoleCaptures": {
+      "paths": [
+        "supplied/inspector-snapshot.txt",
+        "supplied/worker-registration-snapshot.txt",
+        "supplied/marker-removal-trace.txt"
+      ],
+      "format": "verbatim text excerpts; not parseable JSON",
+      "limit": "The JSONL contains normalized fields from these sources and does not restore omitted properties."
+    }
+  },
+  "conversationReports": [
+    {
+      "record": "conversation-reported-final-identity-reconciliation",
+      "provenance": "owner-reported conversation text, normalized for this inventory; not a verbatim runtime capture and has no separate attachment"
+    }
+  ]
+}

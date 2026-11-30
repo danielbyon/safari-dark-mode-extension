@@ -2,6 +2,8 @@
 
 Status: proposed investigation sequence; product discovery accepted and clarified after independent documentation review. WCAG 2.2 AA and the product-controlled qualification boundary are accepted in Q78; revised baseline requires independent review before publication.
 
+**Superseded for Issue #3:** This proposal predates the amended closeout scope. Use [Safari technical feasibility status](safari-technical-feasibility.md) and the [amended Issue #3](https://github.com/danielbyon/safari-dark-mode-extension/issues/3) for probe evidence, ownership transfers, and closeout sequencing. This document remains the broader technical-feasibility plan.
+
 ## Discovery closeout
 
 The owner confirmed Q65 on 2026-11-25: conclude product discovery and proceed with technical feasibility planning. This authorizes planning, not production implementation, final engine selection, an OS-floor decision, issue publication, or a release.
