@@ -1,6 +1,6 @@
 # Safari technical feasibility status
 
-Status date: 2026-11-30. Issue #3 remains open. This record closes the standalone probe evidence; it does not qualify production architecture, renderer selection, deployment floors, or release readiness. The final owner-supplied runtime captures are dated 2026-11-29.
+Status date: 2026-11-30. Issue #3 remains open pending evidence integration and applicable cleanup verification. Close it after those steps are complete. This record closes the standalone probe evidence; it does not qualify production architecture, renderer selection, deployment floors, or release readiness. The final owner-supplied runtime captures are dated 2026-11-29.
 
 The governing development-process pin remains `2026.11.27`, policy revision `a536fa90a473c346ac5df8b12125a6d2e877ee78`.
 
@@ -10,7 +10,7 @@ The complete tracked probe history is preserved at [`archive/issue-3-safari-prob
 
 The tag contains the probe source, run procedures, historical acceptance matrix, validation records, sanitized Safari observations, package receipts, and observation manifests. The archived `docs/plans/issue-3-remaining-acceptance.md` is a historical matrix, not a verbatim copy of Issue #3's six original acceptance groups. It predates the amended issue; the amended issue governs any difference in ownership or sequencing.
 
-Owner-supplied text captures are retained verbatim in [`docs/evidence/safari-capabilities/issue-3-closeout/supplied/`](../evidence/safari-capabilities/issue-3-closeout/supplied/). The console captures are text files, not parseable JSON; collapsed `Object` values remain unavailable. `reported-observations.jsonl` contains normalized records and selected fields from the captures. Conversation-only reports are normalized rather than verbatim transcripts, and have no separate source file. The manifest inventories every JSONL record and records each attachment's digest, byte count, and source archive revision. Screenshots are omitted because they show unrelated Safari tabs and do not link a content execution to a browser document.
+Owner-supplied text captures are retained verbatim in [`docs/evidence/safari-capabilities/issue-3-closeout/supplied/`](../evidence/safari-capabilities/issue-3-closeout/supplied/). The console captures are text files, not parseable JSON; collapsed `Object` values remain unavailable. `reported-observations.jsonl` contains normalized records and selected fields from the captures. Conversation-only reports are normalized rather than verbatim transcripts, and have no separate source file. The manifest inventories every JSONL record and records each attachment's digest, byte count, and source archive revision. The screenshots supplied in the conversation show the fixture page and extension popup, but provide no browser document identifier and do not tie the inspected content execution to that page. They are not included in the evidence files.
 
 The archived package and evidence identities are:
 
@@ -25,7 +25,7 @@ The archived package and evidence identities are:
 
 The old probe worktree's ignored `.chatgpt` directory contains 771 files totaling 75,084,297 bytes. Its latest file modification was 2026-11-28 20:19:46 Pacific. The directory contains local build snapshots, review material, and CI logs. Those files remain in the old worktree and are not part of the public archive. The owner-supplied 2026-11-29 diagnostics are retained separately above.
 
-The closeout worktree was bootstrapped from origin/main at commit 797db4e11a3def9a258f9f354bfe66952e29a534, tree 055a12961114346b36300ba7f4303c1b863abf4a, on branch codex/issue-3-evidence-closeout. The task-root MCP disposition is registered-or-potentially-outstanding: CodeGraph indexed one file and zero code nodes; the current TokenSave readback reports 19 files, 116 nodes, and 28 edges; Serena reported its language server ready for this root. A CodeGraph MCP lookup before initialization reported no index and was not retried. No MCP service was modified or restarted. The worktree remains while the candidate is unmerged.
+The closeout worktree was bootstrapped from origin/main at commit 797db4e11a3def9a258f9f354bfe66952e29a534, tree 055a12961114346b36300ba7f4303c1b863abf4a, on branch codex/issue-3-evidence-closeout. The GPT Repo MCP read-only registered-root inventory listed `repo_id` `safari-dark-mode-extension` at `/Users/daniel/Projects/safari-dark-mode-extension`; the closeout worktree path was absent. The closeout worktree was therefore not enrolled in GPT Repo MCP at the time of that readback. CodeGraph indexed one file and zero code nodes; TokenSave reported 19 files, 116 nodes, and 28 edges; Serena reported its language server ready for this root. Those separate initializations do not establish GPT Repo MCP enrollment. A CodeGraph MCP lookup before initialization reported no index and was not retried. No MCP service was modified or restarted. The worktree remains while the candidate is unmerged.
 
 ### Reproduction and evidence index
 
@@ -84,11 +84,27 @@ This closeout made no Safari changes. Its read-only socket check found listeners
 | Scheduling, system clock, appearance, wake-up, and shortcuts | **Deterministic:** calendar and schedule logic has local test coverage. **NOT_RUN:** real clock/time-zone changes, DST transitions, native appearance delivery, browser suspension/wake-up, and shortcut conflicts were not qualified. | Synthetic time does not prove operating-system behavior. #5 defines the contract; #8 defines the qualification method; #12 owns integrated controls. |
 | Qualification thresholds and release floors | **Documented, not decided:** prior planning records proposed procedures and candidate API boundaries. | No engine, manifest, minimum OS, comparative quality threshold, or release decision follows from the standalone probe. #8 owns the protocol and gates; #9 owns platform floors. |
 
+### Archived renderer findings for Issue #4
+
+The archived [private, deferred initialization report](https://github.com/danielbyon/safari-dark-mode-extension/blob/archive/issue-3-safari-probe-source-2026-11-29/Probes/SafariCapabilities/private-deferred-feasibility.md) and its [machine-readable Node VM results](https://github.com/danielbyon/safari-dark-mode-extension/blob/archive/issue-3-safari-probe-source-2026-11-29/docs/evidence/safari-capabilities/loading-controls/private-deferred.jsonl) record five renderer findings. They are inputs to Issue #4, not new probe work. Deterministic results below describe that archived synthetic harness; none qualifies Safari behavior.
+
+| Finding | Deterministic evidence and follow-up | Actual Safari status |
+|---|---|---|
+| Last-delivered eligibility gate | The VM blocked factory entry when denial, obsolete input, a local URL or appearance change, delivered revocation, or disconnection preceded the final check. A simulated revocation withheld from the content world still allowed initialization and rendering until its notice arrived. | Safari's cross-process grant state and revocation delivery timing remain unmeasured. A final local check cannot establish an undelivered browser decision. |
+| Stale native-dark stylesheet inventory | A dark site sheet added after the initial inventory was not detected; the old inventory remained in use and the factory and fallback ran. The archived browser proposal calls for failing closed when the inventory changes, but records no implemented correction for this case. | Safari sheet mutation observation and the proposed guard are unqualified. |
+| Reentrant denial during enable | In the VM, synchronous denial during an enable attempt let the older apply resume and briefly enable the fallback with an extra observer. Later commit [`d6c9125`](https://github.com/danielbyon/safari-dark-mode-extension/blob/d6c91258aadcb55b2fe993d00d3fd8ec009ff153/Probes/SafariCapabilities/tests/deferred.test.mjs) corrected the offline assertions to require disable and teardown, with the fallback absent and observer count restored. | This is a deterministic test correction, not a Safari result. Safari event ordering and renderer teardown under reentrant denial remain unmeasured. |
+| Messaging changes after deferred initialization | In the eligible VM case, initialization replaced the synthetic runtime's send and listener methods. Calls changed from Promise-plus-echo to `undefined` without a caller-visible reply, and public disable did not restore the methods. | Safari runtime aliasing, other listeners, and caller-visible messaging remain unmeasured. The archive records no correction restoring those methods. |
+| Renderer side effects at enable | The audited source inserts a script carrying the stylesheet proxy even when both proxy flags are false. With the VM head fixed at `null`, public enable created a fallback style; disabling before a head appeared did not establish safe headed rendering. The proposed browser experiment excludes public enable. | Safari CSP effects, page-world exposure, head arrival, and rendered pixels remain unmeasured. |
+
+Issue #4 can use these records when it begins its separately authorized, product-shaped renderer work. The deterministic test correction does not resolve the corresponding Safari questions or authorize another standalone probe.
+
 ### Identity and disconnect boundary
 
 The pasted data distinguishes extension receiver records, but it does not identify the browser document across the reports.
 
 The D-5 popup row and the unregistered inspector sample are distinct extension execution records: the inspector has no identity or registration, while the popup resolves to registered D-5/C-5/R-4. The captures provide no browser-document identifier to establish whether those executions belong to the same Safari document.
+
+The latest conversation report, normalized in `reported-observations.jsonl`, is not a verbatim runtime capture. It assigns the disconnected inspector to W-0189f87d / D26 / C26 / R25 and the registered popup to W-3e34e20e / D5 / C5 / R4, with published and accepted decisions disabled at r5/i1. The reported page and inspector time origins are 1795996290587 and 1795996290584; no reload was reported. The earlier conversation-reported `popup-registered-row` assigns W-0189f87d to D-0189f87d-5 / C-0189f87d-5 / R-0189f87d-4. The D/C/R suffixes align with the latest report, but its worker alias differs. No source explains whether both reports describe the same popup or worker lifetime, so preserve both and leave that association unresolved. Neither the aliases nor time origins establish whether the inspector and popup belonged to one browser document.
 
 | Lifetime | Evidence | Conclusion |
 |---|---|---|
@@ -101,7 +117,7 @@ The earliest disconnect notification in the supplied 91-event inventory is `docu
 
 No record contains a call stack or the explicit `dropPort`, receiver-binding `fail`, worker `drop`, `retireBinding`, `port.disconnect()`, or either endpoint's disconnect-handler call site. No runtime error was supplied. The captures cannot distinguish a locally requested closure from notification that the transport had already closed.
 
-The requested debugger state could not be observed. The active Safari window was unrelated, and the navigation attempt ended before the fixture loaded. No probe reproduction or fixture control was run; the disconnect initiator remains unobservable.
+The requested debugger state could not be observed. The active Safari window was unrelated, and the navigation attempt ended before the fixture loaded. No controlled live-browser reproduction or fixture control was performed in this closeout. A record-only attempt at `ms: 19761963` is conversation-reported and did not reproduce the initiating disconnect; it is not a capture of the initiating event, which remains unknown.
 
 If attribution is needed in an authorized future run, the minimum evidence is the exact installed package/source binding and Safari/macOS build, the fixture host-grant state, and a single correlated capture of the first breakpoint hit and call stack at the listed close sites. Record sanitized worker, tab, document, connection, and registration aliases plus any runtime error from both endpoints. Capture stylesheet object references before and after teardown so the residual sheet can be compared by identity. No such run was performed in this closeout.
 
@@ -148,8 +164,8 @@ Issue #3 remains Open, and its amended closeout criteria leave all six historica
 
 ## Feasibility sequence
 
-1. Complete this evidence closeout and preserve Issue #3 as open.
-2. Start #4 from a narrow product-shaped Safari positive control. It no longer depends on qualifying the standalone probe. Keep its renderer measurements and cleanup findings separate from the archived marker results.
+1. Complete independent review and integrate evidence-only PR #13. Verify primary-main synchronization, the archive tag and contents, PR #11's closed-unmerged disposition, and retention of the original source branch and worktree. Reconcile the archived per-profile cleanup records with their recorded outcomes and limits, and verify this closeout's read-only listener inventory. Keep the current extension/grant state marked unverified; leave listeners with unknown owner and served content untouched. Close Issue #3 after evidence integration, these applicable cleanup checks, and the amended closeout criteria are complete.
+2. After Issue #3 closes, start #4 from its own narrow, authorized, product-shaped Safari positive control. It does not depend on qualifying the standalone probe. Keep its renderer measurements and cleanup findings separate from the archived marker results.
 3. Use #4 findings with #5 to define the renderer/runtime and authorization contracts. Continue #6 persistence/synchronization and #7 entitlement/access work under their existing criteria.
 4. Have #8 define the candidate corpus, measurements, independent gates, and owner-approved thresholds before integrated lifecycle qualification.
 5. Have #9 decide candidate minimum OS versions from required product behavior and actual platform capability evidence. The historical API screen is not a floor decision.

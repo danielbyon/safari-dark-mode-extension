@@ -1,7 +1,7 @@
 {
   "artifact": "reported-observations.jsonl",
-  "jsonlSha256": "4be9e381a0f6124f475ad04cebf3812ac892607ffd5ca5f15eaa94cd4afd077d",
-  "recordCount": 12,
+  "jsonlSha256": "3cf49db4008d11628b1caf02d7663755c6fcea667b7c015ff8c91813da311dae",
+  "recordCount": 13,
   "jsonlValidated": true,
   "taskPin": "2026.11.27",
   "policyRevision": "a536fa90a473c346ac5df8b12125a6d2e877ee78",
@@ -43,7 +43,7 @@
     }
   ],
   "scope": {
-    "screenshots": "omitted; unrelated Safari tabs do not establish document identity",
+    "screenshots": "not included in the evidence files; supplied conversation screenshots show the fixture page and extension popup but do not identify the browser document or tie it to the inspected content execution",
     "ignoredProbeScratch": "preserved in the original probe worktree and not copied into the public archive",
     "browserActions": "no affected-document reload, stylesheet reordering, removal control, or preview qualification",
     "currentListenerReadback": "listeners on 127.0.0.1 and ::1 at ports 56712 and 56713; process identity and served content unverified"
@@ -60,7 +60,8 @@
     "marker-removal-and-disconnect-summary",
     "aborted-fixture-navigation-check",
     "historical-pr11-ci-run",
-    "current-loopback-listener-readback"
+    "current-loopback-listener-readback",
+    "conversation-reported-final-identity-reconciliation"
   ],
   "inputShapeChecks": {
     "eventInventory": {
@@ -85,5 +86,11 @@
       "format": "verbatim text excerpts; not parseable JSON",
       "limit": "The JSONL contains normalized fields from these sources and does not restore omitted properties."
     }
-  }
+  },
+  "conversationReports": [
+    {
+      "record": "conversation-reported-final-identity-reconciliation",
+      "provenance": "owner-reported conversation text, normalized for this inventory; not a verbatim runtime capture and has no separate attachment"
+    }
+  ]
 }
