@@ -145,3 +145,7 @@ _Avoid_: Shared settings (purchase access does not merge the family's preference
 **Permanent unlock**:
 A one-time purchase granting non-expiring access, including future versions and features released within this app.
 _Avoid_: Subscription; perpetual maintenance promise
+
+## Rendering engine direction
+
+Issue #4 conditionally selects the corrected Dark Reader adaptation as the initial dynamic rendering baseline. This is an implementation direction, not production qualification. Product-owned compatibility, accessibility, performance, customization, permission, lifecycle, restoration, and Safari integration gates remain open. Competitor parity is not a release gate. See ADR 0010 and the [final Issue #4 feasibility summary](docs/evidence/rendering-feasibility/final-feasibility-summary.md).

@@ -4,6 +4,8 @@ status: accepted
 
 # Full appearance controls are a first-release requirement
 
+> **Current disposition, 2026-12-02:** Appearance customization remains a first-party product requirement independent of competitor parity. The competitive rationale below is historical context; ADR 0010 records the superseding product-first strategy.
+
 The owner selected the expanded appearance controls for the initial release because the product must compete at launch. Presets-only and a reduced customization launch were rejected. This increases the combinations that rendering evaluation and usability validation must cover; it does not relax the existing compatibility and performance priorities.
 
 ## Accepted scope

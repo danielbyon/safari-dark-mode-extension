@@ -1,0 +1,17 @@
+{
+    "compilerOptions": {
+        "allowJs": true,
+        "checkJs": true,
+        "lib": ["ES2022", "DOM"],
+        "noEmit": true,
+        "strict": true,
+        "target": "ES2022"
+    },
+    "include": [
+        "types/browser.d.ts",
+        "scripts/cssom-notifier.js",
+        "scripts/message-bridge.js",
+        "scripts/popup.js",
+        "scripts/preview-eligibility-fixture.js"
+    ]
+}

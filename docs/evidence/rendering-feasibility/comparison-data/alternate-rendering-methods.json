@@ -1,0 +1,1611 @@
+{
+  "renderer": "8aa65305c4622f401acb60d3d42228f6659eb66e570e5997ead233d58a930906",
+  "results": {
+    "off": {
+      "before": {
+        "samples": {
+          "article": {
+            "bg": "rgb(255, 255, 255)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(118, 131, 146)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "note": {
+            "bg": "rgb(255, 255, 255)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(97, 110, 123)",
+            "outline": "rgb(18, 91, 172)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "article-link": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(7, 85, 156)",
+            "boundary": "rgb(7, 85, 156)",
+            "outline": "rgb(7, 85, 156)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "success": {
+            "bg": "rgb(216, 241, 223)",
+            "fg": "rgb(21, 79, 49)",
+            "boundary": "rgb(21, 79, 49)",
+            "outline": "rgb(21, 79, 49)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "error": {
+            "bg": "rgb(254, 224, 223)",
+            "fg": "rgb(140, 38, 37)",
+            "boundary": "rgb(140, 38, 37)",
+            "outline": "rgb(140, 38, 37)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "charts": {
+            "bg": "rgb(255, 255, 255)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(118, 131, 146)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "series-a": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "rgb(0, 89, 168)",
+            "filter": "none"
+          },
+          "series-b": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "rgb(165, 64, 20)",
+            "filter": "none"
+          },
+          "cssom": {
+            "bg": "rgb(233, 231, 222)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "photo-background": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "none"
+          }
+        },
+        "mode": null,
+        "filter": "none",
+        "adopted": "rgb(232, 229, 250)",
+        "note": "",
+        "focus": "note"
+      },
+      "changed": {
+        "samples": {
+          "article": {
+            "bg": "rgb(255, 255, 255)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(118, 131, 146)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "note": {
+            "bg": "rgb(255, 255, 255)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(97, 110, 123)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "article-link": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(7, 85, 156)",
+            "boundary": "rgb(7, 85, 156)",
+            "outline": "rgb(7, 85, 156)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "success": {
+            "bg": "rgb(216, 241, 223)",
+            "fg": "rgb(21, 79, 49)",
+            "boundary": "rgb(21, 79, 49)",
+            "outline": "rgb(21, 79, 49)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "error": {
+            "bg": "rgb(254, 224, 223)",
+            "fg": "rgb(140, 38, 37)",
+            "boundary": "rgb(140, 38, 37)",
+            "outline": "rgb(140, 38, 37)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "charts": {
+            "bg": "rgb(255, 255, 255)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(118, 131, 146)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "series-a": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "rgb(147, 53, 31)",
+            "filter": "none"
+          },
+          "series-b": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "rgb(165, 64, 20)",
+            "filter": "none"
+          },
+          "cssom": {
+            "bg": "rgb(245, 166, 35)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "photo-background": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "none"
+          }
+        },
+        "mode": null,
+        "filter": "none",
+        "adopted": "rgb(158, 219, 211)",
+        "note": "",
+        "focus": ""
+      },
+      "beforeRemoval": {
+        "samples": {
+          "article": {
+            "bg": "rgb(255, 255, 255)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(118, 131, 146)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "note": {
+            "bg": "rgb(255, 255, 255)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(97, 110, 123)",
+            "outline": "rgb(18, 91, 172)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "article-link": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(7, 85, 156)",
+            "boundary": "rgb(7, 85, 156)",
+            "outline": "rgb(7, 85, 156)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "success": {
+            "bg": "rgb(216, 241, 223)",
+            "fg": "rgb(21, 79, 49)",
+            "boundary": "rgb(21, 79, 49)",
+            "outline": "rgb(21, 79, 49)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "error": {
+            "bg": "rgb(254, 224, 223)",
+            "fg": "rgb(140, 38, 37)",
+            "boundary": "rgb(140, 38, 37)",
+            "outline": "rgb(140, 38, 37)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "charts": {
+            "bg": "rgb(255, 255, 255)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(118, 131, 146)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "series-a": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "rgb(147, 53, 31)",
+            "filter": "none"
+          },
+          "series-b": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "rgb(165, 64, 20)",
+            "filter": "none"
+          },
+          "cssom": {
+            "bg": "rgb(245, 166, 35)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "photo-background": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "none"
+          }
+        },
+        "mode": null,
+        "filter": "none",
+        "adopted": "rgb(158, 219, 211)",
+        "note": "retained note",
+        "focus": "note"
+      },
+      "restored": {
+        "samples": {
+          "article": {
+            "bg": "rgb(255, 255, 255)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(118, 131, 146)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "note": {
+            "bg": "rgb(255, 255, 255)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(97, 110, 123)",
+            "outline": "rgb(18, 91, 172)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "article-link": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(7, 85, 156)",
+            "boundary": "rgb(7, 85, 156)",
+            "outline": "rgb(7, 85, 156)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "success": {
+            "bg": "rgb(216, 241, 223)",
+            "fg": "rgb(21, 79, 49)",
+            "boundary": "rgb(21, 79, 49)",
+            "outline": "rgb(21, 79, 49)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "error": {
+            "bg": "rgb(254, 224, 223)",
+            "fg": "rgb(140, 38, 37)",
+            "boundary": "rgb(140, 38, 37)",
+            "outline": "rgb(140, 38, 37)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "charts": {
+            "bg": "rgb(255, 255, 255)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(118, 131, 146)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "series-a": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "rgb(147, 53, 31)",
+            "filter": "none"
+          },
+          "series-b": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "rgb(165, 64, 20)",
+            "filter": "none"
+          },
+          "cssom": {
+            "bg": "rgb(245, 166, 35)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "photo-background": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "none"
+          }
+        },
+        "mode": null,
+        "filter": "none",
+        "adopted": "rgb(158, 219, 211)",
+        "note": "retained note",
+        "focus": "note"
+      },
+      "pixels": {
+        "photo": {
+          "sha256": "25c7a7173c96bf220039f77ac759476eaaf28f7a8b9f4bb080f7061406f4afa8",
+          "center": [
+            52,
+            67,
+            52
+          ]
+        },
+        "photo-background": {
+          "sha256": "f4b3f9b63595b4178759b5b13eaf8644a502db643083d82715018f42b86c5596",
+          "center": [
+            60,
+            73,
+            55
+          ]
+        },
+        "video": {
+          "sha256": "4e82b10685267a7157821a5f72273e1094b40f56a9f35e12757490179c5bbe48",
+          "center": [
+            0,
+            190,
+            0
+          ]
+        },
+        "series-canvas": {
+          "sha256": "3c4f3359b2fcef9440c7db5c59d1afe8cb7927e08801ec3d027b8c5f4f7ea059",
+          "center": [
+            255,
+            255,
+            255
+          ]
+        },
+        "series-svg": {
+          "sha256": "f1640fa7a76a648ca815bd73886f81fb17dbadb97d125f3e53467883ce901ca9",
+          "center": [
+            255,
+            255,
+            255
+          ]
+        }
+      }
+    },
+    "stage": {
+      "before": {
+        "samples": {
+          "article": {
+            "bg": "rgb(24, 26, 27)",
+            "fg": "rgb(232, 230, 227)",
+            "boundary": "rgb(83, 90, 93)",
+            "outline": "rgb(232, 230, 227)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "note": {
+            "bg": "rgb(24, 26, 27)",
+            "fg": "rgb(205, 200, 194)",
+            "boundary": "rgb(104, 96, 85)",
+            "outline": "rgb(19, 95, 179)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "article-link": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(113, 189, 249)",
+            "boundary": "rgb(113, 189, 249)",
+            "outline": "rgb(113, 189, 249)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "success": {
+            "bg": "rgb(22, 61, 40)",
+            "fg": "rgb(200, 196, 189)",
+            "boundary": "rgb(200, 196, 189)",
+            "outline": "rgb(200, 196, 189)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "error": {
+            "bg": "rgb(69, 4, 2)",
+            "fg": "rgb(218, 118, 117)",
+            "boundary": "rgb(218, 118, 117)",
+            "outline": "rgb(218, 118, 117)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "charts": {
+            "bg": "rgb(24, 26, 27)",
+            "fg": "rgb(232, 230, 227)",
+            "boundary": "rgb(83, 90, 93)",
+            "outline": "rgb(232, 230, 227)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "series-a": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(232, 230, 227)",
+            "boundary": "rgb(232, 230, 227)",
+            "outline": "rgb(232, 230, 227)",
+            "stroke": "rgb(103, 189, 255)",
+            "filter": "none"
+          },
+          "series-b": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(232, 230, 227)",
+            "boundary": "rgb(232, 230, 227)",
+            "outline": "rgb(232, 230, 227)",
+            "stroke": "rgb(235, 137, 94)",
+            "filter": "none"
+          },
+          "cssom": {
+            "bg": "rgb(38, 36, 25)",
+            "fg": "rgb(205, 200, 194)",
+            "boundary": "rgb(205, 200, 194)",
+            "outline": "rgb(205, 200, 194)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "photo-background": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(232, 230, 227)",
+            "boundary": "rgb(232, 230, 227)",
+            "outline": "rgb(232, 230, 227)",
+            "stroke": "none",
+            "filter": "none"
+          }
+        },
+        "mode": "dynamic",
+        "filter": "none",
+        "adopted": "rgb(33, 35, 37)",
+        "note": "",
+        "focus": "note"
+      },
+      "changed": {
+        "samples": {
+          "article": {
+            "bg": "rgb(24, 26, 27)",
+            "fg": "rgb(232, 230, 227)",
+            "boundary": "rgb(83, 90, 93)",
+            "outline": "rgb(232, 230, 227)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "note": {
+            "bg": "rgb(24, 26, 27)",
+            "fg": "rgb(205, 200, 194)",
+            "boundary": "rgb(104, 96, 85)",
+            "outline": "rgb(205, 200, 194)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "article-link": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(113, 189, 249)",
+            "boundary": "rgb(113, 189, 249)",
+            "outline": "rgb(113, 189, 249)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "success": {
+            "bg": "rgb(22, 61, 40)",
+            "fg": "rgb(200, 196, 189)",
+            "boundary": "rgb(200, 196, 189)",
+            "outline": "rgb(200, 196, 189)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "error": {
+            "bg": "rgb(69, 4, 2)",
+            "fg": "rgb(218, 118, 117)",
+            "boundary": "rgb(218, 118, 117)",
+            "outline": "rgb(218, 118, 117)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "charts": {
+            "bg": "rgb(24, 26, 27)",
+            "fg": "rgb(232, 230, 227)",
+            "boundary": "rgb(83, 90, 93)",
+            "outline": "rgb(232, 230, 227)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "series-a": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(232, 230, 227)",
+            "boundary": "rgb(232, 230, 227)",
+            "outline": "rgb(232, 230, 227)",
+            "stroke": "rgb(224, 132, 110)",
+            "filter": "none"
+          },
+          "series-b": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(232, 230, 227)",
+            "boundary": "rgb(232, 230, 227)",
+            "outline": "rgb(232, 230, 227)",
+            "stroke": "rgb(235, 137, 94)",
+            "filter": "none"
+          },
+          "cssom": {
+            "bg": "rgb(38, 36, 25)",
+            "fg": "rgb(205, 200, 194)",
+            "boundary": "rgb(205, 200, 194)",
+            "outline": "rgb(205, 200, 194)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "photo-background": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(232, 230, 227)",
+            "boundary": "rgb(232, 230, 227)",
+            "outline": "rgb(232, 230, 227)",
+            "stroke": "none",
+            "filter": "none"
+          }
+        },
+        "mode": "dynamic",
+        "filter": "none",
+        "adopted": "rgb(33, 35, 37)",
+        "note": "",
+        "focus": ""
+      },
+      "beforeRemoval": {
+        "samples": {
+          "article": {
+            "bg": "rgb(24, 26, 27)",
+            "fg": "rgb(232, 230, 227)",
+            "boundary": "rgb(83, 90, 93)",
+            "outline": "rgb(232, 230, 227)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "note": {
+            "bg": "rgb(24, 26, 27)",
+            "fg": "rgb(205, 200, 194)",
+            "boundary": "rgb(104, 96, 85)",
+            "outline": "rgb(19, 95, 179)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "article-link": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(113, 189, 249)",
+            "boundary": "rgb(113, 189, 249)",
+            "outline": "rgb(113, 189, 249)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "success": {
+            "bg": "rgb(22, 61, 40)",
+            "fg": "rgb(200, 196, 189)",
+            "boundary": "rgb(200, 196, 189)",
+            "outline": "rgb(200, 196, 189)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "error": {
+            "bg": "rgb(69, 4, 2)",
+            "fg": "rgb(218, 118, 117)",
+            "boundary": "rgb(218, 118, 117)",
+            "outline": "rgb(218, 118, 117)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "charts": {
+            "bg": "rgb(24, 26, 27)",
+            "fg": "rgb(232, 230, 227)",
+            "boundary": "rgb(83, 90, 93)",
+            "outline": "rgb(232, 230, 227)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "series-a": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(232, 230, 227)",
+            "boundary": "rgb(232, 230, 227)",
+            "outline": "rgb(232, 230, 227)",
+            "stroke": "rgb(224, 132, 110)",
+            "filter": "none"
+          },
+          "series-b": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(232, 230, 227)",
+            "boundary": "rgb(232, 230, 227)",
+            "outline": "rgb(232, 230, 227)",
+            "stroke": "rgb(235, 137, 94)",
+            "filter": "none"
+          },
+          "cssom": {
+            "bg": "rgb(38, 36, 25)",
+            "fg": "rgb(205, 200, 194)",
+            "boundary": "rgb(205, 200, 194)",
+            "outline": "rgb(205, 200, 194)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "photo-background": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(232, 230, 227)",
+            "boundary": "rgb(232, 230, 227)",
+            "outline": "rgb(232, 230, 227)",
+            "stroke": "none",
+            "filter": "none"
+          }
+        },
+        "mode": "dynamic",
+        "filter": "none",
+        "adopted": "rgb(33, 35, 37)",
+        "note": "retained note",
+        "focus": "note"
+      },
+      "restored": {
+        "samples": {
+          "article": {
+            "bg": "rgb(255, 255, 255)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(118, 131, 146)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "note": {
+            "bg": "rgb(255, 255, 255)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(97, 110, 123)",
+            "outline": "rgb(18, 91, 172)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "article-link": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(7, 85, 156)",
+            "boundary": "rgb(7, 85, 156)",
+            "outline": "rgb(7, 85, 156)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "success": {
+            "bg": "rgb(216, 241, 223)",
+            "fg": "rgb(21, 79, 49)",
+            "boundary": "rgb(21, 79, 49)",
+            "outline": "rgb(21, 79, 49)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "error": {
+            "bg": "rgb(254, 224, 223)",
+            "fg": "rgb(140, 38, 37)",
+            "boundary": "rgb(140, 38, 37)",
+            "outline": "rgb(140, 38, 37)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "charts": {
+            "bg": "rgb(255, 255, 255)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(118, 131, 146)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "series-a": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "rgb(147, 53, 31)",
+            "filter": "none"
+          },
+          "series-b": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "rgb(165, 64, 20)",
+            "filter": "none"
+          },
+          "cssom": {
+            "bg": "rgb(245, 166, 35)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "photo-background": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "none"
+          }
+        },
+        "mode": null,
+        "filter": "none",
+        "adopted": "rgb(158, 219, 211)",
+        "note": "retained note",
+        "focus": "note"
+      },
+      "pixels": {
+        "photo": {
+          "sha256": "717a62efc12b727a9a2f511f75f84772ead83c6f8cf4cbedcfe7ec1a321cb3f0",
+          "center": [
+            52,
+            67,
+            52
+          ]
+        },
+        "photo-background": {
+          "sha256": "6b3e8df7c8c47dba68dd6a9c722dcf2263f46783845600dfc24cd642b282f179",
+          "center": [
+            57,
+            70,
+            56
+          ]
+        },
+        "video": {
+          "sha256": "e0e05c021623836543e8cffa25dc49e18a68ac4b073e0ff1b42605b90df4a52c",
+          "center": [
+            0,
+            190,
+            0
+          ]
+        },
+        "series-canvas": {
+          "sha256": "f18d962e33ca5e4ce7039b58e84819b0e67c28c6d3ba77cee513d78434b871ad",
+          "center": [
+            24,
+            26,
+            27
+          ]
+        },
+        "series-svg": {
+          "sha256": "a7f373cc31bcbaa9d466fa576d9ac403009ec1faa050ba1466809e478eb10138",
+          "center": [
+            24,
+            26,
+            27
+          ]
+        }
+      }
+    },
+    "static": {
+      "before": {
+        "samples": {
+          "article": {
+            "bg": "rgb(23, 25, 29)",
+            "fg": "rgb(243, 244, 246)",
+            "boundary": "rgb(167, 177, 189)",
+            "outline": "rgb(243, 244, 246)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "note": {
+            "bg": "rgb(25, 29, 35)",
+            "fg": "rgb(243, 244, 246)",
+            "boundary": "rgb(167, 177, 189)",
+            "outline": "rgb(165, 210, 255)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "article-link": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(139, 202, 255)",
+            "boundary": "rgb(139, 202, 255)",
+            "outline": "rgb(139, 202, 255)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "success": {
+            "bg": "rgb(22, 57, 41)",
+            "fg": "rgb(188, 244, 207)",
+            "boundary": "rgb(188, 244, 207)",
+            "outline": "rgb(188, 244, 207)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "error": {
+            "bg": "rgb(77, 37, 37)",
+            "fg": "rgb(255, 209, 208)",
+            "boundary": "rgb(255, 209, 208)",
+            "outline": "rgb(255, 209, 208)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "charts": {
+            "bg": "rgb(255, 255, 255)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(167, 177, 189)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "series-a": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "rgb(0, 89, 168)",
+            "filter": "none"
+          },
+          "series-b": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "rgb(165, 64, 20)",
+            "filter": "none"
+          },
+          "cssom": {
+            "bg": "rgb(233, 231, 222)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "photo-background": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(243, 244, 246)",
+            "boundary": "rgb(243, 244, 246)",
+            "outline": "rgb(243, 244, 246)",
+            "stroke": "none",
+            "filter": "none"
+          }
+        },
+        "mode": null,
+        "filter": "none",
+        "adopted": "rgb(232, 229, 250)",
+        "note": "",
+        "focus": "note"
+      },
+      "changed": {
+        "samples": {
+          "article": {
+            "bg": "rgb(23, 25, 29)",
+            "fg": "rgb(243, 244, 246)",
+            "boundary": "rgb(167, 177, 189)",
+            "outline": "rgb(243, 244, 246)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "note": {
+            "bg": "rgb(25, 29, 35)",
+            "fg": "rgb(243, 244, 246)",
+            "boundary": "rgb(167, 177, 189)",
+            "outline": "rgb(243, 244, 246)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "article-link": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(139, 202, 255)",
+            "boundary": "rgb(139, 202, 255)",
+            "outline": "rgb(139, 202, 255)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "success": {
+            "bg": "rgb(22, 57, 41)",
+            "fg": "rgb(188, 244, 207)",
+            "boundary": "rgb(188, 244, 207)",
+            "outline": "rgb(188, 244, 207)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "error": {
+            "bg": "rgb(77, 37, 37)",
+            "fg": "rgb(255, 209, 208)",
+            "boundary": "rgb(255, 209, 208)",
+            "outline": "rgb(255, 209, 208)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "charts": {
+            "bg": "rgb(255, 255, 255)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(167, 177, 189)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "series-a": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "rgb(147, 53, 31)",
+            "filter": "none"
+          },
+          "series-b": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "rgb(165, 64, 20)",
+            "filter": "none"
+          },
+          "cssom": {
+            "bg": "rgb(245, 166, 35)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "photo-background": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(243, 244, 246)",
+            "boundary": "rgb(243, 244, 246)",
+            "outline": "rgb(243, 244, 246)",
+            "stroke": "none",
+            "filter": "none"
+          }
+        },
+        "mode": null,
+        "filter": "none",
+        "adopted": "rgb(158, 219, 211)",
+        "note": "",
+        "focus": ""
+      },
+      "beforeRemoval": {
+        "samples": {
+          "article": {
+            "bg": "rgb(23, 25, 29)",
+            "fg": "rgb(243, 244, 246)",
+            "boundary": "rgb(167, 177, 189)",
+            "outline": "rgb(243, 244, 246)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "note": {
+            "bg": "rgb(25, 29, 35)",
+            "fg": "rgb(243, 244, 246)",
+            "boundary": "rgb(167, 177, 189)",
+            "outline": "rgb(165, 210, 255)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "article-link": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(139, 202, 255)",
+            "boundary": "rgb(139, 202, 255)",
+            "outline": "rgb(139, 202, 255)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "success": {
+            "bg": "rgb(22, 57, 41)",
+            "fg": "rgb(188, 244, 207)",
+            "boundary": "rgb(188, 244, 207)",
+            "outline": "rgb(188, 244, 207)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "error": {
+            "bg": "rgb(77, 37, 37)",
+            "fg": "rgb(255, 209, 208)",
+            "boundary": "rgb(255, 209, 208)",
+            "outline": "rgb(255, 209, 208)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "charts": {
+            "bg": "rgb(255, 255, 255)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(167, 177, 189)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "series-a": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "rgb(147, 53, 31)",
+            "filter": "none"
+          },
+          "series-b": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "rgb(165, 64, 20)",
+            "filter": "none"
+          },
+          "cssom": {
+            "bg": "rgb(245, 166, 35)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "photo-background": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(243, 244, 246)",
+            "boundary": "rgb(243, 244, 246)",
+            "outline": "rgb(243, 244, 246)",
+            "stroke": "none",
+            "filter": "none"
+          }
+        },
+        "mode": null,
+        "filter": "none",
+        "adopted": "rgb(158, 219, 211)",
+        "note": "retained note",
+        "focus": "note"
+      },
+      "restored": {
+        "samples": {
+          "article": {
+            "bg": "rgb(255, 255, 255)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(118, 131, 146)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "note": {
+            "bg": "rgb(255, 255, 255)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(97, 110, 123)",
+            "outline": "rgb(18, 91, 172)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "article-link": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(7, 85, 156)",
+            "boundary": "rgb(7, 85, 156)",
+            "outline": "rgb(7, 85, 156)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "success": {
+            "bg": "rgb(216, 241, 223)",
+            "fg": "rgb(21, 79, 49)",
+            "boundary": "rgb(21, 79, 49)",
+            "outline": "rgb(21, 79, 49)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "error": {
+            "bg": "rgb(254, 224, 223)",
+            "fg": "rgb(140, 38, 37)",
+            "boundary": "rgb(140, 38, 37)",
+            "outline": "rgb(140, 38, 37)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "charts": {
+            "bg": "rgb(255, 255, 255)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(118, 131, 146)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "series-a": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "rgb(147, 53, 31)",
+            "filter": "none"
+          },
+          "series-b": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "rgb(165, 64, 20)",
+            "filter": "none"
+          },
+          "cssom": {
+            "bg": "rgb(245, 166, 35)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "photo-background": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "none"
+          }
+        },
+        "mode": null,
+        "filter": "none",
+        "adopted": "rgb(158, 219, 211)",
+        "note": "retained note",
+        "focus": "note"
+      },
+      "pixels": {
+        "photo": {
+          "sha256": "96155082fbd1b972149ee8269b142906af5e2efa3864613071580b27140ca813",
+          "center": [
+            52,
+            67,
+            52
+          ]
+        },
+        "photo-background": {
+          "sha256": "9d98b8c0425c9a9d735e8054035edfa638e2e3c031c121f36f057f33d6a9881b",
+          "center": [
+            60,
+            73,
+            55
+          ]
+        },
+        "video": {
+          "sha256": "22d93f2503a72479112ca1911198805bc4020f54bab72a31df2090bde8dbe6a9",
+          "center": [
+            0,
+            190,
+            0
+          ]
+        },
+        "series-canvas": {
+          "sha256": "3c4f3359b2fcef9440c7db5c59d1afe8cb7927e08801ec3d027b8c5f4f7ea059",
+          "center": [
+            255,
+            255,
+            255
+          ]
+        },
+        "series-svg": {
+          "sha256": "f1640fa7a76a648ca815bd73886f81fb17dbadb97d125f3e53467883ce901ca9",
+          "center": [
+            255,
+            255,
+            255
+          ]
+        }
+      }
+    },
+    "filter": {
+      "before": {
+        "samples": {
+          "article": {
+            "bg": "rgb(255, 255, 255)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(118, 131, 146)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "note": {
+            "bg": "rgb(255, 255, 255)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(97, 110, 123)",
+            "outline": "rgb(18, 91, 172)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "article-link": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(7, 85, 156)",
+            "boundary": "rgb(7, 85, 156)",
+            "outline": "rgb(7, 85, 156)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "success": {
+            "bg": "rgb(216, 241, 223)",
+            "fg": "rgb(21, 79, 49)",
+            "boundary": "rgb(21, 79, 49)",
+            "outline": "rgb(21, 79, 49)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "error": {
+            "bg": "rgb(254, 224, 223)",
+            "fg": "rgb(140, 38, 37)",
+            "boundary": "rgb(140, 38, 37)",
+            "outline": "rgb(140, 38, 37)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "charts": {
+            "bg": "rgb(255, 255, 255)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(118, 131, 146)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "hue-rotate(180deg) invert(1)"
+          },
+          "series-a": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "rgb(0, 89, 168)",
+            "filter": "none"
+          },
+          "series-b": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "rgb(165, 64, 20)",
+            "filter": "none"
+          },
+          "cssom": {
+            "bg": "rgb(233, 231, 222)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "photo-background": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "hue-rotate(180deg) invert(1)"
+          }
+        },
+        "mode": null,
+        "filter": "invert(1) hue-rotate(180deg)",
+        "adopted": "rgb(232, 229, 250)",
+        "note": "",
+        "focus": "note"
+      },
+      "changed": {
+        "samples": {
+          "article": {
+            "bg": "rgb(255, 255, 255)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(118, 131, 146)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "note": {
+            "bg": "rgb(255, 255, 255)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(97, 110, 123)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "article-link": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(7, 85, 156)",
+            "boundary": "rgb(7, 85, 156)",
+            "outline": "rgb(7, 85, 156)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "success": {
+            "bg": "rgb(216, 241, 223)",
+            "fg": "rgb(21, 79, 49)",
+            "boundary": "rgb(21, 79, 49)",
+            "outline": "rgb(21, 79, 49)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "error": {
+            "bg": "rgb(254, 224, 223)",
+            "fg": "rgb(140, 38, 37)",
+            "boundary": "rgb(140, 38, 37)",
+            "outline": "rgb(140, 38, 37)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "charts": {
+            "bg": "rgb(255, 255, 255)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(118, 131, 146)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "hue-rotate(180deg) invert(1)"
+          },
+          "series-a": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "rgb(147, 53, 31)",
+            "filter": "none"
+          },
+          "series-b": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "rgb(165, 64, 20)",
+            "filter": "none"
+          },
+          "cssom": {
+            "bg": "rgb(245, 166, 35)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "photo-background": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "hue-rotate(180deg) invert(1)"
+          }
+        },
+        "mode": null,
+        "filter": "invert(1) hue-rotate(180deg)",
+        "adopted": "rgb(158, 219, 211)",
+        "note": "",
+        "focus": ""
+      },
+      "beforeRemoval": {
+        "samples": {
+          "article": {
+            "bg": "rgb(255, 255, 255)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(118, 131, 146)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "note": {
+            "bg": "rgb(255, 255, 255)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(97, 110, 123)",
+            "outline": "rgb(18, 91, 172)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "article-link": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(7, 85, 156)",
+            "boundary": "rgb(7, 85, 156)",
+            "outline": "rgb(7, 85, 156)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "success": {
+            "bg": "rgb(216, 241, 223)",
+            "fg": "rgb(21, 79, 49)",
+            "boundary": "rgb(21, 79, 49)",
+            "outline": "rgb(21, 79, 49)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "error": {
+            "bg": "rgb(254, 224, 223)",
+            "fg": "rgb(140, 38, 37)",
+            "boundary": "rgb(140, 38, 37)",
+            "outline": "rgb(140, 38, 37)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "charts": {
+            "bg": "rgb(255, 255, 255)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(118, 131, 146)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "hue-rotate(180deg) invert(1)"
+          },
+          "series-a": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "rgb(147, 53, 31)",
+            "filter": "none"
+          },
+          "series-b": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "rgb(165, 64, 20)",
+            "filter": "none"
+          },
+          "cssom": {
+            "bg": "rgb(245, 166, 35)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "photo-background": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "hue-rotate(180deg) invert(1)"
+          }
+        },
+        "mode": null,
+        "filter": "invert(1) hue-rotate(180deg)",
+        "adopted": "rgb(158, 219, 211)",
+        "note": "retained note",
+        "focus": "note"
+      },
+      "restored": {
+        "samples": {
+          "article": {
+            "bg": "rgb(255, 255, 255)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(118, 131, 146)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "note": {
+            "bg": "rgb(255, 255, 255)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(97, 110, 123)",
+            "outline": "rgb(18, 91, 172)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "article-link": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(7, 85, 156)",
+            "boundary": "rgb(7, 85, 156)",
+            "outline": "rgb(7, 85, 156)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "success": {
+            "bg": "rgb(216, 241, 223)",
+            "fg": "rgb(21, 79, 49)",
+            "boundary": "rgb(21, 79, 49)",
+            "outline": "rgb(21, 79, 49)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "error": {
+            "bg": "rgb(254, 224, 223)",
+            "fg": "rgb(140, 38, 37)",
+            "boundary": "rgb(140, 38, 37)",
+            "outline": "rgb(140, 38, 37)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "charts": {
+            "bg": "rgb(255, 255, 255)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(118, 131, 146)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "series-a": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "rgb(147, 53, 31)",
+            "filter": "none"
+          },
+          "series-b": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "rgb(165, 64, 20)",
+            "filter": "none"
+          },
+          "cssom": {
+            "bg": "rgb(245, 166, 35)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "none"
+          },
+          "photo-background": {
+            "bg": "rgba(0, 0, 0, 0)",
+            "fg": "rgb(36, 42, 51)",
+            "boundary": "rgb(36, 42, 51)",
+            "outline": "rgb(36, 42, 51)",
+            "stroke": "none",
+            "filter": "none"
+          }
+        },
+        "mode": null,
+        "filter": "none",
+        "adopted": "rgb(158, 219, 211)",
+        "note": "retained note",
+        "focus": "note"
+      },
+      "pixels": {
+        "photo": {
+          "sha256": "3204bef73d5bec63b4cb718e0395cc6fee4de6a0d9638f8edafe8612d99f6d7c",
+          "center": [
+            51,
+            66,
+            51
+          ]
+        },
+        "photo-background": {
+          "sha256": "2339d36bf13dfd50351af5872e85cf909a807a1039fcd3bf9c435d68a2b444e3",
+          "center": [
+            59,
+            71,
+            54
+          ]
+        },
+        "video": {
+          "sha256": "4afbf7116c0dba4ca56b0f934178fef66c4f28a710c0649824dcd3897343a3e7",
+          "center": [
+            6,
+            179,
+            6
+          ]
+        },
+        "series-canvas": {
+          "sha256": "60d3c6ba1454b648b8eb6914e867d42999b9ff695da3672259f11d87ba67bb49",
+          "center": [
+            253,
+            253,
+            253
+          ]
+        },
+        "series-svg": {
+          "sha256": "afbd28d44b62ec8f257789362e762962e6c1929adf1f8f2078c44f3de4349f74",
+          "center": [
+            253,
+            253,
+            253
+          ]
+        }
+      }
+    }
+  },
+  "harness": "df36c93d13d0cb9d56ea86d4f2fd316eb4800a2c63a51fb71d56971c1e962efe",
+  "fixture": {
+    "/fixture.html": "7d837f4c1a2b96ae0d6e354f3d033c8db1b2055ea3ad79425ecfabdc85f92945",
+    "/comparison.js": "138dd14fd53590e622e05c61881cfeca470b26ef0d130ef7a1427131952c4600",
+    "/comparison.css": "83d26219b6920e6cfda928eb5edfd3c3e82aaeebd13c6b9c7cb604d5a6a25fb7"
+  }
+}

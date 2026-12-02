@@ -1,0 +1,44 @@
+{
+    "manifest_version": 3,
+    "name": "Website Renderer Feasibility Probe",
+    "version": "0.1.0",
+    "description": "A local Safari probe for Dark Reader rendering and restoration.",
+    "permissions": [],
+    "host_permissions": [
+        "http://localhost/*"
+    ],
+    "action": {
+        "default_popup": "popup/popup.html",
+        "default_title": "Website renderer probe"
+    },
+    "content_scripts": [
+        {
+            "matches": [
+                "http://localhost/fixture.html",
+                "http://localhost/fixture-csp.html"
+            ],
+            "js": [
+                "scripts/message-bridge.js",
+                "vendor/darkreader.js"
+            ],
+            "run_at": "document_idle"
+        },
+        {
+            "matches": [
+                "http://localhost/preview-fixture.html"
+            ],
+            "js": [
+                "scripts/message-bridge.js",
+                "vendor/darkreader.js",
+                "scripts/preview-eligibility-fixture.js"
+            ],
+            "run_at": "document_idle"
+        },
+        {
+            "matches": ["http://localhost/fixture-csp.html"],
+            "js": ["scripts/cssom-notifier.js"],
+            "run_at": "document_start",
+            "world": "MAIN"
+        }
+    ]
+}

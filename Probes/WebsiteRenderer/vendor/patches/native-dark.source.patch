@@ -1,0 +1,36 @@
+--- a/src/inject/dynamic-theme/index.ts
++++ b/src/inject/dynamic-theme/index.ts
+@@ -785,7 +785,7 @@
+     // and very few will have multiple site-specific fixes
+     // TODO: add a navigation listener here for this case
+ 
+-    createOrUpdateDynamicThemeInternal(theme, dynamicThemeFix, iframe);
++    createOrUpdateDynamicThemeInternal(theme, dynamicThemeFix, iframe, true);
+ }
+ 
+ let prevTheme: Theme | null = null;
+@@ -796,7 +796,12 @@
+  * only for use in src/api/enable() for backwards compatibility,
+  * extension should use only createOrUpdateDynamicTheme()
+  */
+-export function createOrUpdateDynamicThemeInternal(themeConfig: Theme, dynamicThemeFixes: Partial<DynamicThemeFix> | null, iframe: boolean): void {
++export function createOrUpdateDynamicThemeInternal(
++    themeConfig: Theme,
++    dynamicThemeFixes: Partial<DynamicThemeFix> | null,
++    iframe: boolean,
++    disableSitePlugins = false,
++): void {
+     theme = themeConfig;
+     fixes = dynamicThemeFixes;
+ 
+@@ -866,7 +871,9 @@
+         }
+         // A matching site meta tag does not identify another renderer instance.
+         ensureInstanceMarker();
+-        disableConflictingPlugins();
++        if (disableSitePlugins) {
++            disableConflictingPlugins();
++        }
+         writeRenderAttribute(document.documentElement, 'data-darkreader-mode', 'dynamic');
+         writeRenderAttribute(document.documentElement, 'data-darkreader-scheme', theme!.mode ? 'dark' : 'dimmed');
+         createThemeAndWatchForUpdates();

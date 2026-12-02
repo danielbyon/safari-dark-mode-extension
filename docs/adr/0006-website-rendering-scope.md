@@ -4,6 +4,8 @@ status: accepted
 
 # Website rendering is the first-release compatibility target
 
+> **Current disposition, 2026-12-02:** ADR 0010 supersedes the competitive-quality release gate below. Product-owned quality gates remain mandatory; competitor comparisons are optional evidence. Issue #8 owns the measurable thresholds. The earlier market observations and gate are retained here as the decision history.
+
 The owner chose authorized websites and web applications in Safari as the first-release rendering target. Separating ordinary webpage styling from document recoloring keeps the rendering evaluation coherent while preserving a distinct research path for additional content types.
 
 ## Boundaries

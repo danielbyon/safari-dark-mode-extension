@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>Comparison frame and resource fixture</title>
+    <link rel="stylesheet" href="/comparison-outer.css">
+    <link id="foreign" rel="stylesheet" href="http://localhost:4173/fixture-latest.css">
+    <link id="missing" rel="stylesheet" href="/comparison-missing.css">
+</head>
+<body>
+    <h1>Frame and resource controls</h1>
+    <p class="site-owned-marker" id="foreign-swatch">Foreign stylesheet swatch</p>
+    <p id="import-swatch">Nested import swatch</p>
+    <iframe id="same" title="Same-origin child with its own dark theme" src="/fixture.html?comparison=frame"></iframe>
+    <iframe id="foreign-frame" title="Cross-origin child on the original fixture port" src="http://localhost:4173/fixture.html"></iframe>
+</body>
+</html>

@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>Website renderer fixture</title>
+        <link rel="stylesheet" href="/fixture.css">
+    </head>
+    <body>
+        <main class="page">
+            <p class="eyebrow">Local rendering fixture</p>
+            <h1>Light page, dark text</h1>
+            <p class="summary">Use the Safari toolbar button to apply the bundled renderer, then turn it off to check restoration.</p>
+            <section class="card" aria-labelledby="card-title">
+                <h2 id="card-title">Page content</h2>
+                <p>This card uses a white surface and dark text from a same-origin stylesheet.</p>
+                <a href="#card-title">Example link</a>
+            </section>
+        </main>
+        <script src="/native-dark-controls.js"></script>
+    </body>
+</html>

@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f6f4ef">
+    <title>Rendering comparison fixture</title>
+    <link rel="stylesheet" href="/comparison.css">
+</head>
+<body>
+    <main>
+        <header id="hero">
+            <p>Field notes</p>
+            <h1>Color and contrast in a changing page</h1>
+        </header>
+        <article id="article" aria-labelledby="article-heading">
+            <h2 id="article-heading">Weather station report</h2>
+            <p id="body-copy">The east station recorded a clear morning.
+                <a id="article-link" href="#charts">See the station series</a> for the full comparison.</p>
+            <p id="muted">Updated after the noon reading.</p>
+            <p id="success"><strong>Success:</strong> East station synchronized.</p>
+            <p id="error"><strong>Error:</strong> West station needs a connection.</p>
+            <form id="form">
+                <label for="note">Reading note</label>
+                <input id="note" value="" placeholder="Enter a note">
+                <label for="station">Station</label>
+                <select id="station"><option>North</option><option>East</option></select>
+                <label><input id="selected" type="checkbox" checked> Include temperature</label>
+                <button id="submit" type="submit">Save note</button>
+                <button disabled>Analysis unavailable</button>
+                <output id="saved" aria-live="polite"></output>
+            </form>
+        </article>
+        <section id="charts" aria-labelledby="chart-heading">
+            <h2 id="chart-heading">Station series</h2>
+            <p>Series A is solid. Series B is dashed.</p>
+            <svg id="series-svg" role="img" aria-label="Two series, solid A and dashed B" viewBox="0 0 140 54">
+                <path id="series-a" d="M4 45 L60 10 L134 18" stroke="#0059a8" stroke-width="4" fill="none"/>
+                <path id="series-b" d="M4 15 L60 38 L134 30" stroke="#a54014" stroke-width="4" stroke-dasharray="6 4" fill="none"/>
+            </svg>
+            <canvas id="series-canvas" width="140" height="54" aria-label="Two series, solid A and dashed B"></canvas>
+        </section>
+        <section aria-label="Media samples" id="media">
+            <figure><img id="photo" src="/comparison-photo.jpg" width="144" height="81" alt="Satellite view of Earth"><figcaption>NASA Goddard Space Flight Center</figcaption></figure>
+            <figure><img id="screenshot" src="/comparison-screenshot.png" width="144" height="81" alt="Screenshot of a fixture card"></figure>
+            <figure><img id="art" src="/comparison-art.svg" width="144" height="81" alt="Color-block artwork"></figure>
+            <div id="photo-background" role="img" aria-label="The same Earth image used as a background"></div>
+            <svg id="sprite" role="img" aria-label="Check icon" viewBox="0 0 24 24"><path d="m4 12 5 5 11-11" fill="none" stroke="currentColor" stroke-width="3"/></svg>
+            <video id="video" src="/comparison-video.mp4" width="144" height="81" muted playsinline preload="auto" aria-label="Color bars"></video>
+        </section>
+        <section aria-label="Dynamic application" id="dynamic">
+            <button id="site-action">Update website state</button>
+            <button id="site-theme">Toggle website CSS theme</button>
+            <output id="sequence" aria-live="polite">0</output>
+            <p id="linked">Replacement stylesheet target</p>
+            <p id="variable">Custom property target</p>
+            <p id="inline" style="color: #6e2148">Inline target</p>
+            <p id="cssom">CSSOM declaration target</p>
+            <div id="shadow"></div>
+        </section>
+    </main>
+    <style id="comparison-source">#cssom { background-color: #e9e7de; color: #242a33; }</style>
+    <script src="/comparison.js"></script>
+</body>
+</html>

@@ -1,0 +1,429 @@
+--- a/darkreader.js
++++ b/darkreader.js
+@@ -3193,38 +3193,47 @@
+     }
+     let isBlobURLSupported = null;
+     let canUseProxy = false;
+-    let blobURLCheckRequested = false;
+-    const blobURLCheckAwaiters = [];
++    let pendingBlobURLCheck = null;
++    let finishBlobURLCheck = null;
+     document.addEventListener(
+         "__darkreader__inlineScriptsAllowed",
+-        () => (canUseProxy = true),
+-        {once: true}
++        () => (canUseProxy = true)
+     );
++    document.addEventListener("__darkreader__cleanUp", () => {
++        canUseProxy = false;
++        finishBlobURLCheck?.();
++    });
+     async function requestBlobURLCheck() {
+-        if (!canUseProxy) {
++        if (!canUseProxy || isBlobURLSupported != null) {
+             return;
+         }
+-        if (blobURLCheckRequested) {
+-            return await new Promise((resolve) =>
+-                blobURLCheckAwaiters.push(resolve)
+-            );
++        if (pendingBlobURLCheck) {
++            return pendingBlobURLCheck;
+         }
+-        blobURLCheckRequested = true;
+-        await new Promise((resolve) => {
++        const check = new Promise((resolve) => {
++            const onResponse = (e) => {
++                isBlobURLSupported = e.detail.blobURLAllowed;
++                finishBlobURLCheck?.();
++            };
++            finishBlobURLCheck = () => {
++                document.removeEventListener(
++                    "__darkreader__blobURLCheckResponse",
++                    onResponse
++                );
++                pendingBlobURLCheck = null;
++                finishBlobURLCheck = null;
++                resolve();
++            };
+             document.addEventListener(
+                 "__darkreader__blobURLCheckResponse",
+-                (e) => {
+-                    isBlobURLSupported = e.detail.blobURLAllowed;
+-                    resolve();
+-                    blobURLCheckAwaiters.forEach((r) => r());
+-                    blobURLCheckAwaiters.splice(0);
+-                },
+-                {once: true}
+-            );
+-            document.dispatchEvent(
+-                new CustomEvent("__darkreader__blobURLCheckRequest")
++                onResponse
+             );
+         });
++        pendingBlobURLCheck = check;
++        document.dispatchEvent(
++            new CustomEvent("__darkreader__blobURLCheckRequest")
++        );
++        return check;
+     }
+     function isBlobURLCheckResultReady() {
+         return isBlobURLSupported != null || !canUseProxy;
+@@ -3882,6 +3891,9 @@
+                         try {
+                             if (!isBlobURLCheckResultReady()) {
+                                 await requestBlobURLCheck();
++                                if (isCancelled()) {
++                                    return null;
++                                }
+                             }
+                             if (awaitingForImageLoading.has(url)) {
+                                 const awaiters =
+@@ -7668,17 +7680,27 @@
+         enableStyleSheetsProxy,
+         enableCustomElementRegistryProxy
+     ) {
+-        document.dispatchEvent(
+-            new CustomEvent("__darkreader__inlineScriptsAllowed")
+-        );
++        const installers = [];
+         const cleaners = [];
++        let active = true;
+         function cleanUp() {
+-            cleaners.forEach((clean) => clean());
+-            cleaners.splice(0);
++            if (!active) {
++                return;
++            }
++            active = false;
++            for (const clean of cleaners.splice(0)) {
++                try {
++                    clean();
++                } catch {}
++            }
+         }
+         function documentEventListener(type, listener, options) {
+-            document.addEventListener(type, listener, options);
+-            cleaners.push(() => document.removeEventListener(type, listener));
++            installers.push(() => {
++                document.addEventListener(type, listener, options);
++                cleaners.push(() =>
++                    document.removeEventListener(type, listener)
++                );
++            });
+         }
+         function disableConflictingPlugins() {
+             const disableWPDarkMode = () => {
+@@ -7694,23 +7716,63 @@
+             disableConflictingPlugins
+         );
+         function overrideProperty(cls, prop, overrides) {
+-            const proto = cls.prototype;
+-            const oldDescriptor = Object.getOwnPropertyDescriptor(proto, prop);
+-            if (!oldDescriptor) {
+-                return;
+-            }
+-            const newDescriptor = {...oldDescriptor};
+-            Object.keys(overrides).forEach((key) => {
+-                const factory = overrides[key];
+-                newDescriptor[key] = factory(oldDescriptor[key]);
++            installers.push(() => {
++                const proto = cls.prototype;
++                const oldDescriptor = Object.getOwnPropertyDescriptor(
++                    proto,
++                    prop
++                );
++                if (!oldDescriptor) {
++                    return;
++                }
++                const newDescriptor = {...oldDescriptor};
++                Object.keys(overrides).forEach((key) => {
++                    const factory = overrides[key];
++                    const original = oldDescriptor[key];
++                    const wrapper = factory(original);
++                    newDescriptor[key] = function (...args) {
++                        return Reflect.apply(
++                            active ? wrapper : original,
++                            this,
++                            args
++                        );
++                    };
++                });
++                Object.defineProperty(proto, prop, newDescriptor);
++                cleaners.push(() => {
++                    const current = Object.getOwnPropertyDescriptor(
++                        proto,
++                        prop
++                    );
++                    if (
++                        current &&
++                        current.value === newDescriptor.value &&
++                        current.get === newDescriptor.get &&
++                        current.set === newDescriptor.set &&
++                        current.writable === newDescriptor.writable &&
++                        current.enumerable === newDescriptor.enumerable &&
++                        current.configurable === newDescriptor.configurable
++                    ) {
++                        Object.defineProperty(proto, prop, oldDescriptor);
++                    }
++                });
+             });
+-            Object.defineProperty(proto, prop, newDescriptor);
+-            cleaners.push(() =>
+-                Object.defineProperty(proto, prop, oldDescriptor)
+-            );
+         }
+         function override(cls, prop, factory) {
+             overrideProperty(cls, prop, {value: factory});
++        }
++        function readListMember(list, property, receiver) {
++            const value = Reflect.get(list, property);
++            if (active || typeof value !== "function") {
++                return value;
++            }
++            return function (...args) {
++                return Reflect.apply(
++                    value,
++                    this === receiver ? list : this,
++                    args
++                );
++            };
+         }
+         function isDRElement(element) {
+             return element?.classList?.contains("darkreader");
+@@ -7729,9 +7791,12 @@
+         const adoptedSheetOwners = new WeakMap();
+         const adoptedDeclarationSheets = new WeakMap();
+         function onAdoptedSheetChange(sheet) {
++            if (!active) {
++                return;
++            }
+             const owners = adoptedSheetOwners.get(sheet);
+             owners?.forEach((node) => {
+-                if (node.isConnected) {
++                if (active && node.isConnected) {
+                     node.dispatchEvent(adoptedSheetChangeEvent);
+                 } else {
+                     owners.delete(node);
+@@ -7739,7 +7804,7 @@
+             });
+         }
+         function reportSheetChange(sheet) {
+-            if (sheet.ownerNode && !isDRSheet(sheet)) {
++            if (active && sheet.ownerNode && !isDRSheet(sheet)) {
+                 sheet.ownerNode.dispatchEvent(updateSheetEvent);
+             }
+             if (adoptedSheetOwners.has(sheet)) {
+@@ -7754,11 +7819,21 @@
+                 promise &&
+                 promise instanceof Promise
+             ) {
+-                promise.then(() => ownerNode.dispatchEvent(updateSheetEvent));
++                promise.then(
++                    () => {
++                        if (active) {
++                            ownerNode.dispatchEvent(updateSheetEvent);
++                        }
++                    },
++                    () => {}
++                );
+             }
+             if (adoptedSheetOwners.has(sheet)) {
+                 if (promise && promise instanceof Promise) {
+-                    promise.then(() => onAdoptedSheetChange(sheet));
++                    promise.then(
++                        () => onAdoptedSheetChange(sheet),
++                        () => {}
++                    );
+                 }
+             }
+         }
+@@ -7767,9 +7842,14 @@
+             "addRule",
+             (native) =>
+                 function (selector, style, index) {
+-                    native.call(this, selector, style, index);
++                    const returnValue = native.call(
++                        this,
++                        selector,
++                        style,
++                        index
++                    );
+                     reportSheetChange(this);
+-                    return -1;
++                    return returnValue;
+                 }
+         );
+         override(
+@@ -7842,6 +7922,9 @@
+                         }
+                         const getCurrentElementValue = () => {
+                             const elements = native.call(this, tagName);
++                            if (!active) {
++                                return elements;
++                            }
+                             return Object.setPrototypeOf(
+                                 [...elements].filter(
+                                     (element) =>
+@@ -7852,8 +7935,12 @@
+                         };
+                         let elements = getCurrentElementValue();
+                         const nodeListBehavior = {
+-                            get: function (_, property) {
+-                                return getCurrentElementValue()[property];
++                            get: function (_, property, receiver) {
++                                return readListMember(
++                                    getCurrentElementValue(),
++                                    property,
++                                    receiver
++                                );
+                             }
+                         };
+                         elements = new Proxy(elements, nodeListBehavior);
+@@ -7879,11 +7966,18 @@
+             });
+         }
+         function resolveCustomElement(tag) {
+-            customElements.whenDefined(tag).then(() => {
+-                document.dispatchEvent(
+-                    new CustomEvent("__darkreader__isDefined", {detail: {tag}})
+-                );
+-            });
++            customElements.whenDefined(tag).then(
++                () => {
++                    if (active) {
++                        document.dispatchEvent(
++                            new CustomEvent("__darkreader__isDefined", {
++                                detail: {tag}
++                            })
++                        );
++                    }
++                },
++                () => {}
++            );
+         }
+         documentEventListener("__darkreader__addUndefinedResolver", (e) =>
+             resolveCustomElement(e.detail.tag)
+@@ -7929,11 +8023,13 @@
+             image.src = objectURL;
+         }
+         function sendBlobURLCheckResponse() {
+-            document.dispatchEvent(
+-                new CustomEvent("__darkreader__blobURLCheckResponse", {
+-                    detail: {blobURLAllowed}
+-                })
+-            );
++            if (active) {
++                document.dispatchEvent(
++                    new CustomEvent("__darkreader__blobURLCheckResponse", {
++                        detail: {blobURLAllowed}
++                    })
++                );
++            }
+         }
+         documentEventListener(
+             "__darkreader__blobURLCheckRequest",
+@@ -7962,6 +8058,9 @@
+                         };
+                         const getCurrentValue = () => {
+                             const nativeDocSheets = native.call(this);
++                            if (!active) {
++                                return nativeDocSheets;
++                            }
+                             if (!didChange(nativeDocSheets)) {
+                                 return filteredSheetsCache;
+                             }
+@@ -7980,8 +8079,12 @@
+                             return filteredSheetsCache;
+                         };
+                         const styleSheetListBehavior = {
+-                            get: function (_, property) {
+-                                return getCurrentValue()[property];
++                            get: function (_, property, receiver) {
++                                return readListMember(
++                                    getCurrentValue(),
++                                    property,
++                                    receiver
++                                );
+                             }
+                         };
+                         return new Proxy(
+@@ -8018,6 +8121,9 @@
+             return a.length === b.length && a.every((x, i) => x === b[i]);
+         };
+         const onAdoptedSheetsChange = (node) => {
++            if (!active) {
++                return;
++            }
+             const prev = adoptedSheetsSnapshots.get(node);
+             const curr = (node.adoptedStyleSheets || []).filter(
+                 (s) => !isDRAdoptedSheetOverride(s)
+@@ -8048,15 +8154,19 @@
+             }
+             const proxy = new Proxy(source, {
+                 deleteProperty(target, property) {
+-                    delete target[property];
+-                    return true;
++                    return Reflect.deleteProperty(target, property);
+                 },
+-                set(target, property, value) {
+-                    target[property] = value;
+-                    if (property === "length") {
++                set(target, property, value, receiver) {
++                    const result = Reflect.set(
++                        target,
++                        property,
++                        value,
++                        receiver
++                    );
++                    if (result && property === "length") {
+                         onAdoptedSheetsChange(node);
+                     }
+-                    return true;
++                    return result;
+                 }
+             });
+             adoptedSheetsSourceProxies.set(source, proxy);
+@@ -8088,13 +8198,15 @@
+                 return function (...args) {
+                     const returnValue = native.apply(this, args);
+                     const sheet = adoptedDeclarationSheets.get(this);
+-                    if (sheet) {
++                    if (active && sheet) {
+                         const owners = adoptedSheetOwners.get(sheet);
+                         if (owners) {
+                             owners.forEach((node) => {
+-                                node.dispatchEvent(
+-                                    adoptedDeclarationChangeEvent
+-                                );
++                                if (active) {
++                                    node.dispatchEvent(
++                                        adoptedDeclarationChangeEvent
++                                    );
++                                }
+                             });
+                         }
+                     }
+@@ -8102,6 +8214,22 @@
+                 };
+             });
+         });
++        try {
++            for (const install of installers) {
++                if (!active) {
++                    return;
++                }
++                install();
++            }
++            if (active) {
++                document.dispatchEvent(
++                    new CustomEvent("__darkreader__inlineScriptsAllowed")
++                );
++            }
++        } catch (error) {
++            cleanUp();
++            throw error;
++        }
+     }
+ 
+     const definedCustomElements = new Set();

@@ -1,5 +1,7 @@
 # Safari technical feasibility status
 
+> This is a dated historical Safari feasibility record. Its November 30, 2026 Issue #3 status is not the current Issue #4 renderer decision. See ADR 0010 and the [final Issue #4 feasibility summary](../evidence/rendering-feasibility/final-feasibility-summary.md). Do not expand this closeout by reviving the archived Issue #3 probe.
+
 Status date: 2026-11-30. Issue #3 remains open pending evidence integration and applicable cleanup verification. Close it after those steps are complete. This record closes the standalone probe evidence; it does not qualify production architecture, renderer selection, deployment floors, or release readiness. The final owner-supplied runtime captures are dated 2026-11-29.
 
 The governing development-process pin remains `2026.11.27`, policy revision `a536fa90a473c346ac5df8b12125a6d2e877ee78`.

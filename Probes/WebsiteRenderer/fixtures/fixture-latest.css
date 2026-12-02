@@ -1,0 +1,8 @@
+.site-owned-marker {
+    background: #dff6e5;
+    color: #123e24;
+}
+
+#site-input:focus {
+    outline: 3px solid #14532d;
+}

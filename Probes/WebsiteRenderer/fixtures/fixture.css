@@ -1,0 +1,51 @@
+:root {
+    color-scheme: light;
+    font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+    background: #f4f4f4;
+    color: #181818;
+}
+
+body {
+    margin: 0;
+    min-height: 100vh;
+}
+
+.page {
+    box-sizing: border-box;
+    margin: 0 auto;
+    max-width: 720px;
+    padding: 48px 24px;
+}
+
+.eyebrow {
+    color: #444;
+    font-size: 0.9rem;
+}
+
+h1 {
+    margin: 8px 0;
+}
+
+.summary {
+    line-height: 1.6;
+    max-width: 60ch;
+}
+
+.card {
+    background: #fff;
+    border: 1px solid #c8c8c8;
+    border-radius: 8px;
+    margin-top: 24px;
+    padding: 20px;
+}
+
+.card a {
+    color: #0645ad;
+}
+
+.compatibility-fixture-mark {
+    background: #f2e9ff;
+    border: 1px solid #775a9e;
+    color: #3b2852;
+    padding: 12px;
+}

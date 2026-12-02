@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#f4f4f4">
+        <meta id="site-owned-darkreader-meta" name="darkreader" content="site-authored-sentinel">
+        <title>Strict CSP rendering fixture</title>
+        <link rel="stylesheet" href="/fixture.css">
+        <style id="site-owned-lookalike" class="darkreader">
+            .site-owned-marker {
+                background: #e8f3ff;
+                color: #103b5c;
+                padding: 8px;
+            }
+        </style>
+        <script src="/fixture-controls.js" defer></script>
+        <style id="site-cssom">
+            #cssom-target { background-color: #f4f4f4; color: #252525; }
+        </style>
+    </head>
+    <body>
+        <main class="page">
+            <p class="eyebrow">Local strict-script-CSP fixture</p>
+            <h1>Bundled renderer and restoration</h1>
+            <p class="summary">Use the Safari toolbar to enable and disable dark mode. While it is enabled, update the website state, edit the field, and leave the field focused before disabling.</p>
+            <section class="card" aria-labelledby="card-title">
+                <h2 id="card-title">Page content</h2>
+                <p class="site-owned-marker" id="site-state">Original site-owned stylesheet is active.</p>
+                <p id="cssom-target">CSSOM change with the same rule count</p>
+            <p id="cssom-insert-target">CSSOM rule insertion</p>
+            <button id="change-cssom" type="button">Change existing CSS rule</button>
+            <button id="insert-cssom" type="button">Insert CSS rule</button>
+            <button id="update-site-state" type="button">Update website state</button>
+                <label for="site-input">Website-owned input</label>
+                <input id="site-input" value="Original value">
+                <p id="dynamic-content" aria-live="polite">No dynamic content has been added.</p>
+                <p>Theme color: <output id="theme-color-state">#f4f4f4</output></p>
+                <p>Site metadata: <output id="site-metadata-state">site-authored-sentinel</output></p>
+                <p>Site stylesheets: <output id="stylesheet-state">initial stylesheet loaded</output></p>
+                <p>Focus: <output id="focus-state">none</output></p>
+            </section>
+        </main>
+    </body>
+</html>
