@@ -119,10 +119,10 @@ The four localhost conditions produced the following evidence.
 | --- | --- |
 | Extensions off | The strict-CSP fixture stayed light at `#f4f4f4`. The site-authored metadata sentinel and `site-owned-lookalike` element were present. |
 | Corrected candidate | The owner-accepted bounded Safari pass remains valid for package SHA-256 `9e18b056d1cd245172dd09a960eb9bc8b7a9536b5ab15600baea5da1ee5d7d58`, using renderer SHA-256 `837e8b048792634ab63a9d0ce721d8541179a2375eeb3cf05744dc14d15fcd13`. Its enable, disable and repeated-cycle evidence was not repeated. This run did not establish a candidate-specific sentinel result. |
-| Dark Reader for Safari | With the candidate and Noir off, Dark Reader was the only renderer extension enabled. Its popup reported Off and the page remained light at `#f4f4f4`, but the site-authored metadata sentinel and `site-owned-lookalike` element disappeared after reload. Disabling Dark Reader and reloading restored both. This independently reproduces the sentinel loss while Dark Reader rendering is Off. |
+| Dark Reader for Safari | No confirmed result for the requested Dark Reader-only sequence. The earlier partial observation was made while Noir remained enabled and did not establish when the sentinels disappeared. See Section 8; independent reproduction and cause attribution remain `NOT_RUN`. |
 | Noir | With the candidate and Dark Reader off, Noir's localhost mode On visibly darkened the fixture; its theme-color readout changed to `#171c1f` and both site-owned sentinels remained. Turning Noir Off restored `#f4f4f4` while preserving both sentinels. |
 
-The matched active-rendering comparison is incomplete because Dark Reader remained Off during its isolated run. Noir's control establishes visible darkening and restoration on this fixture. The prior candidate pass remains accepted, but its evidence was collected in a separate run. The popup delivery failure remains unresolved; no further investigation was started.
+The matched active-rendering comparison is incomplete. No confirmed Dark Reader rendering run is recorded. Noir's control establishes visible darkening and restoration on this fixture. The prior candidate pass remains accepted, but its evidence was collected in a separate run. The popup delivery failure remains unresolved; no further investigation was started.
 
 The previously confirmed stale CSSOM color transformation under strict CSP remains unresolved. This checkpoint changed no candidate code and did not repeat that control.
 
