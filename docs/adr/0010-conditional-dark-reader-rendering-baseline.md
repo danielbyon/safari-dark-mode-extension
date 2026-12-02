@@ -26,11 +26,15 @@ Pure static recoloring does not cover the observed changes to inserted content, 
 | Upstream project | [darkreader/darkreader](https://github.com/darkreader/darkreader) |
 | Upstream version | 4.9.135 |
 | Upstream tag commit | dbf2a1029131280d9dab21ed29f1dfdeb51a6cc7 |
+| Published npm package gitHead | 16315ce11428af9350d8924cea09c4066725709d |
+| Published npm package integrity | sha512-h/gmS/KzY8HgmsgOSFh7ssJnsC5ymuhIwZqxksPKCS1K400OUJyjDPZN1L2YIrzX+oezhVUNnCDZPfmPUvdJNA== |
 | License | MIT; retain the upstream copyright and license notice |
 | Corrected renderer SHA-256 | 837e8b048792634ab63a9d0ce721d8541179a2375eeb3cf05744dc14d15fcd13 |
 | Corrected localhost package SHA-256 | 9e18b056d1cd245172dd09a960eb9bc8b7a9536b5ab15600baea5da1ee5d7d58 |
 | Corrected public-site package SHA-256 | a4417b3d8dc309d829cbd8ba73c8c8bf1fb51e38f38cf6db1b363bdacc273282 |
 | Cumulative upstream TypeScript adaptation | 545 additions and 275 deletions across nine files |
+
+The tag commit and npm package gitHead are separate provenance points. The exact npm integrity pins the published tarball. Source replay started from that package gitHead, rebuilt pristine Dark Reader and each retained adaptation stage, and matched the recorded UMD hashes byte for byte through the corrected renderer. The replay is documented in the [restoration qualification](../evidence/rendering-feasibility/proxy-restoration-qualification.md).
 
 The bundled probe identifies Dark Reader v4.9.135 and includes its MIT license. The upstream tag and license are available at [v4.9.135](https://github.com/darkreader/darkreader/tree/v4.9.135), [its changelog](https://github.com/darkreader/darkreader/blob/v4.9.135/CHANGELOG.md), and [its license](https://github.com/darkreader/darkreader/blob/v4.9.135/LICENSE). The three package hashes identify historical corrected artifacts; they do not imply that each artifact completed Safari or public-site qualification.
 

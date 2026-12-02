@@ -1,4 +1,4 @@
-# Website renderer feasibility probe
+# Website renderer probe
 
 This isolated Manifest V3 extension checks whether Dark Reader 4.9.135 can render and restore a small local page in Safari. The probe covers local rendering, restoration, and synthetic preview eligibility. It does not select a production renderer or implement the product's entitlement, preferences, preview, or pause flows.
 
@@ -58,7 +58,7 @@ To regenerate the artifact, check out the upstream commit in a scratch directory
 
 The patch keeps references to the static, per-sheet, and shadow styles the renderer creates. It replaces marker-based adoption and cleanup, including cross-instance takeover based on a page’s metadata. Existing lock handling still reads the lock marker. Theme color writes are tracked per element, and their observer distinguishes page writes even when they match the renderer’s last value. This API build modifies existing theme color elements and can wait for a site to add one. It does not create a theme color element. Teardown also restores the renderer’s contributions to inline declarations and stops pending shadow recovery, stylesheet work, and inline updates.
 
-A Dark Reader upgrade would require checking these source hunks against the new ownership and metadata paths, rebuilding both artifacts, then repeating the restoration suite and affected Safari controls. This patch belongs to the feasibility probe.
+A Dark Reader upgrade requires checking these source hunks against the new ownership and metadata paths, rebuilding both artifacts, and repeating the restoration suite and affected Safari controls. Keep the source and generated bundle patches with their regression evidence.
 
 ## Native-dark fixture
 
