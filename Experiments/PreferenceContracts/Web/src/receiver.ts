@@ -50,6 +50,39 @@ function isResolvedPreferences(value: unknown): value is ResolvedPreferences {
         typeof candidate.useMyTheme === "boolean";
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isValidInstant(value: unknown): value is Date {
+    try {
+        return Number.isFinite(Date.prototype.getTime.call(value));
+    } catch {
+        return false;
+    }
+}
+
+/** Check identity and activation values before evaluation. The receiver rejects well-formed stale replies. */
+function isUsableDeliveryContext(value: unknown): boolean {
+    if (!isRecord(value) || !isRecord(value.recipient)) return false;
+    const recipient = value.recipient;
+    if (
+        typeof recipient.profile !== "string" || recipient.profile.length === 0 ||
+        typeof recipient.privateBrowsing !== "boolean" ||
+        typeof recipient.tab !== "number" || !Number.isSafeInteger(recipient.tab) || recipient.tab < 0 ||
+        typeof recipient.frame !== "number" || !Number.isSafeInteger(recipient.frame) || recipient.frame < 0 ||
+        typeof recipient.document !== "string" || recipient.document.length === 0 ||
+        typeof recipient.connection !== "string" || recipient.connection.length === 0
+    ) return false;
+    return typeof value.generation === "number" && Number.isSafeInteger(value.generation) && value.generation >= 0 &&
+        typeof value.url === "string" && value.url.length > 0 &&
+        typeof value.topDocument === "string" && value.topDocument.length > 0 &&
+        typeof value.navigation === "number" && Number.isSafeInteger(value.navigation) && value.navigation >= 0 &&
+        typeof value.systemDark === "boolean" &&
+        isValidInstant(value.instant) &&
+        typeof value.timeZone === "string" && value.timeZone.length > 0;
+}
+
 /** A receiver and its cleanup handle belong to one verified browser delivery context. */
 export class DocumentReceiver {
     readonly #id: ReceiverAddress;
@@ -63,6 +96,22 @@ export class DocumentReceiver {
     #revision = -1;
     #generation = -1;
     #closed = false;
+    #cancelWork(next?: AbortController): void {
+        const previous = this.#work;
+        const dispose = this.#release;
+        this.#release = undefined;
+        if (next) this.#work = next;
+        try {
+            previous.abort();
+        } catch {
+            // Continue teardown if an abort listener throws.
+        }
+        try {
+            dispose?.();
+        } catch {
+            // Keep the receiver closed if a release callback throws.
+        }
+    }
     constructor(
         id: ReceiverAddress,
         authority: () => DocumentAuthority,
@@ -101,7 +150,13 @@ export class DocumentReceiver {
             typeof decision.policy.useMyTheme !== "boolean"
         )
             return false;
-        const local = this.#authority();
+        let local: DocumentAuthority;
+        try {
+            local = this.#authority();
+        } catch {
+            this.disconnect();
+            return false;
+        }
         if (local.grant !== "granted") {
             this.disconnect();
             return false;
@@ -116,64 +171,80 @@ export class DocumentReceiver {
         if (decision.generation !== undefined) this.#generation = decision.generation;
         this.#decision = { ...decision, policy: { ...decision.policy } };
         this.refresh();
-        return true;
+        return !this.#closed;
     }
     #eligible(): Effect | undefined {
-        const decision = this.#decision;
-        if (this.#closed || !decision) return undefined;
-        const local = this.#authority();
-        if (local.grant !== "granted") {
+        try {
+            const decision = this.#decision;
+            if (this.#closed || !decision) return undefined;
+            const local = this.#authority();
+            if (local.grant !== "granted") {
+                this.disconnect();
+                return undefined;
+            }
+            if (
+                local.topDocument !== decision.topDocument ||
+                local.navigation !== decision.navigation ||
+                (decision.policy.preview && (!decision.editor || decision.editor !== local.editor))
+            )
+                return undefined;
+            const reason = documentEligibility(decision.policy, local, this.#now());
+            if (reason === "access-unknown" || reason === "access-inactive" || reason === "paused") {
+                this.#decision = undefined;
+                this.refresh();
+            }
+            return reason === "preview" || reason === "active" ? reason : undefined;
+        } catch {
             this.disconnect();
             return undefined;
         }
-        if (
-            local.topDocument !== decision.topDocument ||
-            local.navigation !== decision.navigation ||
-            (decision.policy.preview && (!decision.editor || decision.editor !== local.editor))
-        )
-            return undefined;
-        const reason = documentEligibility(decision.policy, local, this.#now());
-        if (reason === "access-unknown" || reason === "access-inactive" || reason === "paused") {
-            this.#decision = undefined;
-            this.refresh();
-        }
-        return reason === "preview" || reason === "active" ? reason : undefined;
     }
     /** Reevaluate after a trusted state change. A website signal may request this check only. */
     refresh(): void {
-        if (this.#authority().grant !== "granted") {
-            this.#closed = true;
-            this.#decision = undefined;
+        try {
+            if (this.#closed) {
+                this.#cancelWork();
+                return;
+            }
+            if (this.#authority().grant !== "granted") {
+                this.disconnect();
+                return;
+            }
+            const current = new AbortController();
+            this.#cancelWork(current);
+            const effect = this.#eligible();
+            if (!effect || current.signal.aborted || this.#work !== current) return;
+            const release = this.#apply(effect);
+            if (current.signal.aborted || this.#work !== current || this.#closed) {
+                release();
+                return;
+            }
+            this.#release = release;
+            if (this.#eligible() !== effect) {
+                if (this.#release === release) {
+                    this.#release = undefined;
+                    release();
+                }
+                return;
+            }
+            const end = this.#authority().access.evidence?.validUntil;
+            if (end !== undefined)
+                this.#deadline(
+                    end - this.#now(),
+                    () => {
+                        if (!current.signal.aborted) this.refresh();
+                    },
+                    current.signal,
+                );
+        } catch {
+            this.disconnect();
         }
-        const previous = this.#work;
-        const current = new AbortController();
-        const dispose = this.#release;
-        this.#release = undefined;
-        this.#work = current;
-        previous.abort();
-        dispose?.();
-        const effect = this.#eligible();
-        if (!effect || current.signal.aborted) return;
-        const release = this.#apply(effect);
-        if (current.signal.aborted || this.#eligible() !== effect) {
-            release();
-            return;
-        }
-        this.#release = release;
-        const end = this.#authority().access.evidence?.validUntil;
-        if (end !== undefined)
-            this.#deadline(
-                end - this.#now(),
-                () => {
-                    if (!current.signal.aborted) this.refresh();
-                },
-                current.signal,
-            );
     }
+    /** Stop pending reads and release the active effect without consulting document authority. */
     disconnect(): void {
         this.#closed = true;
         this.#decision = undefined;
-        this.refresh();
+        this.#cancelWork();
     }
     /** The transport must return one hop without automatic redirect following. Nested imports enter here again. */
     async readResource<T>(
@@ -212,56 +283,47 @@ export class DocumentReceiver {
     }
 }
 
-/** A committed snapshot and its evaluation context must be usable before rendering authority is added.
- * An unusable read or evaluation closes the receiver so owned effects and pending resource reads are retired. */
+/** Resolve committed preferences before delivering a decision.
+ * Unusable reads close the receiver; well-formed stale replies only recheck local authority. */
 export function deliverCommittedPreferences(
     receiver: DocumentReceiver,
     context: PreferenceDeliveryContext,
     read: PreferenceRead,
 ): boolean {
-    if (
-        !read || typeof read !== "object" ||
-        (read.status !== "committed" && read.status !== "unavailable")
-    ) {
-        receiver.disconnect();
-        return false;
-    }
-    if (read.status === "unavailable") {
-        receiver.disconnect();
-        return false;
-    }
-    if (!Number.isSafeInteger(context.generation) || context.generation < 0) {
-        receiver.disconnect();
-        return false;
-    }
-    let result: ResolvedPreferences;
-    let active: boolean;
     try {
+        if (!isUsableDeliveryContext(context) || !isRecord(read) ||
+            (read.status !== "committed" && read.status !== "unavailable")) {
+            receiver.disconnect();
+            return false;
+        }
+        if (read.status === "unavailable") {
+            receiver.disconnect();
+            return false;
+        }
         const resolved: unknown = evaluate({ op: "resolve", source: "committed", url: context.url, saved: read.snapshot });
         if (!isResolvedPreferences(resolved)) {
             receiver.disconnect();
             return false;
         }
-        result = resolved;
-        active = activationAt(result.activation, context.systemDark, context.instant, context.timeZone, context.schedule);
+        const active = activationAt(resolved.activation, context.systemDark, context.instant, context.timeZone, context.schedule);
+        const delivered = receiver.deliver({
+            recipient: context.recipient,
+            revision: resolved.revision,
+            generation: context.generation,
+            topDocument: context.topDocument,
+            navigation: context.navigation,
+            editor: context.editor,
+            policy: {
+                active,
+                useMyTheme: resolved.useMyTheme,
+                preview: false,
+            },
+        });
+        // A rejected reply cannot replace the current decision. Recheck it against local authority.
+        if (!delivered) receiver.refresh();
+        return delivered;
     } catch {
         receiver.disconnect();
         return false;
     }
-    const delivered = receiver.deliver({
-        recipient: context.recipient,
-        revision: result.revision,
-        generation: context.generation,
-        topDocument: context.topDocument,
-        navigation: context.navigation,
-        editor: context.editor,
-        policy: {
-            active,
-            useMyTheme: result.useMyTheme,
-            preview: false,
-        },
-    });
-    // A rejected reply cannot replace the current decision. Recheck that decision against local authority.
-    if (!delivered) receiver.refresh();
-    return delivered;
 }

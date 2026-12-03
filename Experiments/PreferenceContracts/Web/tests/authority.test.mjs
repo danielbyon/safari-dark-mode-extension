@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { runInNewContext } from "node:vm";
 import test from "node:test";
 import { documentEligibility, NativeAccess } from "../src/activation.ts";
 import { deliverCommittedPreferences, DocumentReceiver } from "../src/receiver.ts";
@@ -269,4 +270,131 @@ test("unusable committed preferences cancel owned work and repaired Off authorit
     }), false);
     assert.equal(environmentState.active, true);
     scheduled.disconnect();
+});
+
+test("malformed delivery context and throwing authority retire existing effects", async () => {
+    const address = (connection) => ({
+        profile: "normal",
+        privateBrowsing: false,
+        tab: 4,
+        frame: 0,
+        document: "top",
+        connection,
+    });
+    const context = (recipient, generation, updates = {}) => ({
+        recipient,
+        generation,
+        url: "https://books.example/",
+        topDocument: "top",
+        navigation: 0,
+        systemDark: true,
+        instant: new Date("2026-01-01T12:00:00Z"),
+        timeZone: "UTC",
+        ...updates,
+    });
+    const create = (connection, state, getAuthority = () => authority) => new DocumentReceiver(
+        address(connection),
+        getAuthority,
+        () => 1,
+        () => {
+            state.active = true;
+            state.applies += 1;
+            return () => {
+                state.active = false;
+                state.releases += 1;
+            };
+        },
+        () => {},
+    );
+    const read = (snapshot) => ({ status: "committed", snapshot });
+    const valid = { revision: 1, records: [{ scope: { kind: "device" }, fields: { activation: "on" } }] };
+
+    const missingContextState = { active: false, applies: 0, releases: 0 };
+    const missingContext = create("missing-context", missingContextState);
+    const missingContextAddress = address("missing-context");
+    assert.equal(deliverCommittedPreferences(missingContext, context(missingContextAddress, 0), read(valid)), true);
+    assert.equal(deliverCommittedPreferences(missingContext, undefined, read(valid)), false);
+    assert.equal(missingContextState.active, false);
+
+    const crossRealmState = { active: false, applies: 0, releases: 0 };
+    const crossRealm = create("cross-realm-date", crossRealmState);
+    const crossRealmAddress = address("cross-realm-date");
+    assert.equal(deliverCommittedPreferences(
+        crossRealm,
+        context(crossRealmAddress, 0, { instant: runInNewContext("new Date('2026-01-01T12:00:00Z')") }),
+        read(valid),
+    ), true);
+    crossRealm.disconnect();
+
+    const staleState = { active: false, applies: 0, releases: 0 };
+    const staleReceiver = create("stale-generation", staleState);
+    const staleAddress = address("stale-generation");
+    const staleContext = context(staleAddress, 0);
+    assert.equal(deliverCommittedPreferences(staleReceiver, staleContext, read(valid)), true);
+    assert.equal(deliverCommittedPreferences(staleReceiver, staleContext, read(valid)), false);
+    assert.equal(staleState.active, true);
+    staleReceiver.disconnect();
+
+    for (const [name, updates] of [
+        ["empty-recipient", { recipient: {} }],
+        ["missing-top-document", { topDocument: "" }],
+        ["invalid-navigation", { navigation: -1 }],
+    ]) {
+        const state = { active: false, applies: 0, releases: 0 };
+        const receiver = create(name, state);
+        const recipient = address(name);
+        assert.equal(deliverCommittedPreferences(receiver, context(recipient, 0), read(valid)), true);
+        assert.equal(deliverCommittedPreferences(receiver, context(recipient, 1, updates), read(valid)), false);
+        assert.equal(state.active, false);
+    }
+
+    const invalidSystemState = { active: false, applies: 0, releases: 0 };
+    const invalidSystem = create("invalid-system", invalidSystemState);
+    const invalidSystemAddress = address("invalid-system");
+    assert.equal(deliverCommittedPreferences(invalidSystem, context(invalidSystemAddress, 0), read(valid)), true);
+    const followSystem = { revision: 2, records: [{ scope: { kind: "device" }, fields: { activation: "follow-system" } }] };
+    assert.equal(deliverCommittedPreferences(
+        invalidSystem,
+        context(invalidSystemAddress, 1, { systemDark: {} }),
+        read(followSystem),
+    ), false);
+    assert.equal(invalidSystemState.active, false);
+
+    const invalidScheduleState = { active: false, applies: 0, releases: 0 };
+    const invalidSchedule = create("invalid-schedule", invalidScheduleState);
+    const invalidScheduleAddress = address("invalid-schedule");
+    assert.equal(deliverCommittedPreferences(
+        invalidSchedule,
+        context(invalidScheduleAddress, 0),
+        read(valid),
+    ), true);
+    const scheduled = { revision: 2, records: [{ scope: { kind: "device" }, fields: { activation: "schedule" } }] };
+    assert.equal(deliverCommittedPreferences(
+        invalidSchedule,
+        context(invalidScheduleAddress, 1, { schedule: { start: 0, end: 0, weekdays: [1] } }),
+        read(scheduled),
+    ), true);
+    assert.equal(invalidScheduleState.active, false);
+
+    const throwingState = { active: false, applies: 0, releases: 0 };
+    let throwFromAuthority = false;
+    let authorityCalls = 0;
+    const throwing = create("throwing-authority", throwingState, () => {
+        if (throwFromAuthority && ++authorityCalls === 4) throw new Error("authority unavailable");
+        return authority;
+    });
+    const throwingAddress = address("throwing-authority");
+    assert.equal(deliverCommittedPreferences(throwing, context(throwingAddress, 0), read(valid)), true);
+    let pendingSignal;
+    const pending = throwing.readResource("https://books.example/image.png", () => true, (_url, signal) => {
+        pendingSignal = signal;
+        return new Promise((resolve) => signal.addEventListener("abort", () => resolve({ value: "late" }), { once: true }));
+    });
+    throwFromAuthority = true;
+    authorityCalls = 0;
+    const next = { revision: 2, records: [{ scope: { kind: "device" }, fields: { activation: "on" } }] };
+    assert.equal(deliverCommittedPreferences(throwing, context(throwingAddress, 1), read(next)), false);
+    assert.equal(throwingState.active, false);
+    assert.equal(pendingSignal.aborted, true);
+    assert.equal(await pending, undefined);
 });

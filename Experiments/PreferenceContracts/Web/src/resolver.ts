@@ -88,6 +88,27 @@ type Saved = {
     quarantined: Quarantined[];
 };
 
+/** Check stored scope shape before applying legacy URL quarantine rules. */
+function hasStoredScopeShape(value: unknown): value is Record<string, unknown> {
+    if (!isRecord(value)) return false;
+    const hasExactly = (...keys: string[]) => {
+        const actual = Object.keys(value);
+        return actual.length === keys.length && keys.every(key => Object.hasOwn(value, key));
+    };
+    switch (value.kind) {
+        case "global":
+        case "device": return hasExactly("kind");
+        case "theme": return hasExactly("kind", "themeID") && typeof value.themeID === "string";
+        case "domain": return hasExactly("kind", "host", "psl") &&
+            typeof value.host === "string" && typeof value.psl === "string";
+        case "host": return hasExactly("kind", "host") && typeof value.host === "string";
+        case "section":
+        case "page": return hasExactly("kind", "host", "path") &&
+            typeof value.host === "string" && typeof value.path === "string";
+        default: return false;
+    }
+}
+
 /** Invalid committed field data invalidates the snapshot. Scope keys without a safe migration stay quarantined. */
 function readSaved(value: unknown, source: SnapshotSource): Saved {
     if (!isRecord(value) || typeof value.revision !== "number" || !Number.isSafeInteger(value.revision) ||
@@ -120,12 +141,17 @@ function readSaved(value: unknown, source: SnapshotSource): Saved {
             quarantined.push({ index, reason: "invalid-scope" });
             continue;
         }
+        if (!hasStoredScopeShape(row.scope)) {
+            if (source === "committed") throw new PreferenceError("invalid-snapshot");
+            quarantined.push({ index, reason: "invalid-scope" });
+            continue;
+        }
         let scope: Scope;
         try {
             scope = storedScope(row.scope);
         } catch (error) {
             if (!(error instanceof PreferenceError)) throw error;
-            // Keep identities that cannot be migrated safely out of matching and rendering.
+            // URL identities that cannot be migrated safely stay out of matching and rendering.
             quarantined.push({ index, reason: error.message });
             continue;
         }

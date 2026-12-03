@@ -212,6 +212,25 @@ test("committed malformed fields fail closed while imported rows remain quaranti
     assert.deepEqual(migrated.quarantined, [{ index: 0, reason: "invalid-path" }]);
 });
 
+test("committed malformed scope structure fails closed while unsafe identities stay quarantined", () => {
+    for (const scope of [
+        { kind: "future", host: "books.example" },
+        { kind: "host", host: "books.example", extra: true },
+        { kind: "host" },
+        { kind: "host", host: 42 },
+    ]) {
+        const saved = snapshot(record(scope, { activation: "on" }));
+        assert.deepEqual(evaluate({ op: "resolve", source: "committed", url, saved }), { error: "invalid-snapshot" });
+        assert.deepEqual(evaluate({ op: "resolve", source: "imported", url, saved }).quarantined,
+            [{ index: 0, reason: "invalid-scope" }]);
+    }
+
+    const unsafePath = snapshot(record({ ...docs, path: "/docs/.." }, { link: "never-applies" }));
+    const migrated = evaluate({ op: "resolve", source: "committed", url, saved: unsafePath });
+    assert.equal(migrated.appearance.link, "#90bfff");
+    assert.deepEqual(migrated.quarantined, [{ index: 0, reason: "invalid-path" }]);
+});
+
 test("an imported Off row stays inactive when duplicate migrated scopes are quarantined", () => {
     const malformedOff = record(host, { activation: "off", background: "\uFEFF" });
     const duplicate = record(host, { link: "ignored" });
