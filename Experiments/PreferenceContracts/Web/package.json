@@ -1,0 +1,40 @@
+{
+  "name": "preference-contracts-web",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "imports": {
+    "#historical-suffix-rules": {
+      "types": "tldts-previous/dist/types/src/data/trie.d.ts",
+      "browser": "tldts-previous/dist/es6/src/data/trie.js",
+      "default": "tldts-previous/dist/cjs/src/data/trie.js"
+    }
+  },
+  "scripts": {
+    "build": "node build.mjs && node build-bridge.mjs",
+    "lint": "biome lint src/*.ts Bridge/*.ts tests/*.test.mjs build.mjs build-bridge.mjs --error-on-warnings",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build && node --test tests/*.test.mjs",
+    "coverage": "npm run build && node --experimental-test-coverage --test-coverage-include='src/*.ts' --test-coverage-include='Bridge/*.ts' --test tests/*.test.mjs"
+  },
+  "dependencies": {
+    "tldts": "7.6.4",
+    "tldts-previous": "npm:tldts@6.1.86"
+  },
+  "overrides": {
+    "tldts@7.6.4": {
+      "tldts-core": "7.6.4"
+    },
+    "tldts-previous": {
+      "tldts-core": "6.1.86"
+    }
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.9",
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2"
+  }
+}
