@@ -31,7 +31,7 @@ A reusable theme owned and editable by the user.
 _Avoid_: Site rule (a scoped override rather than a reusable theme)
 
 **Appearance preview**:
-An unsaved evaluation of proposed setting changes and override removals at the selected editing scope against the latest saved configuration for the current page. Ordinary inheritance and narrower overrides still apply. Discarding it reveals the current saved behavior rather than restoring an obsolete snapshot.
+An unsaved evaluation of draft edits and override removals at the selected scope against the latest saved configuration. Ordinary inheritance and narrower overrides still apply. On a real page, explicit preview can temporarily bypass ordinary activation and native-dark preservation when Safari grants access, purchase access is valid, and Pause Everywhere is off. Discarding the preview reveals the current saved behavior.
 _Avoid_: Saved site rule
 
 **Appearance override**:
@@ -43,7 +43,7 @@ The way the extension transforms a webpage to produce the effective appearance. 
 _Avoid_: Adaptive appearance (a visual goal rather than a rendering algorithm)
 
 **Native dark mode**:
-A dark appearance supplied by the website itself, independently of this extension.
+A dark appearance supplied by the website itself. Each authorized frame inherits the top-level website's settings and is evaluated for its own native dark mode, including when its appearance changes.
 _Avoid_: System dark mode
 
 **System appearance**:
@@ -145,3 +145,7 @@ _Avoid_: Shared settings (purchase access does not merge the family's preference
 **Permanent unlock**:
 A one-time purchase granting non-expiring access, including future versions and features released within this app.
 _Avoid_: Subscription; perpetual maintenance promise
+
+## Rendering engine direction
+
+The corrected Dark Reader adaptation is the conditional reference for the first dynamic rendering implementation. [Issue #4](https://github.com/danielbyon/safari-dark-mode-extension/issues/4) preserves the frozen study and transfers its unfinished tests and product requirements. The product still needs implementation and qualification on supported Safari platforms. Dark Reader and Noir comparisons are optional. [Research archive](https://github.com/danielbyon/safari-dark-mode-extension/tree/d009dae53628ba4ac9f013f9f1d56177e0d49929/Probes/WebsiteRenderer) · [ADR 0010](docs/adr/0010-conditional-dark-reader-rendering-baseline.md) · [Feasibility findings and receiving issues](docs/evidence/rendering-feasibility/final-feasibility-summary.md)
