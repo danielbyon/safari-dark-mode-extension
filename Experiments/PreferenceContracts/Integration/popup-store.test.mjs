@@ -67,7 +67,13 @@ test("a legacy v2 Off rule with an unreadable field blocks the popup save before
     t.after(() => db.close());
     db.prepare("UPDATE preferences SET fields = ? WHERE incarnation = ?").run(legacyFields, initial.incarnation);
     const saved = { revision: initial.revision, records: [{ scope, fields: JSON.parse(legacyFields) }] };
-    assert.equal(evaluate({ op: "resolve", url: context.topURL, saved }).activation, "follow-system");
+    const imported = evaluate({ op: "resolve", source: "imported", url: context.topURL, saved });
+    assert.equal(imported.activation, "off");
+    assert.deepEqual(imported.quarantined, [{ index: 0, reason: "invalid-fields" }]);
+    assert.deepEqual(evaluate({ op: "resolve", source: "committed", url: context.topURL, saved }),
+        { error: "invalid-snapshot" });
+    assert.deepEqual(evaluate({ op: "recovery", source: "imported", url: context.topURL, saved }),
+        { theme: "graphite", unmodifiedBuiltIn: true, overrides: [] });
 
     const editor = openPopup(sender, route, context, { scope, expected: initial.incarnation }, initial.revision, () => context);
     editor.edit("text", "navy");

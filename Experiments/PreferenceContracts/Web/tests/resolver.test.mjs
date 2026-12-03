@@ -188,12 +188,40 @@ test("quarantined scopes and duplicate migrated keys cannot contribute via input
     const old = record({ ...domain, psl: "tldts-6.1.86" }, { link: "old" });
     const current = record(domain, { link: "new" });
     for (const collision of [[current, old], [old, current]]) {
-        const result = atPage(snapshot(bad, ...collision));
+        const result = evaluate({ op: "resolve", source: "committed", url, saved: snapshot(bad, ...collision) });
         assert.equal(result.appearance.link, "#90bfff");
         assert.deepEqual(result.quarantined, [{ index: 0, reason: "invalid-path" },
             { index: 1, reason: "duplicate-scope" }, { index: 2, reason: "duplicate-scope" }]);
     }
-    assert.equal(atPage(snapshot(old)).appearance.link, "old");
+    assert.equal(evaluate({ op: "resolve", source: "committed", url, saved: snapshot(old) }).appearance.link, "old");
+});
+
+test("committed malformed fields fail closed while imported rows remain quarantined", () => {
+    const saved = snapshot(
+        record(host, { activation: "off", background: "\uFEFF" }),
+    );
+    assert.deepEqual(evaluate({ op: "resolve", source: "committed", url, saved }), { error: "invalid-snapshot" });
+
+    const imported = evaluate({ op: "resolve", source: "imported", url, saved });
+    assert.equal(imported.activation, "off");
+    assert.deepEqual(imported.quarantined, [{ index: 0, reason: "invalid-fields" }]);
+
+    const invalidIdentity = record({ ...docs, path: "/docs/.." }, { link: "never-applies" });
+    const migrated = evaluate({ op: "resolve", source: "committed", url, saved: snapshot(invalidIdentity) });
+    assert.equal(migrated.appearance.link, "#90bfff");
+    assert.deepEqual(migrated.quarantined, [{ index: 0, reason: "invalid-path" }]);
+});
+
+test("an imported Off row stays inactive when duplicate migrated scopes are quarantined", () => {
+    const malformedOff = record(host, { activation: "off", background: "\uFEFF" });
+    const duplicate = record(host, { link: "ignored" });
+    for (const records of [[malformedOff, duplicate], [duplicate, malformedOff]]) {
+        const result = evaluate({ op: "resolve", source: "imported", url, saved: snapshot(...records) });
+        assert.equal(result.activation, "off");
+        assert.equal(result.appearance.link, "#90bfff");
+        assert.ok(result.quarantined.some((entry) => entry.reason === "duplicate-scope"));
+        assert.ok(result.quarantined.some((entry) => entry.reason === "invalid-fields"));
+    }
 });
 
 test("malformed snapshots, policy drafts and unavailable edit targets fail explicitly", () => {
@@ -214,7 +242,7 @@ test("dotted and undotted migrated keys coexist and keep separate source scopes"
         ["https://www.example.com/docs", "blue", domain],
         ["https://www.example.com./docs", "green", rooted],
     ]) {
-        const result = evaluate({ op: "resolve", url: address, saved });
+        const result = evaluate({ op: "resolve", source: "committed", url: address, saved });
         assert.deepEqual(result.quarantined, []);
         assert.equal(result.appearance.link, color);
         assert.deepEqual(result.sources.link, source);

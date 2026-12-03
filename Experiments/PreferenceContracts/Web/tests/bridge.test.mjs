@@ -32,7 +32,7 @@ test("each new background reads through the native transport on its first popup 
 
 test("the control popup reads before writing and displays the identified worker and native reply", async () => {
     const elements = Object.fromEntries(
-        ["#link", "#read", "#write", "#result"].map((key) => [key, { value: "" }]),
+        ["#background", "#read", "#write", "#result"].map((key) => [key, { value: "" }]),
     );
     const root = { querySelector: (key) => elements[key] };
     const sent = [];
@@ -48,13 +48,13 @@ test("the control popup reads before writing and displays the identified worker 
     });
     assert.deepEqual(sent, [{ version: 1, action: "read" }]);
     assert.equal(elements["#write"].disabled, true);
-    elements["#link"].value = "green";
-    elements["#link"].oninput();
+    elements["#background"].value = "#b8394f";
+    elements["#background"].oninput();
     assert.equal(elements["#write"].disabled, false);
     await elements["#write"].onclick();
     assert.deepEqual(sent[1].target, { scope: { kind: "global" }, expected: "global" });
     assert.equal(sent[1].baseRevision, 1);
-    assert.deepEqual(sent[1].edits, { link: "green" });
+    assert.deepEqual(sent[1].edits, { background: "#b8394f" });
     assert.equal(JSON.parse(elements["#result"].textContent).reply.operationID, sent[1].operationID);
     fail = true;
     await elements["#write"].onclick();
@@ -64,4 +64,40 @@ test("the control popup reads before writing and displays the identified worker 
     await elements["#read"].onclick();
     assert.equal(elements["#write"].disabled, false);
     assert.throws(() => mountPopup({ querySelector: () => null }, () => assert.fail()), /Missing control/);
+});
+
+test("the packaged popup changes background and retains the native link field", async () => {
+    const elements = Object.fromEntries(
+        ["#link", "#background", "#read", "#write", "#result"].map((key) => [key, { value: "" }]),
+    );
+    const root = { querySelector: (key) => elements[key] };
+    const sent = [];
+    const fields = { link: "issue5-control-a-link", background: "#202124" };
+    await mountPopup(root, async (message) => {
+        sent.push(message);
+        if (message.action === "edit") fields.background = message.edits.background;
+        return {
+            worker: "worker",
+            reply: {
+                version: 1,
+                revision: message.action === "edit" ? 8 : 7,
+                ...(message.operationID ? { operationID: message.operationID } : {}),
+                fields: { ...fields },
+            },
+        };
+    });
+    assert.deepEqual(JSON.parse(elements["#result"].textContent).reply.fields, {
+        link: "issue5-control-a-link",
+        background: "#202124",
+    });
+    elements["#background"].value = "#b8394f";
+    elements["#background"].oninput();
+    assert.equal(elements["#write"].disabled, false);
+    await elements["#write"].onclick();
+    assert.deepEqual(sent[1].edits, { background: "#b8394f" });
+    assert.equal(sent[1].baseRevision, 7);
+    assert.deepEqual(JSON.parse(elements["#result"].textContent).reply.fields, {
+        link: "issue5-control-a-link",
+        background: "#b8394f",
+    });
 });

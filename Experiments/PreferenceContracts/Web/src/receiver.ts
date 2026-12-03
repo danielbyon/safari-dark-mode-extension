@@ -1,10 +1,12 @@
-import { documentEligibility, type DocumentAuthority, type PagePolicy } from "./activation.ts";
+import { activationAt, documentEligibility, type DocumentAuthority, type PagePolicy } from "./activation.ts";
 import { sameReceiver, type ReceiverAddress } from "./popup.ts";
+import { evaluate } from "./resolver.ts";
 
 interface Decision {
     recipient: ReceiverAddress;
     policy: PagePolicy;
     revision: number;
+    generation?: number;
     topDocument: string;
     navigation: number;
     editor?: string;
@@ -18,6 +20,36 @@ const wakeAtExpiry: Deadline = (delay, wake, signal) => {
 };
 type Hop<T> = { redirect: string } | { value: T };
 
+export type PreferenceRead = { status: "committed"; snapshot: unknown } | { status: "unavailable" };
+export interface PreferenceDeliveryContext {
+    recipient: ReceiverAddress;
+    /** Increase for every fresh evaluation so same-revision environment changes stay ordered. */
+    generation: number;
+    url: string;
+    topDocument: string;
+    navigation: number;
+    editor?: string;
+    systemDark: boolean;
+    instant: Date;
+    timeZone: string;
+    schedule?: { weekdays: number[]; start: number; end: number };
+}
+type ActivationMode = Parameters<typeof activationAt>[0];
+interface ResolvedPreferences {
+    revision: number;
+    activation: ActivationMode;
+    useMyTheme: boolean;
+}
+
+function isResolvedPreferences(value: unknown): value is ResolvedPreferences {
+    if (!value || typeof value !== "object") return false;
+    const candidate = value as Record<string, unknown>;
+    return typeof candidate.revision === "number" && Number.isSafeInteger(candidate.revision) && candidate.revision >= 0 &&
+        (candidate.activation === "on" || candidate.activation === "off" ||
+            candidate.activation === "follow-system" || candidate.activation === "schedule") &&
+        typeof candidate.useMyTheme === "boolean";
+}
+
 /** A receiver and its cleanup handle belong to one verified browser delivery context. */
 export class DocumentReceiver {
     readonly #id: ReceiverAddress;
@@ -29,6 +61,7 @@ export class DocumentReceiver {
     #release?: () => void;
     #decision?: Decision;
     #revision = -1;
+    #generation = -1;
     #closed = false;
     constructor(
         id: ReceiverAddress,
@@ -48,7 +81,16 @@ export class DocumentReceiver {
             this.#closed ||
             !sameReceiver(this.#id, decision.recipient) ||
             !Number.isSafeInteger(decision.revision) ||
-            decision.revision <= this.#revision
+            decision.revision < this.#revision ||
+            (decision.generation === undefined && decision.revision === this.#revision) ||
+            (decision.generation !== undefined &&
+                (!Number.isSafeInteger(decision.generation) || decision.generation <= this.#generation))
+        )
+            return false;
+        if (
+            decision.revision === this.#revision &&
+            this.#decision &&
+            decision.policy?.useMyTheme !== this.#decision.policy.useMyTheme
         )
             return false;
         if (
@@ -71,6 +113,7 @@ export class DocumentReceiver {
         )
             return false;
         this.#revision = decision.revision;
+        if (decision.generation !== undefined) this.#generation = decision.generation;
         this.#decision = { ...decision, policy: { ...decision.policy } };
         this.refresh();
         return true;
@@ -167,4 +210,58 @@ export class DocumentReceiver {
         }
         return undefined;
     }
+}
+
+/** A committed snapshot and its evaluation context must be usable before rendering authority is added.
+ * An unusable read or evaluation closes the receiver so owned effects and pending resource reads are retired. */
+export function deliverCommittedPreferences(
+    receiver: DocumentReceiver,
+    context: PreferenceDeliveryContext,
+    read: PreferenceRead,
+): boolean {
+    if (
+        !read || typeof read !== "object" ||
+        (read.status !== "committed" && read.status !== "unavailable")
+    ) {
+        receiver.disconnect();
+        return false;
+    }
+    if (read.status === "unavailable") {
+        receiver.disconnect();
+        return false;
+    }
+    if (!Number.isSafeInteger(context.generation) || context.generation < 0) {
+        receiver.disconnect();
+        return false;
+    }
+    let result: ResolvedPreferences;
+    let active: boolean;
+    try {
+        const resolved: unknown = evaluate({ op: "resolve", source: "committed", url: context.url, saved: read.snapshot });
+        if (!isResolvedPreferences(resolved)) {
+            receiver.disconnect();
+            return false;
+        }
+        result = resolved;
+        active = activationAt(result.activation, context.systemDark, context.instant, context.timeZone, context.schedule);
+    } catch {
+        receiver.disconnect();
+        return false;
+    }
+    const delivered = receiver.deliver({
+        recipient: context.recipient,
+        revision: result.revision,
+        generation: context.generation,
+        topDocument: context.topDocument,
+        navigation: context.navigation,
+        editor: context.editor,
+        policy: {
+            active,
+            useMyTheme: result.useMyTheme,
+            preview: false,
+        },
+    });
+    // A rejected reply cannot replace the current decision. Recheck that decision against local authority.
+    if (!delivered) receiver.refresh();
+    return delivered;
 }

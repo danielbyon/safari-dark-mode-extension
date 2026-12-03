@@ -3,7 +3,7 @@ import PreferenceStore
 import SafariServices
 import SwiftUI
 
-/// The four live controls exercise one global field. Both packaged processes open a fresh connection per request.
+/// The four live controls exercise global link and background fields through fresh shared-store connections.
 public enum BridgeControls {
     static func database(in group: String) throws -> URL {
         guard !group.isEmpty,
@@ -39,7 +39,8 @@ public enum BridgeControls {
         } else {
             let data = try JSONSerialization.data(withJSONObject: message)
             let command = try JSONDecoder().decode(PreferenceOperation.self, from: data)
-            guard command.target.scope == .global, command.action == .edit, Set(command.edits.keys) == ["link"]
+            guard command.target.scope == .global, command.action == .edit,
+                  Set(command.edits.keys).isSubset(of: ["link", "background"])
             else {
                 throw PreferenceStoreError.invalidOperation
             }

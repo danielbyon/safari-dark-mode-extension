@@ -87,4 +87,56 @@ final class BridgeControlsTests: XCTestCase {
         let fresh = try BridgeControls.answer(["version": 1, "action": "read"], database: database)
         XCTAssertEqual(fresh["fields"] as? [String: String], ["link": "purple"])
     }
+
+    func testPopupHandlerCanUpdateOnlyBackgroundAndPreservesTheAppLink() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let database = directory.appendingPathComponent("preferences.sqlite")
+        let initial = try BridgeControls.answer(["version": 1, "action": "read"], database: database)
+        XCTAssertEqual(initial["revision"] as? Int, 0)
+
+        let command = BridgeControls.writeCommand(link: "issue5-control-a-link", revision: 0)
+        let appWrite = try BridgeControls.answer(command, database: database)
+        XCTAssertEqual(appWrite["revision"] as? Int, 1)
+
+        let popupWrite: [String: Any] = [
+            "version": 1,
+            "action": "edit",
+            "operationID": UUID().uuidString,
+            "baseRevision": 1,
+            "target": ["scope": ["kind": "global"], "expected": "global"],
+            "edits": ["background": "#b8394f"],
+        ]
+        func extensionReply(_ message: [String: Any]) throws -> [String: Any] {
+            let request = NSExtensionItem()
+            request.userInfo = [SFExtensionMessageKey: message]
+            let response = BridgeControls.response(to: [request]) { database }
+            return try XCTUnwrap(response.userInfo?[SFExtensionMessageKey] as? [String: Any])
+        }
+        let popupCommit = try extensionReply(popupWrite)
+        XCTAssertEqual(popupCommit["revision"] as? Int, 2)
+        XCTAssertEqual(popupCommit["operationID"] as? String, popupWrite["operationID"] as? String)
+
+        let read = ["version": 1, "action": "read"] as [String: Any]
+        let popupRead = try extensionReply(read)
+        XCTAssertEqual(popupRead["revision"] as? Int, 2)
+        XCTAssertEqual(
+            popupRead["fields"] as? [String: String],
+            ["link": "issue5-control-a-link", "background": "#b8394f"]
+        )
+        let appRead = try BridgeControls.answer(read, database: database)
+        XCTAssertEqual(appRead["revision"] as? Int, 2)
+        XCTAssertEqual(appRead["fields"] as? [String: String], popupRead["fields"] as? [String: String])
+
+        var unauthorized = popupWrite
+        unauthorized["operationID"] = UUID().uuidString
+        unauthorized["baseRevision"] = 2
+        unauthorized["edits"] = ["activation": "off"]
+        XCTAssertThrowsError(try BridgeControls.answer(unauthorized, database: database))
+        XCTAssertEqual(
+            try BridgeControls.answer(read, database: database)["fields"] as? [String: String],
+            ["link": "issue5-control-a-link", "background": "#b8394f"]
+        )
+    }
 }

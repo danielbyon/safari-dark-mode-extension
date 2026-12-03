@@ -80,6 +80,7 @@ function fieldPatch(target: unknown, edits: unknown) {
 }
 
 type Quarantined = { index: number; reason: string };
+type SnapshotSource = "committed" | "imported";
 type Saved = {
     revision: number;
     layers: Layer[];
@@ -87,7 +88,8 @@ type Saved = {
     quarantined: Quarantined[];
 };
 
-function readSaved(value: unknown): Saved {
+/** Invalid committed field data invalidates the snapshot. Scope keys without a safe migration stay quarantined. */
+function readSaved(value: unknown, source: SnapshotSource): Saved {
     if (!isRecord(value) || typeof value.revision !== "number" || !Number.isSafeInteger(value.revision) ||
         value.revision < 0 || !Array.isArray(value.records)) throw new PreferenceError("invalid-snapshot");
 
@@ -100,26 +102,52 @@ function readSaved(value: unknown): Saved {
         }
     }
 
-    const owners = new Map<string, { layer: Layer; indices: number[] }>();
+    const owners = new Map<string, { layer: Layer; indices: number[]; hasExplicitOff: boolean }>();
     const quarantined: Quarantined[] = [];
+    const retain = (layer: Layer, index: number) => {
+        const key = JSON.stringify(layer.scope);
+        const existing = owners.get(key);
+        if (existing) {
+            existing.indices.push(index);
+            existing.hasExplicitOff ||= layer.fields.activation === "off";
+        } else {
+            owners.set(key, { layer, indices: [index], hasExplicitOff: layer.fields.activation === "off" });
+        }
+    };
     for (const [index, row] of value.records.entries()) {
+        if (!isRecord(row)) {
+            if (source === "committed") throw new PreferenceError("invalid-snapshot");
+            quarantined.push({ index, reason: "invalid-scope" });
+            continue;
+        }
+        let scope: Scope;
         try {
-            if (!isRecord(row)) throw new PreferenceError("invalid-scope");
-            const scope = storedScope(row.scope);
-            validateFields(scope, row.fields, false);
-            const key = JSON.stringify(scope);
-            const existing = owners.get(key);
-            if (existing) existing.indices.push(index);
-            else owners.set(key, { layer: { scope, fields: row.fields as Partial<Values> }, indices: [index] });
+            scope = storedScope(row.scope);
         } catch (error) {
             if (!(error instanceof PreferenceError)) throw error;
+            // Keep identities that cannot be migrated safely out of matching and rendering.
+            quarantined.push({ index, reason: error.message });
+            continue;
+        }
+        try {
+            validateFields(scope, row.fields, false);
+            retain({ scope, fields: row.fields as Partial<Values> }, index);
+        } catch (error) {
+            if (!(error instanceof PreferenceError)) throw error;
+            if (source === "committed") throw new PreferenceError("invalid-snapshot");
+            // A quarantined imported row may still contain the user's explicit request to stay off.
+            if (isRecord(row.fields) && row.fields.activation === "off")
+                retain({ scope, fields: { activation: "off" } }, index);
             quarantined.push({ index, reason: error.message });
         }
     }
     const layers: Layer[] = [];
-    for (const { layer, indices } of owners.values()) {
+    for (const { layer, indices, hasExplicitOff } of owners.values()) {
         if (indices.length === 1) layers.push(layer);
-        else for (const index of indices) quarantined.push({ index, reason: "duplicate-scope" });
+        else {
+            if (hasExplicitOff) layers.push({ scope: layer.scope, fields: { activation: "off" } });
+            for (const index of indices) quarantined.push({ index, reason: "duplicate-scope" });
+        }
     }
     return { revision: value.revision, layers, replacements, quarantined: quarantined.sort((a, b) => a.index - b.index) };
 }
@@ -170,7 +198,9 @@ const reach = {
  * query also returns the broader values that removing the current owner would uncover. */
 function resolve(input: Record<string, unknown>) {
     const address = addressOf(input.url);
-    const saved = readSaved(input.saved);
+    const source = input.source === undefined ? "imported" : input.source;
+    if (source !== "committed" && source !== "imported") throw new PreferenceError("invalid-snapshot");
+    const saved = readSaved(input.saved, source);
     const custom = new Map<string, Layer>();
     for (const entry of saved.layers) if (entry.scope.kind === "theme") custom.set(entry.scope.themeID, entry);
     const layers = saved.layers.filter(layer => matches(layer.scope, address));

@@ -1,6 +1,12 @@
 interface Response {
     worker: string;
-    reply: { version: number; revision?: number; error?: string; operationID?: string };
+    reply: {
+        version: number;
+        revision?: number;
+        error?: string;
+        operationID?: string;
+        fields?: Record<string, string>;
+    };
 }
 type Send = (message: unknown) => Promise<Response>;
 declare const browser: { runtime: { sendMessage: Send } };
@@ -11,9 +17,9 @@ function element<T extends HTMLElement>(root: Document, selector: string): T {
     return value;
 }
 
-/** A fresh popup reads before enabling writes. A failed or uncertain write requires another read. */
+/** A fresh popup reads the native revision before it can write the global background color. */
 export function mountPopup(root: Document, send: Send): Promise<void> {
-    const input = element<HTMLInputElement>(root, "#link");
+    const input = element<HTMLInputElement>(root, "#background");
     const read = element<HTMLButtonElement>(root, "#read");
     const write = element<HTMLButtonElement>(root, "#write");
     const output = element<HTMLElement>(root, "#result");
@@ -29,7 +35,7 @@ export function mountPopup(root: Document, send: Send): Promise<void> {
                   baseRevision: revision,
                   action: "edit",
                   target: { scope: { kind: "global" }, expected: "global" },
-                  edits: { link: input.value },
+                  edits: { background: input.value },
               }
             : { version: 1, action: "read" };
         busy = true;
