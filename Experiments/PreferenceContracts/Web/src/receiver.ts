@@ -54,6 +54,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
     return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+function isReceiverAddress(value: unknown): value is ReceiverAddress {
+    if (!isRecord(value)) return false;
+    return typeof value.profile === "string" && value.profile.length > 0 &&
+        typeof value.privateBrowsing === "boolean" &&
+        typeof value.tab === "number" && Number.isSafeInteger(value.tab) && value.tab >= 0 &&
+        typeof value.frame === "number" && Number.isSafeInteger(value.frame) && value.frame >= 0 &&
+        typeof value.document === "string" && value.document.length > 0 &&
+        typeof value.connection === "string" && value.connection.length > 0;
+}
+
 function isValidInstant(value: unknown): value is Date {
     try {
         return Number.isFinite(Date.prototype.getTime.call(value));
@@ -62,18 +72,9 @@ function isValidInstant(value: unknown): value is Date {
     }
 }
 
-/** Check identity and activation values before evaluation. The receiver rejects well-formed stale replies. */
+/** Validate delivery fields after the request is tied to this receiver and document. */
 function isUsableDeliveryContext(value: unknown): boolean {
-    if (!isRecord(value) || !isRecord(value.recipient)) return false;
-    const recipient = value.recipient;
-    if (
-        typeof recipient.profile !== "string" || recipient.profile.length === 0 ||
-        typeof recipient.privateBrowsing !== "boolean" ||
-        typeof recipient.tab !== "number" || !Number.isSafeInteger(recipient.tab) || recipient.tab < 0 ||
-        typeof recipient.frame !== "number" || !Number.isSafeInteger(recipient.frame) || recipient.frame < 0 ||
-        typeof recipient.document !== "string" || recipient.document.length === 0 ||
-        typeof recipient.connection !== "string" || recipient.connection.length === 0
-    ) return false;
+    if (!isRecord(value) || !isReceiverAddress(value.recipient)) return false;
     return typeof value.generation === "number" && Number.isSafeInteger(value.generation) && value.generation >= 0 &&
         typeof value.url === "string" && value.url.length > 0 &&
         typeof value.topDocument === "string" && value.topDocument.length > 0 &&
@@ -82,7 +83,6 @@ function isUsableDeliveryContext(value: unknown): boolean {
         isValidInstant(value.instant) &&
         typeof value.timeZone === "string" && value.timeZone.length > 0;
 }
-
 /** A receiver and its cleanup handle belong to one verified browser delivery context. */
 export class DocumentReceiver {
     readonly #id: ReceiverAddress;
@@ -124,6 +124,35 @@ export class DocumentReceiver {
         this.#now = now;
         this.#apply = apply;
         this.#deadline = deadline;
+    }
+    /** Check that a committed read belongs to this receiver and its current document.
+     * A stale or malformed identity returns false without cancelling current work.
+     */
+    isCurrentDelivery(value: unknown): boolean {
+        try {
+            if (
+                this.#closed || !isRecord(value) || !isReceiverAddress(value.recipient) ||
+                typeof value.generation !== "number" || !Number.isSafeInteger(value.generation) ||
+                value.generation < 0 || value.generation <= this.#generation ||
+                typeof value.topDocument !== "string" || value.topDocument.length === 0 ||
+                typeof value.navigation !== "number" || !Number.isSafeInteger(value.navigation) || value.navigation < 0 ||
+                !sameReceiver(this.#id, value.recipient)
+            ) return false;
+        } catch {
+            return false;
+        }
+        let local: DocumentAuthority;
+        try {
+            local = this.#authority();
+        } catch {
+            this.disconnect();
+            return false;
+        }
+        if (local.grant !== "granted") {
+            this.disconnect();
+            return false;
+        }
+        return local.topDocument === value.topDocument && local.navigation === value.navigation;
     }
     deliver(decision: Decision): boolean {
         if (
@@ -283,13 +312,13 @@ export class DocumentReceiver {
     }
 }
 
-/** Resolve committed preferences before delivering a decision.
- * Unusable reads close the receiver; well-formed stale replies only recheck local authority. */
+/** Resolve a read tied to this receiver’s current request and document. */
 export function deliverCommittedPreferences(
     receiver: DocumentReceiver,
     context: PreferenceDeliveryContext,
     read: PreferenceRead,
 ): boolean {
+    if (!receiver.isCurrentDelivery(context)) return false;
     try {
         if (!isUsableDeliveryContext(context) || !isRecord(read) ||
             (read.status !== "committed" && read.status !== "unavailable")) {
@@ -319,8 +348,6 @@ export function deliverCommittedPreferences(
                 preview: false,
             },
         });
-        // A rejected reply cannot replace the current decision. Recheck it against local authority.
-        if (!delivered) receiver.refresh();
         return delivered;
     } catch {
         receiver.disconnect();

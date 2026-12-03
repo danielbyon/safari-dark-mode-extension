@@ -151,11 +151,113 @@ test("committed preference eligibility rejects unusable authority", async (t) =>
                 { scope: { kind: "host", host: "books.example" }, fields: { background: "\uFEFF" } },
             ],
         };
-        assert.equal(deliver(receiver, address("malformed-snapshot"), { status: "committed", snapshot: malformed }), false);
+        assert.equal(deliver(receiver, address("malformed-snapshot"), { status: "committed", snapshot: malformed }, {
+            generation: 1,
+        }), false);
         assert.equal(rendered.active, false);
         assert.equal(rendered.releases, 1);
         assert.equal(pendingSignal.aborted, true);
         assert.equal(await pending, undefined);
+    });
+
+    await t.test("receiver identity and generation gate read failures before they affect current work", async () => {
+        const { address, connect, deliver } = deliveryFixture();
+        const state = { active: false, applies: 0, releases: 0 };
+        let authorityReads = 0;
+        const receiver = connect("current-connection", () => {
+            authorityReads += 1;
+            return authority;
+        }, () => 1, state);
+        const valid = {
+            revision: 1,
+            records: [{ scope: { kind: "device" }, fields: { activation: "on" } }],
+        };
+        assert.equal(deliver(receiver, address("current-connection"), {
+            status: "committed",
+            snapshot: valid,
+        }, { generation: 4 }), true);
+        assert.deepEqual(state, { active: true, applies: 1, releases: 0 });
+
+        let pendingSignal;
+        const pending = receiver.readResource("https://books.example/image.png", () => true, (_url, signal) => {
+            pendingSignal = signal;
+            return new Promise((resolve) => signal.addEventListener("abort", () => resolve({ value: "late" }), { once: true }));
+        });
+        const callsBeforeStaleResults = authorityReads;
+        const rejected = [
+            [{ ...address("current-connection"), tab: 9 }, { status: "unavailable" }, { generation: 5 }],
+            [address("old-connection"), { status: "future" }, { generation: 5 }],
+            [address("current-connection"), { status: "unavailable" }, { generation: 4 }],
+            [address("current-connection"), { status: "future" }, { generation: 4 }],
+            [address("current-connection"), { status: "unavailable" }, { generation: 5, topDocument: "old-top" }],
+        ];
+        for (const [recipient, read, updates] of rejected) {
+            assert.equal(deliver(receiver, recipient, read, updates), false);
+            assert.deepEqual(state, { active: true, applies: 1, releases: 0 });
+            assert.equal(pendingSignal.aborted, false);
+        }
+        assert.equal(authorityReads, callsBeforeStaleResults + 1);
+        assert.equal(await receiver.readResource(
+            "https://books.example/current.png",
+            () => true,
+            async () => ({ value: "still-eligible" }),
+        ), "still-eligible");
+
+        assert.equal(deliver(receiver, address("current-connection"), { status: "unavailable" }, {
+            generation: 5,
+        }), false);
+        assert.deepEqual(state, { active: false, applies: 1, releases: 1 });
+        assert.equal(pendingSignal.aborted, true);
+        assert.equal(await pending, undefined);
+
+        assert.equal(deliver(receiver, address("current-connection"), {
+            status: "committed",
+            snapshot: valid,
+        }, { generation: 4 }), false);
+        assert.deepEqual(state, { active: false, applies: 1, releases: 1 });
+
+        const replacement = connect("fresh-connection", () => authority, () => 1, state);
+        assert.equal(deliver(replacement, address("fresh-connection"), {
+            status: "committed",
+            snapshot: valid,
+        }), true);
+        assert.deepEqual(state, { active: true, applies: 2, releases: 1 });
+        replacement.disconnect();
+        assert.deepEqual(state, { active: false, applies: 2, releases: 2 });
+    });
+
+    await t.test("independent permission, access, pause, and document changes still retire work", async () => {
+        for (const [name, change] of [
+            ["permission", { grant: "denied" }],
+            ["inactive-access", { access: { status: "inactive" } }],
+            ["unknown-access", { access: { status: "unknown" } }],
+            ["pause", { paused: true }],
+            ["document", { topDocument: "next", navigation: 1 }],
+        ]) {
+            const { address, connect, deliver } = deliveryFixture();
+            const state = { active: false, applies: 0, releases: 0 };
+            let current = authority;
+            const receiver = connect(`authority-${name}`, () => current, () => 1, state);
+            const valid = {
+                revision: 1,
+                records: [{ scope: { kind: "device" }, fields: { activation: "on" } }],
+            };
+            assert.equal(deliver(receiver, address(`authority-${name}`), {
+                status: "committed",
+                snapshot: valid,
+            }), true);
+            let pendingSignal;
+            const pending = receiver.readResource("https://books.example/pending.png", () => true, (_url, signal) => {
+                pendingSignal = signal;
+                return new Promise((resolve) => signal.addEventListener("abort", () => resolve({ value: "late" }), { once: true }));
+            });
+            current = { ...authority, ...change };
+            receiver.refresh();
+            assert.deepEqual(state, { active: false, applies: 1, releases: 1 });
+            assert.equal(pendingSignal.aborted, true);
+            assert.equal(await pending, undefined);
+            receiver.disconnect();
+        }
     });
 
     await t.test("a committed malformed theme ID cannot enable Follow System", () => {
@@ -201,7 +303,7 @@ test("committed preference eligibility rejects unusable authority", async (t) =>
         assert.equal(deliver(receiver, address("blank-theme-id"), {
             status: "committed",
             snapshot: blankThemeWithFollowSystem,
-        }), false);
+        }, { generation: 1 }), false);
         assert.equal(rendered.active, false);
         assert.equal(rendered.applies, 1);
         assert.equal(rendered.releases, 1);
@@ -218,7 +320,7 @@ test("committed preference eligibility rejects unusable authority", async (t) =>
         const receiver = connect("unavailable-read");
         assert.equal(deliver(receiver, address("unavailable-read"), { status: "committed", snapshot: valid }), true);
         assert.equal(rendered.active, true);
-        assert.equal(deliver(receiver, address("unavailable-read"), { status: "unavailable" }), false);
+        assert.equal(deliver(receiver, address("unavailable-read"), { status: "unavailable" }, { generation: 1 }), false);
         assert.equal(rendered.active, false);
         assert.equal(rendered.releases, 1);
         assert.equal(deliver(receiver, address("unavailable-read"), { status: "committed", snapshot: valid }), false);
@@ -266,7 +368,7 @@ test("committed preference eligibility rejects unusable authority", async (t) =>
         const receiver = connect("changed-document", () => current);
         assert.equal(deliver(receiver, address("changed-document"), { status: "committed", snapshot: valid }), true);
         current = { ...authority, topDocument: "next", navigation: 1 };
-        assert.equal(deliver(receiver, address("changed-document"), { status: "committed", snapshot: valid }), false);
+        receiver.refresh();
         assert.equal(rendered.active, false);
         assert.equal(rendered.releases, 1);
     });
@@ -285,7 +387,7 @@ test("committed preference eligibility rejects unusable authority", async (t) =>
         const receiver = connect("expiring", () => expiringAuthority, () => now);
         assert.equal(deliver(receiver, address("expiring"), { status: "committed", snapshot: valid }), true);
         now = 10;
-        assert.equal(deliver(receiver, address("expiring"), { status: "committed", snapshot: valid }), false);
+        receiver.refresh();
         assert.equal(rendered.active, false);
     });
 
@@ -297,7 +399,7 @@ test("committed preference eligibility rejects unusable authority", async (t) =>
         };
         const receiver = connect("unknown-status");
         assert.equal(deliver(receiver, address("unknown-status"), { status: "committed", snapshot: valid }), true);
-        assert.equal(deliver(receiver, address("unknown-status"), { status: "future" }), false);
+        assert.equal(deliver(receiver, address("unknown-status"), { status: "future" }, { generation: 1 }), false);
         assert.equal(rendered.active, false);
     });
 
@@ -424,7 +526,13 @@ test("malformed delivery context and throwing authority retire existing effects"
     const missingContextAddress = address("missing-context");
     assert.equal(deliverCommittedPreferences(missingContext, context(missingContextAddress, 0), read(valid)), true);
     assert.equal(deliverCommittedPreferences(missingContext, undefined, read(valid)), false);
-    assert.equal(missingContextState.active, false);
+    assert.deepEqual(missingContextState, { active: true, applies: 1, releases: 0 });
+    assert.equal(deliverCommittedPreferences(
+        missingContext,
+        context(missingContextAddress, 1, { timeZone: "" }),
+        read(valid),
+    ), false);
+    assert.deepEqual(missingContextState, { active: false, applies: 1, releases: 1 });
 
     const crossRealmState = { active: false, applies: 0, releases: 0 };
     const crossRealm = create("cross-realm-date", crossRealmState);
@@ -455,7 +563,8 @@ test("malformed delivery context and throwing authority retire existing effects"
         const recipient = address(name);
         assert.equal(deliverCommittedPreferences(receiver, context(recipient, 0), read(valid)), true);
         assert.equal(deliverCommittedPreferences(receiver, context(recipient, 1, updates), read(valid)), false);
-        assert.equal(state.active, false);
+        assert.deepEqual(state, { active: true, applies: 1, releases: 0 });
+        receiver.disconnect();
     }
 
     const invalidSystemState = { active: false, applies: 0, releases: 0 };
