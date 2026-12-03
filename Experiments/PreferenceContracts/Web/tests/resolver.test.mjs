@@ -269,11 +269,12 @@ test("dotted and undotted migrated keys coexist and keep separate source scopes"
 });
 
 test("committed invalid theme IDs fail closed while imported identities stay quarantined", () => {
-    const malformed = "dusk\u0000extra";
-    const saved = snapshot(record({ kind: "theme", themeID: malformed }, { activation: "on" }));
-    assert.deepEqual(evaluate({ op: "resolve", source: "committed", url, saved }), { error: "invalid-snapshot" });
-    const imported = evaluate({ op: "resolve", source: "imported", url, saved });
-    assert.deepEqual(imported.quarantined, [{ index: 0, reason: "invalid-scope" }]);
+    for (const malformed of ["dusk\u0000extra", " \t\u00a0"]) {
+        const saved = snapshot(record({ kind: "theme", themeID: malformed }, { activation: "on" }));
+        assert.deepEqual(evaluate({ op: "resolve", source: "committed", url, saved }), { error: "invalid-snapshot" });
+        const imported = evaluate({ op: "resolve", source: "imported", url, saved });
+        assert.deepEqual(imported.quarantined, [{ index: 0, reason: "invalid-scope" }]);
+    }
 });
 
 test("unrepresentable theme identifiers cannot enter a patch or a deletion chain", () => {

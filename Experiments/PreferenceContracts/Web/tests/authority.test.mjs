@@ -176,6 +176,39 @@ test("committed preference eligibility rejects unusable authority", async (t) =>
         assert.equal(rendered.applies, 0);
     });
 
+    await t.test("a whitespace-only committed theme ID removes current effects and cancels pending work", async () => {
+        const { rendered, address, connect, deliver } = deliveryFixture();
+        const receiver = connect("blank-theme-id");
+        const valid = {
+            revision: 1,
+            records: [{ scope: { kind: "device" }, fields: { activation: "on" } }],
+        };
+        assert.equal(deliver(receiver, address("blank-theme-id"), { status: "committed", snapshot: valid }), true);
+        assert.equal(rendered.active, true);
+
+        let pendingSignal;
+        const pending = receiver.readResource("https://books.example/image.png", () => true, (_url, signal) => {
+            pendingSignal = signal;
+            return new Promise((resolve) => signal.addEventListener("abort", () => resolve({ value: "late" }), { once: true }));
+        });
+        const blankThemeWithFollowSystem = {
+            revision: 2,
+            records: [
+                { scope: { kind: "theme", themeID: " \t\u00a0" }, fields: { link: "#6f42c1" } },
+                { scope: { kind: "device" }, fields: { activation: "follow-system" } },
+            ],
+        };
+        assert.equal(deliver(receiver, address("blank-theme-id"), {
+            status: "committed",
+            snapshot: blankThemeWithFollowSystem,
+        }), false);
+        assert.equal(rendered.active, false);
+        assert.equal(rendered.applies, 1);
+        assert.equal(rendered.releases, 1);
+        assert.equal(pendingSignal.aborted, true);
+        assert.equal(await pending, undefined);
+    });
+
     await t.test("an unavailable authoritative read removes effects and blocks later delivery", () => {
         const { rendered, address, connect, deliver } = deliveryFixture();
         const valid = {

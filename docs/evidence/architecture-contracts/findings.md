@@ -40,10 +40,10 @@ git diff --check
 | --- | --- |
 | Swift build, format and lint | The locked package built. SwiftFormat and SwiftLint passed on 23 source and test files. |
 | Native XCTest | 65 passed. The store and writer contributed 44, the native sample and editor 17, and the native bridge envelope 4. |
-| TypeScript build and tests | Build, Biome lint and strict typecheck passed. All 183 Node tests passed, including the 99 shared vectors. |
-| Committed scope authority | Invalid theme IDs fail closed in committed snapshots, remain quarantined on import, and are rejected at the preference-to-eligibility boundary. |
+| TypeScript build and tests | Build, Biome lint and strict typecheck passed. All 184 Node tests passed, including the 99 shared vectors. |
+| Committed scope authority | Invalid theme IDs fail closed in committed snapshots, remain quarantined on import, and are rejected at the preference-to-eligibility boundary, where owned effects are removed and pending work is cancelled. |
 | Browser command → Swift process | All 5 integration tests passed. |
-| First-party coverage | Swift covered 1,435 of 1,555 distinct executable lines (92.28%). LLVM reported 88.07% of regions and 87.50% of functions; it supplied no Swift branch metric. Node's corrected run passed 183 tests and all 99 shared vectors. Its report covers source files and both bridge adapters. |
+| First-party coverage | Swift covered 1,435 of 1,555 distinct executable lines (92.28%). LLVM reported 88.07% of regions and 87.50% of functions; it supplied no Swift branch metric. Node's corrected run passed 184 tests and all 99 shared vectors. Its report covers source files and both bridge adapters. |
 
 Swift line coverage was 52.59% for the bridge control surface, 89.88% for `PreferenceSampleView.swift`, 98.28% for `PreferenceEditor.swift`, and 98.82% for the store. The bridge report includes the signed App Group lookup and actual Safari request completion. Platform observations remain necessary regardless of line coverage. The CI workflow runs the same Web, Swift, cross-language and lint checks. The draft PR records the hosted run and its tested Git identity. [Workflow](../../../.github/workflows/preference-contracts.yml) · [Native coverage command](../../../Experiments/PreferenceContracts/report-coverage.sh)
 
@@ -80,7 +80,7 @@ The correction tests cover case-sensitive SQLite keys, a unique index on `lower(
 | TAC-2. Versioned native messages and mutations | DETERMINISTIC for typed decoding, exact targets, field conflicts, receipt identity and ordered replies. Real Safari transport is NOT_RUN. |
 | TAC-3. Resolution and activation | DETERMINISTIC for scope precedence, source attribution, theme replacement, malformed committed snapshots, retained imported Off rules, per-document native-dark decisions and explicit preview gates. |
 | TAC-4. URL matrix | DETERMINISTIC across the shared fixture and both evaluators. Unknown versions and ambiguous boundaries fail closed. |
-| TAC-5. Lifecycle and stale work | DETERMINISTIC for navigation, disconnect, wrong recipients, private context, permission withdrawal, unusable preference reads and thrown evaluations, same-revision Follow System and schedule reevaluation, stale-generation rejection, pending-read cancellation, redirects and owned teardown. Real termination timing and residual-page restoration are NOT_RUN. |
+| TAC-5. Lifecycle and stale work | DETERMINISTIC for navigation, disconnect, wrong recipients, private context, permission withdrawal, invalid committed theme identities, unusable preference reads and thrown evaluations, same-revision Follow System and schedule reevaluation, stale-generation rejection, pending-read cancellation, redirects and owned teardown. Real termination timing and residual-page restoration are NOT_RUN. |
 | TAC-6. Native access | DETERMINISTIC for valid, inactive, unknown, refreshing and bridge failure, including deadlines and revocation. Production access evidence remains with #7. |
 | TAC-7. Technology choices | DOCUMENTED for APIs, manifests and licenses. OBSERVED for local compiler, SQLite and WebKit execution. INFERENCE for production store, resolver host, extension manifest and deployment floor. |
 | TAC-8. Tests and platform controls | DETERMINISTIC for application-owned regressions and OBSERVED for local OS processes. All four mandatory Safari controls are NOT_RUN. Open. |
