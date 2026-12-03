@@ -72,7 +72,7 @@ test("the packaged popup changes background and retains the native link field", 
     );
     const root = { querySelector: (key) => elements[key] };
     const sent = [];
-    const fields = { link: "issue5-control-a-link", background: "#202124" };
+    const fields = { link: "#6f42c1", background: "#202124" };
     await mountPopup(root, async (message) => {
         sent.push(message);
         if (message.action === "edit") fields.background = message.edits.background;
@@ -87,7 +87,7 @@ test("the packaged popup changes background and retains the native link field", 
         };
     });
     assert.deepEqual(JSON.parse(elements["#result"].textContent).reply.fields, {
-        link: "issue5-control-a-link",
+        link: "#6f42c1",
         background: "#202124",
     });
     elements["#background"].value = "#b8394f";
@@ -97,7 +97,7 @@ test("the packaged popup changes background and retains the native link field", 
     assert.deepEqual(sent[1].edits, { background: "#b8394f" });
     assert.equal(sent[1].baseRevision, 7);
     assert.deepEqual(JSON.parse(elements["#result"].textContent).reply.fields, {
-        link: "issue5-control-a-link",
+        link: "#6f42c1",
         background: "#b8394f",
     });
 });

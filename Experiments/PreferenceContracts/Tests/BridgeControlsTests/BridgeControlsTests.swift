@@ -96,7 +96,7 @@ final class BridgeControlsTests: XCTestCase {
         let initial = try BridgeControls.answer(["version": 1, "action": "read"], database: database)
         XCTAssertEqual(initial["revision"] as? Int, 0)
 
-        let command = BridgeControls.writeCommand(link: "issue5-control-a-link", revision: 0)
+        let command = BridgeControls.writeCommand(link: "#6f42c1", revision: 0)
         let appWrite = try BridgeControls.answer(command, database: database)
         XCTAssertEqual(appWrite["revision"] as? Int, 1)
 
@@ -123,7 +123,7 @@ final class BridgeControlsTests: XCTestCase {
         XCTAssertEqual(popupRead["revision"] as? Int, 2)
         XCTAssertEqual(
             popupRead["fields"] as? [String: String],
-            ["link": "issue5-control-a-link", "background": "#b8394f"]
+            ["link": "#6f42c1", "background": "#b8394f"]
         )
         let appRead = try BridgeControls.answer(read, database: database)
         XCTAssertEqual(appRead["revision"] as? Int, 2)
@@ -136,7 +136,7 @@ final class BridgeControlsTests: XCTestCase {
         XCTAssertThrowsError(try BridgeControls.answer(unauthorized, database: database))
         XCTAssertEqual(
             try BridgeControls.answer(read, database: database)["fields"] as? [String: String],
-            ["link": "issue5-control-a-link", "background": "#b8394f"]
+            ["link": "#6f42c1", "background": "#b8394f"]
         )
     }
 }

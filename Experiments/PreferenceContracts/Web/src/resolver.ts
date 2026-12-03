@@ -88,7 +88,7 @@ type Saved = {
     quarantined: Quarantined[];
 };
 
-/** Check stored scope shape before applying legacy URL quarantine rules. */
+/** Check stored scope shape and theme IDs before applying legacy URL quarantine rules. */
 function hasStoredScopeShape(value: unknown): value is Record<string, unknown> {
     if (!isRecord(value)) return false;
     const hasExactly = (...keys: string[]) => {
@@ -98,7 +98,7 @@ function hasStoredScopeShape(value: unknown): value is Record<string, unknown> {
     switch (value.kind) {
         case "global":
         case "device": return hasExactly("kind");
-        case "theme": return hasExactly("kind", "themeID") && typeof value.themeID === "string";
+        case "theme": return hasExactly("kind", "themeID") && isThemeID(value.themeID);
         case "domain": return hasExactly("kind", "host", "psl") &&
             typeof value.host === "string" && typeof value.psl === "string";
         case "host": return hasExactly("kind", "host") && typeof value.host === "string";
@@ -109,7 +109,7 @@ function hasStoredScopeShape(value: unknown): value is Record<string, unknown> {
     }
 }
 
-/** Invalid committed field data invalidates the snapshot. Scope keys without a safe migration stay quarantined. */
+/** Invalid committed fields and theme IDs invalidate the snapshot. Unsafe URL keys stay quarantined. */
 function readSaved(value: unknown, source: SnapshotSource): Saved {
     if (!isRecord(value) || typeof value.revision !== "number" || !Number.isSafeInteger(value.revision) ||
         value.revision < 0 || !Array.isArray(value.records)) throw new PreferenceError("invalid-snapshot");

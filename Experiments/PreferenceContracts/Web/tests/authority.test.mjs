@@ -90,7 +90,7 @@ test("permission withdrawal retires the old connection, and regrant needs a fres
     replacement.disconnect();
 });
 
-test("unusable committed preferences cancel owned work and repaired Off authority stays inactive", async () => {
+const deliveryFixture = () => {
     const rendered = { active: false, applies: 0, releases: 0 };
     const address = (connection) => ({
         profile: "normal",
@@ -125,151 +125,228 @@ test("unusable committed preferences cancel owned work and repaired Off authorit
         timeZone: "UTC",
         ...updates,
     }, read);
-    const valid = {
-        revision: 1,
-        records: [{ scope: { kind: "device" }, fields: { activation: "on" } }],
-    };
-    const receiver = connect("active");
-    assert.equal(deliver(receiver, address("active"), { status: "committed", snapshot: valid }), true);
-    assert.equal(rendered.active, true);
+    return { rendered, address, connect, deliver };
+};
 
-    let pendingSignal;
-    const pending = receiver.readResource("https://books.example/image.png", () => true, (_url, signal) => {
-        pendingSignal = signal;
-        return new Promise((resolve) => signal.addEventListener("abort", () => resolve({ value: "late" }), { once: true }));
-    });
-    assert.ok(pendingSignal);
+test("committed preference eligibility rejects unusable authority", async (t) => {
+    await t.test("a malformed committed snapshot cancels rendering and pending work", async () => {
+        const { rendered, address, connect, deliver } = deliveryFixture();
+        const valid = {
+            revision: 1,
+            records: [{ scope: { kind: "device" }, fields: { activation: "on" } }],
+        };
+        const receiver = connect("malformed-snapshot");
+        assert.equal(deliver(receiver, address("malformed-snapshot"), { status: "committed", snapshot: valid }), true);
+        assert.equal(rendered.active, true);
 
-    const malformed = {
-        revision: 2,
-        records: [
-            { scope: { kind: "device" }, fields: { activation: "off" } },
-            { scope: { kind: "host", host: "books.example" }, fields: { background: "\uFEFF" } },
-        ],
-    };
-    assert.equal(deliver(receiver, address("active"), { status: "committed", snapshot: malformed }), false);
-    assert.equal(rendered.active, false);
-    assert.equal(rendered.releases, 1);
-    assert.equal(pendingSignal.aborted, true);
-    assert.equal(await pending, undefined);
-
-    const unavailable = connect("unavailable-read");
-    assert.equal(deliver(unavailable, address("unavailable-read"), { status: "committed", snapshot: valid }), true);
-    assert.equal(rendered.active, true);
-    assert.equal(deliver(unavailable, address("unavailable-read"), { status: "unavailable" }), false);
-    assert.equal(rendered.active, false);
-    assert.equal(rendered.releases, 2);
-    assert.equal(deliver(unavailable, address("unavailable-read"), { status: "committed", snapshot: valid }), false);
-
-    const invalidContextState = { active: false, applies: 0, releases: 0 };
-    const invalidContextReceiver = connect("invalid-context", () => authority, () => 1, invalidContextState);
-    assert.equal(deliver(invalidContextReceiver, address("invalid-context"), { status: "committed", snapshot: valid }), true);
-    let invalidContextSignal;
-    const invalidContextRead = invalidContextReceiver.readResource(
-        "https://books.example/image.png",
-        () => true,
-        (_url, signal) => {
-            invalidContextSignal = signal;
+        let pendingSignal;
+        const pending = receiver.readResource("https://books.example/image.png", () => true, (_url, signal) => {
+            pendingSignal = signal;
             return new Promise((resolve) => signal.addEventListener("abort", () => resolve({ value: "late" }), { once: true }));
-        },
-    );
-    const invalidSchedule = { revision: 2, records: [{ scope: { kind: "device" }, fields: { activation: "schedule" } }] };
-    assert.equal(deliver(invalidContextReceiver, address("invalid-context"), { status: "committed", snapshot: invalidSchedule }, {
-        generation: 1,
-        timeZone: Symbol("invalid"),
-        schedule: { weekdays: [4], start: 480, end: 540 },
-    }), false);
-    assert.equal(invalidContextState.active, false);
-    assert.equal(invalidContextSignal.aborted, true);
-    assert.equal(await invalidContextRead, undefined);
+        });
+        const malformed = {
+            revision: 2,
+            records: [
+                { scope: { kind: "device" }, fields: { activation: "off" } },
+                { scope: { kind: "host", host: "books.example" }, fields: { background: "\uFEFF" } },
+            ],
+        };
+        assert.equal(deliver(receiver, address("malformed-snapshot"), { status: "committed", snapshot: malformed }), false);
+        assert.equal(rendered.active, false);
+        assert.equal(rendered.releases, 1);
+        assert.equal(pendingSignal.aborted, true);
+        assert.equal(await pending, undefined);
+    });
 
-    let current = authority;
-    const stale = connect("stale", () => current);
-    assert.equal(deliver(stale, address("stale"), { status: "committed", snapshot: valid }), true);
-    current = { ...authority, topDocument: "next", navigation: 1 };
-    assert.equal(deliver(stale, address("stale"), { status: "committed", snapshot: valid }), false);
-    assert.equal(rendered.active, false);
-    assert.equal(rendered.releases, 3);
+    await t.test("a committed malformed theme ID cannot enable Follow System", () => {
+        const { rendered, address, connect, deliver } = deliveryFixture();
+        const invalidThemeAndFollowSystem = {
+            revision: 2,
+            records: [
+                { scope: { kind: "theme", themeID: "dusk\u0000extra" }, fields: { link: "#6f42c1" } },
+                { scope: { kind: "device" }, fields: { activation: "follow-system" } },
+            ],
+        };
+        const receiver = connect("invalid-theme-id");
+        assert.equal(deliver(receiver, address("invalid-theme-id"), {
+            status: "committed",
+            snapshot: invalidThemeAndFollowSystem,
+        }), false);
+        assert.equal(rendered.active, false);
+        assert.equal(rendered.applies, 0);
+    });
 
-    const currentDecision = connect("current-revision");
-    const latest = { revision: 4, records: [{ scope: { kind: "device" }, fields: { activation: "on" } }] };
-    const older = { revision: 3, records: [{ scope: { kind: "device" }, fields: { activation: "off" } }] };
-    assert.equal(deliver(currentDecision, address("current-revision"), { status: "committed", snapshot: latest }), true);
-    assert.equal(deliver(currentDecision, address("current-revision"), { status: "committed", snapshot: older }), false);
-    assert.equal(rendered.active, true);
-    assert.equal(rendered.applies, 5);
-    currentDecision.disconnect();
-    assert.equal(rendered.active, false);
+    await t.test("an unavailable authoritative read removes effects and blocks later delivery", () => {
+        const { rendered, address, connect, deliver } = deliveryFixture();
+        const valid = {
+            revision: 1,
+            records: [{ scope: { kind: "device" }, fields: { activation: "on" } }],
+        };
+        const receiver = connect("unavailable-read");
+        assert.equal(deliver(receiver, address("unavailable-read"), { status: "committed", snapshot: valid }), true);
+        assert.equal(rendered.active, true);
+        assert.equal(deliver(receiver, address("unavailable-read"), { status: "unavailable" }), false);
+        assert.equal(rendered.active, false);
+        assert.equal(rendered.releases, 1);
+        assert.equal(deliver(receiver, address("unavailable-read"), { status: "committed", snapshot: valid }), false);
+    });
 
-    let now = 1;
-    const expiringAuthority = {
-        ...authority,
-        access: { status: "valid", evidence: { validUntil: 10 } },
-    };
-    const expiring = connect("expiring", () => expiringAuthority, () => now);
-    const authorized = { revision: 5, records: [{ scope: { kind: "device" }, fields: { activation: "on" } }] };
-    assert.equal(deliver(expiring, address("expiring"), { status: "committed", snapshot: authorized }), true);
-    now = 10;
-    assert.equal(deliver(expiring, address("expiring"), { status: "committed", snapshot: authorized }), false);
-    assert.equal(rendered.active, false);
+    await t.test("an invalid delivery context cancels pending work and removes effects", async () => {
+        const { address, connect, deliver } = deliveryFixture();
+        const state = { active: false, applies: 0, releases: 0 };
+        const receiver = connect("invalid-context", () => authority, () => 1, state);
+        const valid = {
+            revision: 1,
+            records: [{ scope: { kind: "device" }, fields: { activation: "on" } }],
+        };
+        assert.equal(deliver(receiver, address("invalid-context"), { status: "committed", snapshot: valid }), true);
+        let pendingSignal;
+        const pending = receiver.readResource(
+            "https://books.example/image.png",
+            () => true,
+            (_url, signal) => {
+                pendingSignal = signal;
+                return new Promise((resolve) => signal.addEventListener("abort", () => resolve({ value: "late" }), { once: true }));
+            },
+        );
+        const scheduled = {
+            revision: 2,
+            records: [{ scope: { kind: "device" }, fields: { activation: "schedule" } }],
+        };
+        assert.equal(deliver(receiver, address("invalid-context"), { status: "committed", snapshot: scheduled }, {
+            generation: 1,
+            timeZone: Symbol("invalid"),
+            schedule: { weekdays: [4], start: 480, end: 540 },
+        }), false);
+        assert.equal(state.active, false);
+        assert.equal(pendingSignal.aborted, true);
+        assert.equal(await pending, undefined);
+    });
 
-    const unknownStatus = connect("unknown-status");
-    assert.equal(deliver(unknownStatus, address("unknown-status"), { status: "committed", snapshot: valid }), true);
-    assert.equal(deliver(unknownStatus, address("unknown-status"), { status: "future" }), false);
-    assert.equal(rendered.active, false);
+    await t.test("a changed document authority removes the existing effect", () => {
+        const { rendered, address, connect, deliver } = deliveryFixture();
+        const valid = {
+            revision: 1,
+            records: [{ scope: { kind: "device" }, fields: { activation: "on" } }],
+        };
+        let current = authority;
+        const receiver = connect("changed-document", () => current);
+        assert.equal(deliver(receiver, address("changed-document"), { status: "committed", snapshot: valid }), true);
+        current = { ...authority, topDocument: "next", navigation: 1 };
+        assert.equal(deliver(receiver, address("changed-document"), { status: "committed", snapshot: valid }), false);
+        assert.equal(rendered.active, false);
+        assert.equal(rendered.releases, 1);
+    });
 
-    const repaired = connect("repaired");
-    const off = { revision: 3, records: [{ scope: { kind: "device" }, fields: { activation: "off" } }] };
-    assert.equal(deliver(repaired, address("repaired"), { status: "committed", snapshot: off }), true);
-    assert.equal(rendered.active, false);
-    assert.equal(rendered.applies, 7);
+    await t.test("expired access removes the existing effect", () => {
+        const { rendered, address, connect, deliver } = deliveryFixture();
+        let now = 1;
+        const expiringAuthority = {
+            ...authority,
+            access: { status: "valid", evidence: { validUntil: 10 } },
+        };
+        const valid = {
+            revision: 1,
+            records: [{ scope: { kind: "device" }, fields: { activation: "on" } }],
+        };
+        const receiver = connect("expiring", () => expiringAuthority, () => now);
+        assert.equal(deliver(receiver, address("expiring"), { status: "committed", snapshot: valid }), true);
+        now = 10;
+        assert.equal(deliver(receiver, address("expiring"), { status: "committed", snapshot: valid }), false);
+        assert.equal(rendered.active, false);
+    });
 
-    const environmentState = { active: false, applies: 0, releases: 0 };
-    const followsSystem = connect("follows-system", () => authority, () => 1, environmentState);
-    const followSystem = { revision: 6, records: [{ scope: { kind: "device" }, fields: { activation: "follow-system" } }] };
-    assert.equal(deliver(followsSystem, address("follows-system"), { status: "committed", snapshot: followSystem }, {
-        generation: 1,
-        systemDark: false,
-    }), true);
-    assert.equal(environmentState.active, false);
-    assert.equal(deliver(followsSystem, address("follows-system"), { status: "committed", snapshot: followSystem }, {
-        generation: 2,
-        systemDark: true,
-    }), true);
-    assert.equal(environmentState.active, true);
-    assert.equal(deliver(followsSystem, address("follows-system"), { status: "committed", snapshot: followSystem }, {
-        generation: 1,
-        systemDark: false,
-    }), false);
-    assert.equal(environmentState.active, true);
-    followsSystem.disconnect();
+    await t.test("an unknown read status removes the existing effect", () => {
+        const { rendered, address, connect, deliver } = deliveryFixture();
+        const valid = {
+            revision: 1,
+            records: [{ scope: { kind: "device" }, fields: { activation: "on" } }],
+        };
+        const receiver = connect("unknown-status");
+        assert.equal(deliver(receiver, address("unknown-status"), { status: "committed", snapshot: valid }), true);
+        assert.equal(deliver(receiver, address("unknown-status"), { status: "future" }), false);
+        assert.equal(rendered.active, false);
+    });
 
-    const scheduled = connect("scheduled", () => authority, () => 1, environmentState);
-    const schedule = { revision: 7, records: [{ scope: { kind: "device" }, fields: { activation: "schedule" } }] };
-    const scheduleContext = {
-        schedule: { weekdays: [4], start: 480, end: 540 },
-        systemDark: false,
-        timeZone: "UTC",
-    };
-    assert.equal(deliver(scheduled, address("scheduled"), { status: "committed", snapshot: schedule }, {
-        ...scheduleContext,
-        generation: 1,
-        instant: new Date("2026-01-01T07:59:00Z"),
-    }), true);
-    assert.equal(environmentState.active, false);
-    assert.equal(deliver(scheduled, address("scheduled"), { status: "committed", snapshot: schedule }, {
-        ...scheduleContext,
-        generation: 2,
-        instant: new Date("2026-01-01T08:00:00Z"),
-    }), true);
-    assert.equal(environmentState.active, true);
-    assert.equal(deliver(scheduled, address("scheduled"), { status: "committed", snapshot: schedule }, {
-        ...scheduleContext,
-        generation: 1,
-        instant: new Date("2026-01-01T07:59:00Z"),
-    }), false);
-    assert.equal(environmentState.active, true);
-    scheduled.disconnect();
+    await t.test("an older snapshot cannot replace the current decision", () => {
+        const { rendered, address, connect, deliver } = deliveryFixture();
+        const receiver = connect("current-revision");
+        const latest = { revision: 4, records: [{ scope: { kind: "device" }, fields: { activation: "on" } }] };
+        const older = { revision: 3, records: [{ scope: { kind: "device" }, fields: { activation: "off" } }] };
+        assert.equal(deliver(receiver, address("current-revision"), { status: "committed", snapshot: latest }), true);
+        assert.equal(deliver(receiver, address("current-revision"), { status: "committed", snapshot: older }), false);
+        assert.equal(rendered.active, true);
+        receiver.disconnect();
+        assert.equal(rendered.active, false);
+    });
+
+    await t.test("a committed Off rule stays inactive", () => {
+        const { rendered, address, connect, deliver } = deliveryFixture();
+        const receiver = connect("explicit-off");
+        const off = { revision: 3, records: [{ scope: { kind: "device" }, fields: { activation: "off" } }] };
+        assert.equal(deliver(receiver, address("explicit-off"), { status: "committed", snapshot: off }), true);
+        assert.equal(rendered.active, false);
+    });
+
+    await t.test("Follow System reevaluates on system appearance changes", () => {
+        const { address, connect, deliver } = deliveryFixture();
+        const state = { active: false, applies: 0, releases: 0 };
+        const receiver = connect("follows-system", () => authority, () => 1, state);
+        const followSystem = {
+            revision: 6,
+            records: [{ scope: { kind: "device" }, fields: { activation: "follow-system" } }],
+        };
+        assert.equal(deliver(receiver, address("follows-system"), { status: "committed", snapshot: followSystem }, {
+            generation: 1,
+            systemDark: false,
+        }), true);
+        assert.equal(state.active, false);
+        assert.equal(deliver(receiver, address("follows-system"), { status: "committed", snapshot: followSystem }, {
+            generation: 2,
+            systemDark: true,
+        }), true);
+        assert.equal(state.active, true);
+        assert.equal(deliver(receiver, address("follows-system"), { status: "committed", snapshot: followSystem }, {
+            generation: 1,
+            systemDark: false,
+        }), false);
+        assert.equal(state.active, true);
+        receiver.disconnect();
+    });
+
+    await t.test("scheduled activation follows its window and rejects stale generations", () => {
+        const { address, connect, deliver } = deliveryFixture();
+        const state = { active: false, applies: 0, releases: 0 };
+        const receiver = connect("scheduled", () => authority, () => 1, state);
+        const schedule = {
+            revision: 7,
+            records: [{ scope: { kind: "device" }, fields: { activation: "schedule" } }],
+        };
+        const scheduleContext = {
+            schedule: { weekdays: [4], start: 480, end: 540 },
+            systemDark: false,
+            timeZone: "UTC",
+        };
+        assert.equal(deliver(receiver, address("scheduled"), { status: "committed", snapshot: schedule }, {
+            ...scheduleContext,
+            generation: 1,
+            instant: new Date("2026-01-01T07:59:00Z"),
+        }), true);
+        assert.equal(state.active, false);
+        assert.equal(deliver(receiver, address("scheduled"), { status: "committed", snapshot: schedule }, {
+            ...scheduleContext,
+            generation: 2,
+            instant: new Date("2026-01-01T08:00:00Z"),
+        }), true);
+        assert.equal(state.active, true);
+        assert.equal(deliver(receiver, address("scheduled"), { status: "committed", snapshot: schedule }, {
+            ...scheduleContext,
+            generation: 1,
+            instant: new Date("2026-01-01T07:59:00Z"),
+        }), false);
+        assert.equal(state.active, true);
+        receiver.disconnect();
+    });
 });
 
 test("malformed delivery context and throwing authority retire existing effects", async () => {
