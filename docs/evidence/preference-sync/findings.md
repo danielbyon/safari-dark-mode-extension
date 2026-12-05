@@ -6,6 +6,7 @@
 - Issue: #6, Preference Persistence and iCloud Synchronization
 - Baseline: `4bc338c778220ac56b64b9fe75117d3867e6bf00`
 - Branch: `codex/issue-6-preference-persistence-sync`
+- Code validation commit: `087ad77f2e50020dceadf1c96469061152973460`
 - Worktree: `/Users/daniel/.codex/worktrees/issue-6-preference-persistence-sync/safari-dark-mode-extension`
 - Policy release: `2026.11.27`
 - Policy revision: `a536fa90a473c346ac5df8b12125a6d2e877ee78`

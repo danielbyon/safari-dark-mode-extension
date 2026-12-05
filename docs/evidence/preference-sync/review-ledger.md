@@ -33,6 +33,7 @@ A later Cubic pass found a P2 concern that the existing `PreferenceWriter` handl
 
 ## Evidence scope
 
+- Code validation commit: `087ad77f2e50020dceadf1c96469061152973460` on `codex/issue-6-preference-persistence-sync`.
 - Deterministic study tests cover reconciliation and deletion state transitions; file-backed tests cover persistence after reopening; child processes terminate before and after commit to test process-death recovery.
 - The separate `PreferenceWriter` and `PreferenceSyncWriter` processes distinguish the existing preference protocol from sync-study transactions.
 - The full Swift package test suite, Swift formatting and lint, coverage report, and `git diff --check` passed on this candidate.
