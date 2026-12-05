@@ -1,6 +1,6 @@
-# Rendering qualification corpus proposal
+# Rendering qualification corpus v1
 
-**Status:** The owner approved corpus v1 with 50 sites, the en-US/United States locale, logged-out workflows, and versioned equivalent-coverage replacement rules. The roster does not mean that every site is currently accessible or qualified. The reserve mappings below preserve category coverage; they do not replace or erase a case result.
+**Status:** The owner-approved 50-site corpus v1, en-US/United States locale, logged-out workflows, and versioned equivalent-coverage replacement rules are frozen under protocol v1.0 at checkpoint F (2026-12-05). The roster does not mean that every site is currently accessible or qualified. Reserves add category coverage but do not replace or erase a case result.
 
 ## 1. Approved corpus and run conditions
 
@@ -41,7 +41,7 @@ Tags name the behavior to inspect; they do not claim that the page passed or eve
 | S17 | [Google Maps — Central London](https://www.google.com/maps/@51.5074,-0.1278,15z) | Record the visible map state, zoom once, use a map control, and return to the recorded center and zoom. | Map, dynamic application, controls |
 | S18 | [Google Search — coffee](https://www.google.com/search?q=coffee) | Record the query and visible result landmarks if the public page loads; do not dismiss or bypass an access challenge. | Mainstream search, dynamic results, anonymous-access risk observed |
 | S19 | [Bing Search — weather today](https://www.bing.com/search?q=weather+today) | Record the query and visible result landmarks; open one result and return to the same results page. | Mainstream search, dynamic results, anonymous results observed |
-| S20 | [DuckDuckGo — privacy, dark theme](https://duckduckgo.com/?q=privacy&kae=d) | Record the query and rendered theme, inspect the public results, and return to the same page. | Mainstream search, dynamic results; anonymous dark interface confirmed on 2026-12-05; result list must be checked at preflight |
+| S20 | [DuckDuckGo — privacy, dark theme](https://duckduckgo.com/?q=privacy&kae=d) | Record the query and rendered theme, inspect public results if present, and return to the same page. | Native-dark interface observation only; the result list was not visibly populated, so search-content behavior is NOT_RUN. Protocol v1.0 does not count S20 as active-search supplemental coverage. |
 | S21 | [YouTube — public video](https://www.youtube.com/watch?v=dQw4w9WgXcQ) | Inspect the player and media, play and pause, and record whether a site-owned dark theme is available without signing in. | Video, controls, preserved media, native-theme candidate |
 | S22 | [Vimeo — Staff picks](https://vimeo.com/channels/staffpicks) | Open a recorded public video, inspect its player, play/pause if available, and return to the channel. | Video, controls, preserved media, dynamic feed |
 | S23 | [Wikimedia Commons — Wikimedia logo SVG](https://commons.wikimedia.org/wiki/File:Wikimedia-logo.svg) | Open the file page, inspect the rendered vector and metadata, and follow one image-page control. | SVG, image, controls |
@@ -60,7 +60,7 @@ Tags name the behavior to inspect; they do not claim that the page passed or eve
 | S36 | [GOV.UK — Income Tax](https://www.gov.uk/income-tax) | Follow one guide link and inspect its navigation, headings, links, and service call-to-action. | Public service, article, navigation |
 | S37 | [Zillow — Homes for sale](https://www.zillow.com/homes/for_sale/) | Record the public listing state, inspect one property card and its details, and return without signing in or entering a location. | Everyday browsing, listings, maps, photos, dynamic results |
 | S38 | [Airbnb — Stays](https://www.airbnb.com/) | Browse public stay listings, inspect one result and its photos, and return without signing in or booking. | Everyday browsing, travel listings, photos, dynamic results |
-| S39 | [W3Schools Tryit — YouTube iframe](https://www.w3schools.com/html/tryit.asp?filename=tryhtml_youtubeiframe) | Inspect the public HTML example and its rendered YouTube player; do not play, sign in, save, or publish. | Embedded third-party media, cross-origin frame, public reproducible case |
+| S39 | [W3Schools example page with embedded YouTube player](https://www.w3schools.com/html/tryit.asp?filename=tryhtml_youtubeiframe) | Inspect the public top-level example and the embedded player's visible appearance and controls. Do not interact with the cross-origin child, play, sign in, save, or publish. | The top-level W3Schools document is eligible for active transformation; its cross-origin YouTube child frame is ungranted and must remain untouched. Public embedded-content case; F04 retains deterministic boundary coverage. |
 | S40 | [W3Schools — HTML forms](https://www.w3schools.com/html/html_forms.asp) | Inspect the example and form fields; use a public runnable example only if it loads without sign-in. | Documentation, forms, controls |
 | S41 | [DeepL Translator](https://www.deepl.com/translator) | Inspect source/target language controls and an empty or non-sensitive sample input; do not submit personal text. | Web application, forms, controls |
 | S42 | [WolframAlpha — Integral example](https://www.wolframalpha.com/input?i=integral+x%5E2) | Inspect the query and result layout, then focus the query control without changing account state. | Web application, math rendering, controls |
@@ -96,10 +96,10 @@ Use these predeclared, within-roster reserve mappings only when the original pag
 
 | Original case | Reserve already in corpus v1 | Coverage retained and limitation |
 |---|---|---|
-| S18 Google Search | S19 Bing Search or S20 DuckDuckGo | Mainstream public search results. If a reserve is already in the selected workload, report that one run once; do not double-count it. |
+| S18 Google Search | S19 Bing Search | Mainstream public search. S19 may add supplemental active-search coverage under its own ID; it never replaces S18 or clears its NOT_RUN disposition. S20 is excluded from search reserves because it is assigned to native-dark preservation and its observed result list was blank. |
 | S15 eBay | S14 Etsy | Public marketplace listings and controls. Etsy access was not verified by the current anonymous fetch; check it at preflight. If both pages are blocked, preserve the marketplace gap as NOT_RUN. |
-| S27 Walmart | S28 Target | Mainstream retailer search and product details. An anonymous fetch displayed filters and product listings on Target's coffee results page on 2026-12-05. This is not Safari qualification. |
-| S34 Reddit | S33 Hacker News | Public discussion feed and thread navigation. An anonymous fetch displayed the Hacker News front page on 2026-12-05. It does not cover Reddit-specific social or personalization behavior. |
+| S27 Walmart | S28 Target | Mainstream retailer search and product details. An anonymous fetch displayed filters and product listings on Target's coffee results page on 2026-12-05. This is supplemental coverage under S28's ID, not Walmart qualification. |
+| S34 Reddit | S33 Hacker News | Public discussion feed and thread navigation. An anonymous fetch displayed the Hacker News front page on 2026-12-05. It does not cover Reddit-specific social or personalization behavior and cannot replace S34. |
 
 Do not select a reserve because its performance result is better. If the reserve is also blocked, or does not preserve the required behavior, record the coverage gap and ask the owner before adding a site or changing corpus v1.
 
@@ -128,7 +128,7 @@ These fixture-family names describe required coverage. They do not claim that fi
 | Forms, controls, focus, and recovery | S06–S07, S11–S15, S27–S30, S36, S40–S42, S46 | F01, F06 |
 | SVG, charts, and canvas | S23, S26, S43, S45 | F01 |
 | Images, video, and audio | S01–S05, S11–S15, S21–S25, S30, S32, S37–S39, S47–S50 | F01 |
-| Public embedded content | S39 renders a public YouTube player inside the W3Schools example frame | F04 |
+| Public embedded content | S39 measures the granted W3Schools top-level page; observe the ungranted YouTube child frame without extension writes or transformation. | F04 |
 | Authorized frames and resource access | A public embed provides browsing context only; it does not replace controlled permission boundaries | F04 |
 | Scoped customization and preview | Public sites provide usability context, not a stable preference oracle | F05 |
 | WCAG 2.2 AA in product-controlled output | Public pages help attribute regressions; they are not conformance tests | F06 |

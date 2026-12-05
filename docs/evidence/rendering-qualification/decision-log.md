@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Issue | [#8 — Establish competitive rendering qualification and release gates](https://github.com/danielbyon/safari-dark-mode-extension/issues/8) |
-| Status | A–B checkpoint published; owner decisions recorded; C–E review candidate prepared. Protocol freeze, calibration, and integrated qualification have not occurred. |
+| Status | A–B published; checkpoint F froze protocol v1.0 on 2026-12-05; checkpoint G validation and draft-PR publication are in progress. Numerical budgets, calibration, integrated qualification, and confirmation remain NOT_RUN. |
 | Updated | 2026-12-05 |
 
 This log records execution identity, evidence disposition, and unresolved owner decisions. It separates observed state from proposals and preserves the outcomes recorded by earlier issues.
@@ -49,7 +49,7 @@ The owner approved the following decisions in the 2026-12-05 continuation. They 
 | Severity and gates | APPROVED: P0 severe security/privacy/destructive-state/systemic integrity; P1 mandatory violation/substantial function loss; P2 material localized regression; P3 low impact. Keep independent gates. | P0/P1 remain non-waivable and material in-scope P2 findings require correction under the pinned policy. Mandatory failed gates remain failed. |
 | Physical qualification scope | APPROVED: qualify the selected minimum and representative current supported configurations when they are distinct. | Issue #9 recommends platform floors; #12 runs the candidate-bound qualification. No OS floor is selected here. |
 | Predetermined numerical performance budgets | REJECTED. | Measure actual performance first, calibrate from observed results, then derive budgets with product-quality rationale. Do not fail initial characterization against speculative values. |
-| Protocol status | NOT FROZEN. | Freeze the measurement protocol and correctness gates after review and after the tracker contract is aligned. Numerical budgets remain pending until integrated characterization and explicit owner approval. |
+| Protocol status | APPROVED AND FROZEN: protocol v1.0 at checkpoint F on 2026-12-05. | Freeze covers corpus v1, replacement procedure, finite workloads, measurement-first sequence, methods, severity, DST, correctness gates, and platform coverage. Numerical budgets remain unapproved until #12 characterization and explicit owner approval; confirmation is a separate run. |
 
 The owner’s rationale is to observe real-world candidate behavior before setting performance limits. Initial characterization is evidence collection, not a performance qualification pass.
 
@@ -95,15 +95,17 @@ Other transferred evidence remains unchanged:
 
 | Area | Current design | Status |
 |---|---|---|
-| Measurement sequence | Freeze the corpus, exact finite workloads, instruments, provenance, validity rules, bounded sampling, escalation, and correctness gates. Characterize the integrated candidate. Present results and uncertainty. Derive budgets from observations and product-quality considerations. Obtain explicit approval and freeze budgets before separate confirmatory runs. | Owner-approved sequence; detailed protocol remains for review. No characterization or confirmation has run. |
-| Tier 0 routine controls | Run F03–F06 once each in extension-off and candidate-on arms from reset state; check each against its predeclared expected outcomes. Four paired smoke runs are estimated at about 10 minutes per platform/configuration. No latency, energy, or performance acceptance claim is made. | Proposed controls-only regression tier; not run. Estimate excludes setup and analysis. |
-| Tier 1 finite workloads | Ten named cases: S01, S06, S13, S19, S20, S28, S31, S39, F01, and F02. Three paired cold and three paired warm blocks per case. Record absolute off/on values, paired differences, median and range; n=3 is descriptive only. | Proposed exact workload within the approved corpus. No statistical claim. |
-| Energy and cleanup windows | Three paired active and three paired idle 10-minute energy windows on S13; three paired F02 cleanup observations after the fixed enable/disable sequence. | Proposed bounded measurements; all remain NOT_RUN. |
+| Measurement sequence | Freeze corpus, exact finite workloads, instruments, provenance, validity rules, bounded sampling, escalation, and correctness gates. Characterize the integrated candidate; derive budgets from observations and product-quality considerations; obtain explicit owner approval and freeze them before separate confirmatory runs. | Owner-approved sequence; protocol v1.0 is frozen. No characterization, budget approval, or confirmation has run. |
+| Checkpoint F protocol freeze | Corpus v1, finite workloads, replacement rules, measurement-first sequence, severity rules, DST semantics, independent correctness gates, and platform coverage are frozen as protocol v1.0. | Numerical budgets are not approved; integrated qualification and confirmation are NOT_RUN. |
+| Tier 0 routine controls | Run F03–F06 once each in extension-off and candidate-on arms from the same reset state; check each arm against its fixture oracle. Four paired smoke runs are estimated at about 10 minutes per platform/configuration. No performance claim. | Frozen controls-only regression tier; not run. Estimate excludes setup and analysis. |
+| Tier 1 finite workloads | Ten unique cases: S01, S13, S18, S27, S30, S31, S34, S39, F01, and F02. Eight public pages exercise active transformations; two deterministic fixtures supplement them. Three paired cold and three paired warm blocks per case; n=3 is descriptive only. | Frozen workload; all runs remain NOT_RUN. No population or statistical claim. |
+| Native-dark preservation | S06 MDN and S20 DuckDuckGo are separate from Tier 1; the S20 dark interface was observed but its result list was blank. | Preservation is a correctness observation, not an active-rendering performance sample. S20 search-content behavior remains NOT_RUN. |
+| Energy and cleanup windows | Run three matched cycles on the pinned S01 Wikipedia revision in site-owned Light, in active–idle, idle–active, active–idle order. Repeat the frozen 60-second keyboard-action script during each 10-minute active window. Each cycle has one 25-minute extension-off/candidate pair per condition (10 minutes per arm plus five minutes for reset and stabilization), for six energy pairs and 150 minutes total. Repeat the fixed F02 enable/disable cleanup sequence in three separate pairs. | Frozen methods; energy and cleanup measurements remain NOT_RUN. S01 is one site case, not an additional sample. |
 | Instruments and attribution | Use Safari Web Inspector and Instruments; Activity Monitor and powermetrics for macOS context; physical-device Web Inspector/Instruments and Power Profiler where supported, with Energy Log where exposed by the selected OS/Xcode. Map Safari UI, WebContent, extension/background, and helper processes without double-counting. | Documentation reviewed; no candidate trace or calibration exists. Relative energy scores remain diagnostic unless validated against the intended energy quantity. |
-| Instrument characterization | Use up to ten matched blocks for each selected instrument-condition pair. The 10 h 10 min planning estimate covers one primary instrument for each of five pairs: cold, warm, active energy, idle energy, and cleanup. Platform alternatives substitute for a primary; separately calibrated alternatives and additional channels add work at the stated per-pair rates. | No budget-relative cutoff or instrument pass/fail threshold. Calibration is NOT_RUN. |
+| Instrument characterization | Ten matched blocks per selected instrument-condition pair are a ceiling, not a minimum. The 10 h 10 min scenario covers one primary instrument for each of five named pairs; separately calibrated alternatives and channels add work at the stated rates. | Calibration is NOT_RUN. Stop earlier when adequate capture limits are documented; no instrument or product pass/fail threshold is frozen. |
 | Expanded statistical work | Use only for an owner-justified question. Keep cold/warm strata separate; approve the target population and weights for population inference. Keep fixed sample sizes and uncertainty methods; no optional stopping. | Bounded sampling design remains available. No sample has been collected and no confidence is claimed from Tier 0/1. |
 | Correctness and safety | Keep accessibility, authorization, privacy, media preservation, restoration, lifecycle, customization, inheritance, and independent gate requirements active. | Existing failures and P0/P1/P2 obligations remain unchanged. A hang or broken behavior is not deferred by the budget decision. |
-| Public access and native-dark checks | Anonymous spot checks on 2026-12-05 showed Wikipedia S01 and MDN S06 changing to their site-owned Dark appearances through public page controls. DuckDuckGo S20 rendered a dark search interface; its result list was not confirmed populated. Amazon product results and Bing results were public. W3Schools S39 displayed its embedded YouTube thumbnail and player controls; playback remained stopped. No screenshot artifact was retained. | Availability/rendering checks only; no Safari or extension result. Reserve mapping is S18→S19/S20, S15→S14, S27→S28, and S34→S33. Target and Hacker News were publicly retrievable on 2026-12-05; Etsy reserve access was not verified. Preserve blocked originals as NOT_RUN; reserves never erase failures. |
+| Public access and native-dark checks | Anonymous spot checks on 2026-12-05 showed Wikipedia S01 and MDN S06 changing to their site-owned Dark appearances through public page controls. DuckDuckGo S20 rendered a dark search interface; its result list was not confirmed populated. Amazon product results and Bing results were public. W3Schools S39 displayed its embedded YouTube thumbnail and player controls; playback remained stopped. No screenshot artifact was retained. | Availability/rendering checks only; no Safari or extension result. Reserve mapping is S18→S19 only, S15→S14, S27→S28, and S34→S33. S20 is excluded from active-search reserves and remains native-dark preservation. Target and Hacker News were publicly retrievable on 2026-12-05; Etsy reserve access was not verified. Preserve blocked originals as NOT_RUN; reserves never erase failures. |
 | Historical calibration | Issue #4 direct-UMD observations: active CPU +1.19 CPU-seconds, idle CPU +1.23 CPU-seconds, WebContent RSS +17.1 MiB, and 40 detached roots in the old jsdom renderer. | Historical exploratory evidence only; not calibration for the integrated candidate and not a budget source. |
 | Lifecycle and validation | Preserve exact T3-C/T3-D evidence conditions, temporary override and Pause Everywhere lifetimes, schedule boundaries and both repeated-hour occurrences, frame eligibility, preview precedence, and media-dimming controls. | T3-C/T3-D remain UNVERIFIED. Integrated Safari, physical energy, and downstream validation remain NOT_RUN. |
 
@@ -111,44 +113,28 @@ Other transferred evidence remains unchanged:
 
 | Decision or action | Current state | Next owner action |
 |---|---|---|
-| Exact Tier 1 case scripts, state preparation, and measurement windows | The routine finite-workload approach is approved; the ten-case scripts and detailed conditions remain a proposal. | Review the detailed method and any needed corrections before protocol freeze. |
+| Exact Tier 1 case scripts, state preparation, and measurement windows | Ten unique cases and their expected eligibility/rendering states are frozen in protocol v1.0. Public-page access and content stability remain run-time preconditions. | No owner action on the frozen method; preserve NOT_RUN for unavailable cases and seek approval before a corpus-version change. |
 | Performance budgets | Predetermined values explicitly rejected. | Review characterization results, derive budgets with product-quality rationale, and approve/freeze them before confirmatory data are collected. |
-| Instrument adequacy | No integrated calibration. | Review observed overhead, resolution, repeatability, attribution, and uncertainty; select alternatives where needed. |
+| Instrument adequacy | No integrated calibration. Ten blocks per selected instrument-condition pair are a ceiling, not a required sample count. | Issue #12 records capture overhead, resolution, repeatability, attribution, and uncertainty proportionately; unavailable measures remain INCONCLUSIVE/NOT_RUN. |
 | Tier 2 statistical question | Not required for finite qualification. | Request a specific population or uncertainty question before approving weights or expanded sampling. |
 | Platform configurations | No OS floor selected. | Issue #9 recommends floors; qualify the selected minimum and representative current configurations if distinct. |
-| Issue contracts | Live #8 and #12 still use the earlier threshold-freeze timing. T6/T7 wording belongs in a plan shared with #6/#7. | Review the draft amendments below before any tracker change. Coordinate with #6/#7 before editing shared planning files. |
+| Issue contracts | Current #8, #9, and #12 bodies were retrieved through the danielbyon GitHub connection on 2026-12-05 at 22:06:42Z, 22:06:44Z, and 22:06:46Z. They reflect measurement-first ownership and separate confirmation. | No tracker amendment was made. Reconcile the shared T6/T7 and integrated-qualification rows after coordination with #6/#7. |
 
-## 7. Draft issue amendments — not posted
+## 7. GitHub issue contract reconciliation
 
-These drafts are for ChatGPT review. No GitHub issue has been edited or commented on.
+Current bodies were fetched read-only from the `danielbyon/safari-dark-mode-extension` repository. The earlier unposted draft wording is superseded; this task did not edit or comment on any issue.
 
-### Issue #8 acceptance-criteria amendment
-
-Replace the current requirement to approve and freeze numerical thresholds as part of the pre-qualification protocol with:
-
-> Freeze corpus v1, the finite Tier 1 workloads, instruments, observation methods, provenance, validity rules, bounded sampling/escalation, and mandatory correctness gates before production renderer implementation. Characterize integrated candidate performance and report absolute measurements, paired differences, variability, platform differences, attribution limits, uncertainty, and user-visible consequences. Characterization is evidence collection, not a performance pass. Derive performance budgets from those observations and product-quality considerations; obtain explicit owner approval and freeze them before collecting separate confirmatory performance data. Preserve earlier applicable candidate-bound correctness evidence, but do not retroactively treat characterization data as confirmatory.
-
-### T6/T7 dependency-contract amendment
-
-Proposed wording for the T6/T7 rows and contracts in docs/plans/technical-feasibility.md:
-
-> T6 / Issue #8 owns the measurement protocol and correctness gates and is independently completable before production renderer implementation. Its completion does not require numerical performance budgets or an implementation slice. T7 / Issue #9 owns evidence-backed platform-floor recommendations and outstanding qualification gaps and may use the frozen T6 protocol; it does not wait for Issue #12 final qualification. Applicable implementation slices may supply candidate-bound characterization evidence. Issue #12 owns remaining integrated characterization, owner approval and freeze of evidence-backed performance budgets, and final confirmatory qualification on the Issue #9 selected configurations.
-
-This file also carries T4 for #6 and T5 for #7. The proposed T6/T7 changes have not been applied. Coordinate with #6/#7 owners before editing that shared document. Do not edit docs/plans/native-web-extension-contracts.md or any other #6/#7 shared path in this Issue #8 change.
-
-### Issue #12 qualification-obligation amendment
-
-Add to the qualification obligations:
-
-> Run the frozen Issue #8 correctness protocol and finite characterization workloads on the intended integrated candidate, the selected minimum configuration, and representative current supported configurations when distinct. Preserve applicable candidate-bound correctness evidence and all failure/NOT_RUN/UNVERIFIED dispositions. Present absolute measurements, paired deltas, variability, platform differences, user-visible consequences, instrument limits, and attribution uncertainty. Characterization results are not a performance pass. Derive performance budgets from the evidence, obtain explicit owner approval, and freeze the budget and method before collecting a separate confirmatory performance data set. Continue to enforce all mandatory correctness, accessibility, authorization, privacy, media-preservation, restoration, lifecycle, customization, and inheritance requirements throughout.
-
-The live #8 and #12 issue bodies remain unchanged pending review of these amendments.
+| Issue | Current contract recorded for the maintained plan | Body last updated |
+|---|---|---|
+| #8 | Owns the corpus, frozen measurement protocol, and independent correctness gates. The transfer changes budget timing and ownership, not mandatory requirements. Preserve historical failures, NOT_RUN, and UNVERIFIED results. Issue #12 owns remaining integrated characterization, budget approval/freeze, and separate confirmation. | 2026-12-05 22:06:42Z |
+| #9 | Use the frozen #8 method to inform floor recommendations. Numerical budgets are not a prerequisite to investigate candidate floors; record observed performance without claiming a pass. No OS floor is selected here. | 2026-12-05 22:06:44Z |
+| #12 | Characterize the integrated candidate without predetermined numeric pass/fail limits; derive evidence-backed budgets, obtain owner approval and freeze them, then collect separate confirmatory results. Preserve mandatory gates and unavailable evidence. | 2026-12-05 22:06:46Z |
 
 ## 8. Checkpoint status
 
 | Checkpoint | Status |
 |---|---|
 | A–B: requirements reconciliation and corpus v1 | Published as commit c6d484e201790906b5578eefb135060c94e5675f (tree 55898e62081b2975ed81a8406b6f0a4d17fce99f) on codex/issue-8-release-qualification; owner decisions are recorded above. |
-| C–E: measurement, budgets, severity, accessibility, lifecycle, security, and validation traceability | Review candidate prepared on the existing task branch. Calibration and integrated Safari qualification remain NOT_RUN; the protocol is not frozen. |
-| F: owner approval and protocol freeze | Not started; tracker alignment and review remain outstanding. |
-| G: final validation and PR | Not started; no PR was opened. |
+| C–E: measurement, budgets, severity, accessibility, lifecycle, security, and validation traceability | Published in commit 8a0aaf97f1baae2a659fd0ee98bc13199f631f80. Existing historical evidence and NOT_RUN/UNVERIFIED dispositions are retained. |
+| F: owner approval and protocol freeze | Complete: protocol v1.0 frozen on 2026-12-05 under the owner instruction. No numerical budget or qualification result was approved. |
+| G: final validation and PR | In progress: validate and independently review the cumulative candidate, publish a draft PR, then record hosted CI and final candidate identity. |
