@@ -1,0 +1,234 @@
+#if os(macOS)
+import AppKit
+import ComposableArchitecture
+import PreferenceStore
+import SwiftUI
+import XCTest
+@testable import NativePreferences
+
+@MainActor
+final class NativeSampleIntegrationTests: XCTestCase {
+    private func openSample(_ database: SampleDatabase) async throws -> PreferenceSampleView {
+        try await withDependencies { $0.uuid = .incrementing } operation: {
+            try await PreferenceSampleView.open(
+                address: "https://www.example.com/docs",
+                database: database.url,
+                resolverBytes: ResolverFixtures.bundle()
+            )
+        }
+    }
+
+    func testCanonicalIdentitiesSurviveSQLiteReopenAndMatchInWebKit() async throws {
+        _ = NSApplication.shared
+        let db = try SampleDatabase()
+        let sample = try OfflineSample(resolverBytes: ResolverFixtures.bundle())
+        let connection = try PreferenceStore.open(at: db.url)
+        var accepted = 0
+        var rejected = 0
+        for vector in try ResolverFixtures.vectors() {
+            let input = try XCTUnwrap(JSONSerialization.jsonObject(with: vector.input) as? [String: Any])
+            guard input["op"] as? String == "identity" else {
+                continue
+            }
+
+            let address = try XCTUnwrap(input["url"] as? String)
+            let kind = try XCTUnwrap(input["kind"] as? String)
+            let expected = try XCTUnwrap(JSONSerialization
+                .jsonObject(with: Data(vector.expected.utf8)) as? [String: Any])
+            if let errorCode = expected["error"] as? String {
+                do {
+                    _ = try await sample.identity(kind: kind, address: address)
+                    XCTFail("Rejected identity reached the native editor: \(vector.name)")
+                } catch let SampleContractError.resolver(reason) {
+                    XCTAssertEqual(reason, errorCode, vector.name)
+                }
+                rejected += 1
+                continue
+            }
+            let scope = try await sample.identity(kind: kind, address: address)
+            XCTAssertEqual(try ResolverFixtures.json(JSONEncoder().encode(scope)), vector.expected, vector.name)
+            let verifiedDomains: Set<PreferenceScope> = scope.kind == .domain ? [scope] : []
+            let receipt = try db.commit(scope, ["link": .string("blue")], verifiedDomains: verifiedDomains)
+            let reopened = try PreferenceStore.open(at: db.url, verifiedDomains: verifiedDomains).read(scope)
+            XCTAssertEqual(reopened.revision, receipt.revision)
+            XCTAssertEqual(reopened.incarnation, receipt.incarnation)
+            XCTAssertEqual(reopened.fields, ["link": .string("blue")])
+            let stored = try JSONSerialization.jsonObject(with: JSONEncoder().encode(reopened.scope))
+            XCTAssertEqual(try ResolverFixtures.json(ResolverFixtures.encoded(stored)), vector.expected, vector.name)
+            let query: [String: Any] = ["op": "matches", "scope": stored, "url": address]
+            let result = try await sample.evaluate(ResolverFixtures.encoded(query))
+            XCTAssertEqual(try ResolverFixtures.json(result), "true", vector.name)
+            accepted += 1
+        }
+        XCTAssertGreaterThan(accepted, 0)
+        XCTAssertGreaterThan(rejected, 0)
+        XCTAssertEqual(try connection.read(.global).revision, accepted)
+        print(
+            "WKWebView resolver sha256=\(sample.resolverSHA256) SQLite identity round trips=\(accepted) rejected=\(rejected)"
+        )
+    }
+
+    func testOrdinaryDomainAndRootDotRemainDistinctAcrossPersistenceAndMatching() async throws {
+        _ = NSApplication.shared
+        let db = try SampleDatabase()
+        let sample = try OfflineSample(resolverBytes: ResolverFixtures.bundle())
+        let plain = "https://paper.example.org/docs"
+        let dotted = "https://paper.example.org./docs"
+        for kind in ["domain", "host", "section", "page"] {
+            let first = try await sample.identity(kind: kind, address: plain)
+            let second = try await sample.identity(kind: kind, address: dotted)
+            XCTAssertNotEqual(first, second, kind)
+            XCTAssertEqual(first.host, kind == "domain" ? "example.org" : "paper.example.org")
+            XCTAssertEqual(second.host, kind == "domain" ? "example.org." : "paper.example.org.")
+            let verifiedDomains: Set<PreferenceScope> = first.kind == .domain ? [first, second] : []
+            _ = try db.commit(first, ["link": .string("blue")], verifiedDomains: verifiedDomains)
+            _ = try db.commit(second, ["link": .string("green")], verifiedDomains: verifiedDomains)
+            let reopened = try PreferenceStore.open(at: db.url, verifiedDomains: verifiedDomains)
+            for (scope, address, other, color) in [(first, plain, dotted, "blue"), (second, dotted, plain, "green")] {
+                let row = try reopened.read(scope)
+                XCTAssertEqual(row.fields, ["link": .string(color)], kind)
+                let stored = try JSONSerialization.jsonObject(with: JSONEncoder().encode(row.scope))
+                for (candidate, expected) in [(address, "true"), (other, "false")] {
+                    let query: [String: Any] = ["op": "matches", "scope": stored, "url": candidate]
+                    let result = try await sample.evaluate(ResolverFixtures.encoded(query))
+                    XCTAssertEqual(try ResolverFixtures.json(result), expected, "\(kind) \(address) vs \(candidate)")
+                }
+            }
+        }
+        let witness = try await sample.identity(kind: "domain", address: plain)
+        let store = try PreferenceStore.open(at: db.url, verifiedDomains: [witness])
+        for suffix in ["co.uk", "github.io"] {
+            do {
+                _ = try await sample.identity(kind: "domain", address: "https://\(suffix)/docs")
+                XCTFail("A suffix by itself cannot own a registrable-domain rule: \(suffix)")
+            } catch let SampleContractError.resolver(reason) {
+                XCTAssertEqual(reason, "domain-unavailable", suffix)
+            }
+            let forged = try PreferenceScope(kind: .domain, host: suffix, psl: witness.psl)
+            let operation = db.command(
+                target: PreferenceTarget(scope: forged, expected: nil),
+                value: .string("red"),
+                revision: 8,
+                id: UUID()
+            )
+            XCTAssertThrowsError(try store.apply(operation)) {
+                XCTAssertEqual($0 as? PreferenceStoreError, .unverifiedDomain, suffix)
+            }
+        }
+        do {
+            _ = try await sample.identity(kind: "domain", address: "https://paper.example.org../docs")
+            XCTFail("Multiple terminal dots must not produce a domain witness")
+        } catch let SampleContractError.resolver(reason) {
+            XCTAssertEqual(reason, "invalid-address")
+        }
+        XCTAssertEqual(try PreferenceStore.open(at: db.url).read(.global).revision, 8)
+    }
+
+    func testUnavailableDiscardReadHidesSavedPreviewAndRetryKeepsTheNewDraft() async throws {
+        _ = NSApplication.shared
+        let db = try SampleDatabase()
+        _ = try db.commit(db.host, ["link": .string("blue")])
+        let view = try await openSample(db)
+        view.store.send(.linkEdited(.string("yellow")))
+        let host = NSHostingView(rootView: view)
+        host.frame.size = host.fittingSize
+        host.layoutSubtreeIfNeeded()
+        XCTAssertTrue(view.sample.webView.isDescendant(of: host))
+        let draftPreview = try await view.render()
+        XCTAssertEqual(draftPreview.color, "yellow")
+
+        _ = try db.commit(db.host, ["link": .string("red")])
+        let files = FileManager.default
+        let backup = db.directory.appendingPathComponent("saved.sqlite")
+        try files.moveItem(at: db.url, to: backup)
+        try files.createDirectory(at: db.url, withIntermediateDirectories: false)
+
+        await view.store.send(.discardTapped(view.store.editGeneration)).finish()
+        XCTAssertNil(view.store.draft)
+        XCTAssertEqual(view.store.refresh, .failed)
+        host.layoutSubtreeIfNeeded()
+        XCTAssertFalse(view.sample.webView.isDescendant(of: host))
+        do {
+            _ = try await view.render()
+            XCTFail("The cached blue link must stay hidden while saved settings are unavailable")
+        } catch PreferenceEditor.ReadError.unavailable {}
+
+        view.store.send(.linkEdited(.string("purple")))
+        let nextDraft = try XCTUnwrap(view.store.draft)
+        try files.removeItem(at: db.url)
+        // Opening a missing database creates an empty one at revision zero.
+        await view.store.send(.refreshTapped).finish()
+        XCTAssertEqual(view.store.refresh, .failed)
+        XCTAssertEqual(view.store.draft, nextDraft)
+        try files.removeItem(at: db.url)
+        try files.moveItem(at: backup, to: db.url)
+        await view.store.send(.refreshTapped).finish()
+        XCTAssertEqual(view.store.refresh, .ready)
+        XCTAssertEqual(view.store.saved.revision, 2)
+        XCTAssertEqual(view.store.draft, nextDraft)
+        let retried = try await view.render()
+        XCTAssertEqual(retried.color, "purple")
+        await view.store.send(.discardTapped(view.store.editGeneration)).finish()
+        let saved = try await view.render()
+        XCTAssertEqual(saved.color, "red")
+        XCTAssertEqual(try db.settings().revision, 2)
+    }
+
+    func testContentLossKeepsTheDraftAndTheNextRequestRebuildsTheSample() async throws {
+        _ = NSApplication.shared
+        let db = try SampleDatabase()
+        let view = try await openSample(db)
+        view.store.send(.linkEdited(.string("purple")))
+        let preview = try await view.render()
+        XCTAssertEqual(preview.color, "purple")
+        let oldView = view.sample.webView
+        // Deliver the termination callback directly. Both evaluations use real WebKit processes.
+        view.sample.webViewWebContentProcessDidTerminate(oldView)
+        XCTAssertEqual(view.sample.readiness, .unavailable)
+        XCTAssertEqual(view.store.draft?.link, .string("purple"))
+        let recovered = try await view.render()
+        XCTAssertFalse(oldView === view.sample.webView)
+        XCTAssertEqual(view.sample.readiness, .ready)
+        XCTAssertEqual(recovered, preview)
+        XCTAssertEqual(try db.settings().revision, 0)
+    }
+
+    func testSampleHostPreviewsRemovalAndDiscardsToAConcurrentWritersPageColor() async throws {
+        _ = NSApplication.shared
+        let db = try SampleDatabase()
+        _ = try db.commit(db.host, ["link": .string("blue")])
+        _ = try db.commit(db.page, ["link": .string("green")])
+        let view = try await openSample(db)
+        let host = NSHostingView(rootView: view)
+        XCTAssertNil(host.window)
+        XCTAssertGreaterThan(host.fittingSize.height, 0)
+        view.store.send(.linkEdited(.string("yellow")))
+        let narrower = try await view.render()
+        XCTAssertEqual(narrower.color, "green")
+        XCTAssertEqual(narrower.source, db.page)
+        view.store.send(.scopeSelected(db.page))
+        view.store.send(.linkEdited(.null))
+        let inherited = try await view.render()
+        XCTAssertEqual(inherited.color, "blue")
+        XCTAssertEqual(inherited.source, db.host)
+        let displayed = try await view.sample.webView.callAsyncJavaScript(
+            "return getComputedStyle(document.querySelector('#sample-link')).color;",
+            contentWorld: .page
+        )
+        XCTAssertEqual(displayed as? String, "rgb(0, 0, 255)")
+        XCTAssertEqual(try db.settings().revision, 2)
+        _ = try db.commit(db.page, ["link": .string("red")])
+        await view.store.send(.discardTapped(view.store.editGeneration)).finish()
+        let saved = try await view.render()
+        XCTAssertEqual(saved.color, "red")
+        XCTAssertEqual(saved.source, db.page)
+        XCTAssertEqual(view.store.saved.revision, 3)
+        let restored = try await view.sample.webView.callAsyncJavaScript(
+            "return getComputedStyle(document.querySelector('#sample-link')).color;",
+            contentWorld: .page
+        )
+        XCTAssertEqual(restored as? String, "rgb(255, 0, 0)")
+        XCTAssertEqual(try db.settings().revision, 3)
+    }
+}
+#endif

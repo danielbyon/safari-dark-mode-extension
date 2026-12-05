@@ -1,0 +1,921 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { activationAt, documentEligibility, NativeAccess, TabOverrides } from "../src/activation.ts";
+import { openPopup, UncertainDelivery } from "../src/popup.ts";
+import { DocumentReceiver } from "../src/receiver.ts";
+
+const shared = { active: true, useMyTheme: false, preview: false };
+const valid = { status: "valid", evidence: { validUntil: 200 } };
+const local = {
+    grant: "granted",
+    access: valid,
+    paused: false,
+    nativeDark: false,
+    topDocument: "first",
+    navigation: 1,
+    editor: "open",
+};
+const id = {
+    profile: "normal",
+    privateBrowsing: false,
+    tab: 1,
+    frame: 0,
+    document: "first",
+    connection: "receiver",
+};
+const route = { extensionID: "extension", url: "safari-web-extension://example/popup.html" };
+const host = { scope: { kind: "host", host: "example.com" }, expected: "host-instance" };
+const page = { scope: { kind: "page", host: "example.com", path: "/docs" }, expected: "page-instance" };
+const context = { ...id, navigation: 1, topURL: "https://example.com/docs?q=1#top" };
+const now = () => 100;
+const pending = () => Promise.withResolvers();
+function receipt(command, revision) {
+    return {
+        version: 1,
+        operationID: command.operationID,
+        revision,
+        scope: command.target.scope,
+        incarnation: command.target.expected ?? "created",
+    };
+}
+
+test("shared activation and each document's own appearance decide independently", () => {
+    const tree = (policy, docs) => docs.map((doc) => documentEligibility(policy, { ...local, ...doc }, 100));
+    assert.deepEqual(tree({ ...shared, active: false }, [{}, {}]), ["inactive", "inactive"]);
+    assert.deepEqual(tree(shared, [{ nativeDark: true }, {}]), ["native-dark", "active"]);
+    assert.deepEqual(tree(shared, [{}, { nativeDark: true }]), ["active", "native-dark"]);
+    assert.deepEqual(tree(shared, [{}, { nativeDark: true }, {}]), ["active", "native-dark", "active"]);
+    assert.deepEqual(tree(shared, [{}, { grant: "denied" }]), ["active", "permission"]);
+    assert.deepEqual(tree({ ...shared, useMyTheme: true }, [{ nativeDark: true }]), ["active"]);
+    assert.deepEqual(tree({ ...shared, active: false, useMyTheme: true }, [{}]), ["inactive"]);
+    const preview = { active: false, useMyTheme: false, preview: true };
+    assert.deepEqual(
+        tree(preview, [
+            { nativeDark: true },
+            { grant: "unknown" },
+            { access: { status: "inactive" } },
+            { paused: true },
+        ]),
+        ["preview", "permission", "access-inactive", "paused"],
+    );
+});
+
+test("native evidence bounds offline and refreshing access until expiry or confirmed revocation", () => {
+    for (const status of ["unknown", "refreshing", "bridge-failure"]) {
+        assert.equal(documentEligibility(shared, { ...local, access: { status } }, 199), "access-unknown");
+        assert.equal(
+            documentEligibility(shared, { ...local, access: { status, evidence: valid.evidence } }, 199),
+            "active",
+        );
+        assert.equal(
+            documentEligibility(shared, { ...local, access: { status, evidence: valid.evidence } }, 200),
+            "access-unknown",
+        );
+    }
+    assert.equal(
+        documentEligibility(
+            shared,
+            { ...local, access: { status: "inactive", evidence: valid.evidence } },
+            100,
+        ),
+        "access-inactive",
+    );
+    assert.equal(documentEligibility(shared, { ...local, paused: undefined }, 100), "paused");
+    assert.equal(
+        documentEligibility(shared, { ...local, access: { status: "valid" } }, 100),
+        "access-unknown",
+    );
+});
+
+test("overnight schedules, daylight saving, zone change and invalid input use current local time", () => {
+    const schedule = { weekdays: [5], start: 1320, end: 420 };
+    const active = (instant, zone = "UTC", spec = schedule) =>
+        activationAt("schedule", false, new Date(instant), zone, spec);
+    assert.equal(active("2026-01-02T22:00:00Z"), true);
+    assert.equal(active("2026-01-03T06:59:59Z"), true);
+    assert.equal(active("2026-01-03T07:00:00Z"), false);
+    assert.equal(active("2026-01-02T22:00:00Z", "America/Los_Angeles"), false);
+    const repeated = { weekdays: [0], start: 60, end: 120 };
+    assert.equal(active("2026-11-01T08:30:00Z", "America/Los_Angeles", repeated), true);
+    assert.equal(active("2026-11-01T09:30:00Z", "America/Los_Angeles", repeated), true);
+    assert.equal(
+        active("2026-03-08T10:00:00Z", "America/Los_Angeles", { weekdays: [0], start: 120, end: 180 }),
+        false,
+    );
+    for (const invalid of [
+        { ...schedule, end: 1320 },
+        { ...schedule, start: -1 },
+        { ...schedule, weekdays: [7] },
+    ])
+        assert.equal(active("2026-01-02T22:00:00Z", "UTC", invalid), false);
+    assert.equal(activationAt("follow-system", true, new Date(), "UTC"), true);
+    assert.equal(activationAt("on", false, new Date(), "UTC"), true);
+    assert.equal(activationAt("off", true, new Date(), "UTC"), false);
+});
+
+test("tab overrides survive worker replacement and same host but not private peers, duplicates, restore or closure", () => {
+    const memory = new Map();
+    let tabs = new TabOverrides(memory);
+    tabs.set(id, "example.com", true);
+    tabs = new TabOverrides(memory);
+    assert.equal(tabs.resolve(id, "example.com", false), true);
+    assert.equal(tabs.resolve({ ...id, tab: 2 }, "example.com", false), false);
+    assert.equal(tabs.resolve({ ...id, privateBrowsing: true }, "example.com", false), false);
+    assert.equal(tabs.resolve({ ...id, profile: "other" }, "example.com", false), false);
+    assert.equal(tabs.resolve(id, "other.example.com", false), false);
+    assert.equal(tabs.resolve(id, "example.com", false), false);
+    tabs.set(id, "example.com", false);
+    tabs.forget(id);
+    assert.equal(tabs.resolve(id, "example.com", true), true);
+    assert.equal(memory.size, 0);
+});
+
+function editorFixture() {
+    let current = { ...context };
+    const sender = { id: route.extensionID, url: route.url };
+    const editor = openPopup(sender, route, context, host, 4, () => current);
+    assert.ok(editor);
+    return {
+        editor,
+        sender,
+        navigate: () => {
+            current = { ...current, navigation: current.navigation + 1 };
+        },
+    };
+}
+
+test("page and content senders cannot open the mutation route", () => {
+    for (const sender of [
+        { id: route.extensionID, url: "https://example.com" },
+        { id: "wrong", url: route.url },
+        { id: route.extensionID, url: route.url, tab: { id: 1 } },
+    ])
+        assert.equal(
+            openPopup(sender, route, context, host, 1, () => context),
+            null,
+        );
+});
+
+const trustedSender = { id: route.extensionID, url: route.url };
+const tenant = {
+    ...context,
+    topURL: "https://reader.alice.github.io/Docs/%2F/intro?edition=2#page",
+};
+const tenantHost = { kind: "host", host: "reader.alice.github.io" };
+const tenantPage = { kind: "page", host: tenantHost.host, path: "/Docs/%2F/intro" };
+const tenantDomain = { kind: "domain", host: "alice.github.io", psl: "tldts-7.6.4" };
+const tenantSection = { kind: "section", host: tenantHost.host, path: "/Docs/%2F" };
+const ineligibleScopes = [
+    { kind: "theme", themeID: "dusk" },
+    { kind: "device" },
+    { kind: "global" },
+    { ...tenantDomain, host: "bob.github.io" },
+    { ...tenantDomain, host: "github.io" },
+    { ...tenantDomain, psl: "tldts-6.1.86" },
+    { ...tenantHost, host: "reader.alice.github.io." },
+    { ...tenantHost, host: "READER.alice.github.io" },
+    { ...tenantHost, path: "/Docs" },
+    { ...tenantPage, path: "/Docs/%2f/intro" },
+    { ...tenantSection, path: "/Other" },
+    { ...tenantSection, path: "/Docs/%2e%2e" },
+    { ...tenantSection, path: "/Doc" },
+];
+const atTenant = (scope) =>
+    openPopup(trustedSender, route, tenant, { scope, expected: null }, 4, () => tenant);
+
+test("only canonical scopes covering the trusted top-level page can open a website editor", () => {
+    for (const scope of ineligibleScopes) assert.equal(atTenant(scope), null, JSON.stringify(scope));
+    for (const scope of [tenantDomain, tenantHost, tenantSection, tenantPage]) assert.ok(atTenant(scope));
+    const elsewhere = { ...tenant, topURL: "https://bob.github.io/Docs" };
+    for (const page of [
+        elsewhere,
+        null,
+        { ...tenant, topURL: undefined },
+        { ...tenant, document: "other" },
+    ]) {
+        assert.equal(
+            openPopup(trustedSender, route, tenant, { scope: tenantHost, expected: null }, 4, () => page),
+            null,
+        );
+    }
+    const child = { ...tenant, frame: 1 };
+    assert.equal(
+        openPopup(trustedSender, route, child, { scope: tenantHost, expected: null }, 4, () => child),
+        null,
+    );
+    for (const incomplete of [
+        { ...tenant, navigation: -1 },
+        { ...tenant, tab: undefined },
+        { ...tenant, privateBrowsing: undefined },
+    ]) {
+        assert.equal(
+            openPopup(
+                trustedSender,
+                route,
+                incomplete,
+                { scope: tenantHost, expected: null },
+                4,
+                () => incomplete,
+            ),
+            null,
+        );
+    }
+});
+
+test("a rejected retarget cannot redirect a website save or silently use the prior target", async () => {
+    for (const scope of ineligibleScopes) {
+        const editor = atTenant(tenantPage);
+        editor.edit("link", "yellow");
+        editor.retarget({ scope, expected: null, topURL: "https://bob.github.io/Other" });
+        const result = await editor.save(
+            "selected",
+            async () => tenant,
+            () => assert.fail("invalid website write"),
+        );
+        assert.equal(result.status, "stale", JSON.stringify(scope));
+    }
+});
+
+test("an explicit website selection retains edited fields at each applicable scope", async () => {
+    for (const scope of [tenantDomain, tenantHost, tenantSection, tenantPage]) {
+        const editor = atTenant(tenantHost);
+        editor.edit("link", "yellow");
+        const target = { scope, expected: null };
+        editor.retarget(target);
+        assert.deepEqual(editor.draft, { link: "yellow" });
+        const result = await editor.save(
+            "selected",
+            async () => tenant,
+            async (command) => {
+                assert.deepEqual(command.target, target);
+                assert.deepEqual(command.edits, { link: "yellow" });
+                return receipt(command, 5);
+            },
+        );
+        assert.equal(result.status, "saved");
+    }
+});
+
+test("stale draft reads discard edits before preview and returning to the old URL cannot revive them", async () => {
+    for (const next of [
+        { ...context, topURL: `${context.topURL}-changed` },
+        { ...context, document: "replacement" },
+        null,
+    ]) {
+        let current = context;
+        const editor = openPopup(trustedSender, route, context, host, 4, () => current);
+        editor.edit("link", "yellow");
+        assert.deepEqual(editor.draft, { link: "yellow" });
+        current = next;
+        assert.deepEqual(editor.draft, {});
+        current = context;
+        editor.edit("link", "older-page");
+        assert.deepEqual(editor.draft, {});
+        assert.equal(
+            (
+                await editor.save(
+                    "global",
+                    async () => current,
+                    () => assert.fail("stale default write"),
+                )
+            ).status,
+            "stale",
+        );
+    }
+});
+
+test("navigation during lookup invalidates both save directions before an admitted command exists", async () => {
+    for (const destination of ["selected", "global"]) {
+        let current = context;
+        const editor = openPopup(trustedSender, route, context, host, 4, () => current);
+        editor.edit("link", "yellow");
+        const lookup = pending();
+        const work = editor.save(
+            destination,
+            () => lookup.promise,
+            () => assert.fail("changed top-level URL"),
+        );
+        current = { ...context, topURL: `${context.topURL}-changed` };
+        lookup.resolve(context);
+        assert.equal((await work).status, "stale");
+        current = context;
+        assert.deepEqual(editor.draft, {});
+    }
+});
+
+test("an unavailable browser lookup discards its draft", async () => {
+    const { editor } = editorFixture();
+    editor.edit("link", "yellow");
+    const outcome = await editor.save(
+        "selected",
+        async () => {
+            throw new Error("tab disappeared");
+        },
+        () => assert.fail("unverified write"),
+    );
+    assert.equal(outcome.status, "stale");
+    assert.deepEqual(editor.draft, {});
+});
+
+const nextFragment = { ...context, topURL: `${context.topURL}-next`, navigation: context.navigation + 1 };
+
+for (const destination of ["selected", "global"]) {
+    for (const firstToReturn of ["earlier", "later"]) {
+        test(`the ${firstToReturn} verification seeing a newer navigation blocks the pending ${destination} save`, async () => {
+            const { editor } = editorFixture();
+            const writes = [];
+            const startSave = (action, link) => {
+                editor.edit("link", link);
+                const lookup = pending();
+                const save = editor.save(action, () => lookup.promise, async (command) => {
+                    writes.push(command.target.scope);
+                    return receipt(command, 5);
+                });
+                return { lookup, save };
+            };
+
+            const earlier = startSave(destination === "selected" ? "global" : "selected", "blue");
+            const later = startSave(destination, "yellow");
+            const [moved, queued] = firstToReturn === "earlier"
+                ? [earlier, later]
+                : [later, earlier];
+            moved.lookup.resolve(nextFragment);
+            assert.equal((await moved.save).status, "stale");
+            queued.lookup.resolve(context);
+            const result = await queued.save;
+            assert.deepEqual(writes, []);
+            assert.equal(result.status, "stale");
+            assert.deepEqual(editor.draft, {});
+            editor.edit("link", "old page");
+            assert.deepEqual(editor.draft, {});
+        });
+    }
+}
+
+test("a later navigation reported after admission closes the editor even when the URL has returned", async () => {
+    const { editor } = editorFixture();
+    const earlier = pending();
+    editor.edit("link", "blue");
+    const oldSave = editor.save("selected", () => earlier.promise, () => assert.fail("obsolete write"));
+    editor.edit("link", "green");
+    const sent = pending();
+    const ack = pending();
+    const admitted = editor.save("global", async () => context, (command) => {
+        sent.resolve(command);
+        return ack.promise;
+    });
+    const command = await sent.promise;
+    editor.edit("link", "yellow");
+    earlier.resolve({ ...context, navigation: context.navigation + 2 });
+    assert.equal((await oldSave).status, "stale");
+    assert.deepEqual(editor.draft, {});
+    ack.resolve(receipt(command, 5));
+    assert.equal((await admitted).status, "superseded");
+    assert.deepEqual(command.target.scope, { kind: "global" });
+    assert.deepEqual(command.edits, { link: "green" });
+});
+
+for (const [outcome, finish] of [
+    ["missing result", (lookup) => lookup.resolve(null)],
+    ["cancellation", (lookup) => lookup.reject(new Error("lookup cancelled"))],
+    ["old document", (lookup) => lookup.resolve({ ...context, document: "previous-document" })],
+    ["older navigation", (lookup) => lookup.resolve({ ...nextFragment, navigation: context.navigation - 1 })],
+    ["same navigation with a different fragment", (lookup) => lookup.resolve({ ...nextFragment, navigation: context.navigation })],
+    ["another profile", (lookup) => lookup.resolve({ ...nextFragment, profile: "other" })],
+    ["private peer", (lookup) => lookup.resolve({ ...nextFragment, privateBrowsing: true })],
+    ["another tab", (lookup) => lookup.resolve({ ...nextFragment, tab: 2 })],
+    ["child frame", (lookup) => lookup.resolve({ ...nextFragment, frame: 1 })],
+    ["previous document at a higher counter", (lookup) => lookup.resolve({ ...nextFragment, document: "previous" })],
+    ["retired connection", (lookup) => lookup.resolve({ ...nextFragment, connection: "retired" })],
+    ["malformed counter", (lookup) => lookup.resolve({ ...nextFragment, navigation: "2" })],
+    ["incomplete observation", (lookup) => lookup.resolve({ ...nextFragment, topURL: null })],
+]) {
+    test(`an obsolete lookup's ${outcome} preserves edits made after a successful save`, async () => {
+        const { editor } = editorFixture();
+        editor.edit("link", "blue");
+        const lookup = pending();
+        const old = editor.save(
+            "selected",
+            () => lookup.promise,
+            () => assert.fail("obsolete lookup admitted a write"),
+        );
+        editor.edit("link", "green");
+        const saved = await editor.save(
+            "selected",
+            async () => context,
+            async (command) => {
+                assert.deepEqual(command.edits, { link: "green" });
+                return receipt(command, 5);
+            },
+        );
+        assert.equal(saved.status, "saved");
+        editor.edit("link", "yellow");
+        finish(lookup);
+        assert.equal((await old).status, "stale");
+        assert.equal(editor.revision, 5);
+        assert.deepEqual(editor.draft, { link: "yellow" });
+        const fresh = await editor.save(
+            "selected",
+            async () => context,
+            async (command) => {
+                assert.equal(command.baseRevision, 5);
+                assert.deepEqual(command.edits, { link: "yellow" });
+                return receipt(command, 6);
+            },
+        );
+        assert.equal(fresh.status, "saved");
+    });
+}
+
+test("current navigation invalidates a newer draft when an obsolete lookup returns", async () => {
+    let current = context;
+    const editor = openPopup(trustedSender, route, context, host, 4, () => current);
+    const lookup = pending();
+    editor.edit("link", "blue");
+    const first = editor.save(
+        "selected",
+        () => lookup.promise,
+        () => assert.fail("document replaced"),
+    );
+    editor.edit("link", "yellow");
+    current = { ...context, document: "replacement" };
+    lookup.resolve(context);
+    assert.equal((await first).status, "stale");
+    current = context;
+    assert.deepEqual(editor.draft, {});
+});
+
+test("an admitted command survives navigation while its acknowledgement cannot restore the old preview", async () => {
+    let current = context;
+    const editor = openPopup(trustedSender, route, context, host, 4, () => current);
+    editor.edit("link", "blue");
+    const committed = pending();
+    const acknowledgement = pending();
+    const save = editor.save(
+        "selected",
+        async () => context,
+        (command) => {
+            committed.resolve(command);
+            return acknowledgement.promise;
+        },
+    );
+    const original = await committed.promise;
+    current = { ...context, topURL: `${context.topURL}-other` };
+    assert.deepEqual(editor.draft, {});
+    acknowledgement.resolve(receipt(original, 5));
+    assert.equal((await save).status, "superseded");
+    assert.deepEqual(original.target, host);
+    assert.deepEqual(original.edits, { link: "blue" });
+    assert.equal(editor.revision, 4);
+});
+
+test("context loss before admission drops the draft without a write even on same-URL replacement", async () => {
+    for (const change of ["dismiss", "navigate", "retarget", "replace", "url", "unavailable"]) {
+        const { editor, navigate } = editorFixture();
+        editor.edit("link", "yellow");
+        const verification = pending();
+        const writes = [];
+        const save = editor.save(
+            "selected",
+            () => verification.promise,
+            async (command) => {
+                writes.push(command);
+                return { revision: 5 };
+            },
+        );
+        if (change === "dismiss") editor.dismiss();
+        if (change === "navigate") navigate();
+        if (change === "retarget") editor.retarget(page);
+        verification.resolve(
+            change === "replace"
+                ? { ...context, document: "other" }
+                : change === "url"
+                  ? { ...context, topURL: "https://example.com/docs?q=2#top" }
+                  : change === "unavailable"
+                    ? null
+                    : context,
+        );
+        assert.equal((await save).status, "stale");
+        assert.deepEqual(writes, []);
+        assert.deepEqual(editor.draft, change === "retarget" ? { link: "yellow" } : {}, change);
+    }
+});
+
+test("admitted save has immutable original target and late acknowledgement preserves newer drafts", async () => {
+    const { editor } = editorFixture();
+    editor.edit("link", "yellow");
+    const dispatched = pending();
+    const ack = pending();
+    const save = editor.save(
+        "selected",
+        async () => context,
+        (command) => {
+            dispatched.resolve(command);
+            return ack.promise;
+        },
+    );
+    const command = await dispatched.promise;
+    assert.deepEqual(command.target, host);
+    assert.deepEqual(command.edits, { link: "yellow" });
+    assert.ok(Object.isFrozen(command.target.scope) && Object.isFrozen(command.edits));
+    editor.retarget(page);
+    editor.edit("link", "green");
+    ack.resolve(receipt(command, 5));
+    assert.equal((await save).status, "superseded");
+    assert.deepEqual(editor.draft, { link: "green" });
+});
+
+test("Save as Default freezes the global target without an entitlement dependency, acknowledgements track revisions", async () => {
+    const { editor } = editorFixture();
+    editor.edit("link", null);
+    let sent;
+    const result = await editor.save(
+        "global",
+        async () => context,
+        async (command) => {
+            sent = command;
+            return receipt(command, 5);
+        },
+    );
+    assert.equal(result.status, "saved");
+    assert.deepEqual(sent.target, { scope: { kind: "global" }, expected: "global" });
+    assert.deepEqual(sent.edits, { link: null });
+    assert.deepEqual(editor.draft, {});
+    assert.equal(editor.revision, 5);
+});
+
+function receiverFixture() {
+    let authority = { ...local };
+    const effects = new Set(["website"]);
+    let applications = 0;
+    const receiver = new DocumentReceiver(
+        id,
+        () => authority,
+        now,
+        (reason) => {
+            const handle = { reason, sequence: ++applications };
+            effects.add(handle);
+            return () => effects.delete(handle);
+        },
+        () => {},
+    );
+    const publish = (revision, policy = shared, recipient = id) =>
+        receiver.deliver({
+            revision,
+            policy,
+            recipient,
+            topDocument: "first",
+            navigation: 1,
+            editor: policy.preview ? "open" : undefined,
+        });
+    return {
+        receiver,
+        publish,
+        effects,
+        setAuthority: (value) => {
+            authority = { ...local, ...value };
+        },
+    };
+}
+
+test("wrong and obsolete receiver decisions cannot apply to the current document or tear down its owned effect", () => {
+    const { receiver, publish, effects, setAuthority } = receiverFixture();
+    assert.equal(publish(1), true);
+    for (const wrong of [
+        { tab: 2 },
+        { frame: 2 },
+        { document: "replacement" },
+        { connection: "old-worker" },
+        { privateBrowsing: true },
+    ])
+        assert.equal(publish(99, { ...shared, active: false }, { ...id, ...wrong }), false);
+    assert.equal(publish(1, { ...shared, active: false }), false);
+    assert.equal(effects.size, 2);
+    setAuthority({ nativeDark: true });
+    receiver.refresh();
+    assert.deepEqual([...effects], ["website"]);
+    assert.equal(publish(2, { ...shared, preview: true }), true);
+    assert.equal([...effects][1].reason, "preview");
+    receiver.disconnect();
+    assert.equal(publish(3), false);
+    assert.deepEqual([...effects], ["website"]);
+});
+
+test("every hop and resource requires fresh permission; delayed work is cancelled on revocation or replacement", async () => {
+    const { receiver, publish, setAuthority } = receiverFixture();
+    publish(1);
+    const first = "https://example.com/base.css";
+    const next = "https://cdn.example.com/import.css";
+    const calls = [];
+    const read = async (url) => {
+        calls.push(url);
+        return url === first ? { redirect: next } : { value: "allowed-css" };
+    };
+    assert.equal(await receiver.readResource(first, (url) => url === first, read), undefined);
+    assert.deepEqual(calls, [first]);
+    assert.equal(await receiver.readResource(first, () => true, read), "allowed-css");
+    assert.deepEqual(calls, [first, first, next]);
+    const gate = pending();
+    const work = receiver.readResource(
+        next,
+        () => true,
+        async () => gate.promise,
+    );
+    setAuthority({ grant: "denied" });
+    receiver.refresh();
+    gate.resolve({ value: "stale" });
+    assert.equal(await work, undefined);
+    const second = receiverFixture();
+    second.publish(1);
+    const late = pending();
+    const afterDisconnect = second.receiver.readResource(
+        next,
+        () => true,
+        async () => late.promise,
+    );
+    second.receiver.disconnect();
+    late.resolve({ value: "stale" });
+    assert.equal(await afterDisconnect, undefined);
+});
+
+test("access refresh cannot resurrect a superseded native grant or invent a validity period", () => {
+    const cache = new NativeAccess();
+    assert.equal(cache.observe({ version: 1, revision: 4, ...valid }), true);
+    cache.bridgeFailed();
+    assert.equal(documentEligibility(shared, { ...local, access: cache.result }, 199), "active");
+    assert.equal(documentEligibility(shared, { ...local, access: cache.result }, 200), "access-unknown");
+    assert.equal(cache.observe({ version: 1, revision: 5, status: "inactive" }), true);
+    assert.equal(cache.observe({ version: 1, revision: 4, ...valid }), false);
+    assert.equal(cache.observe({ version: 1, revision: 5, ...valid }), false);
+    assert.equal(documentEligibility(shared, { ...local, access: cache.result }, 100), "access-inactive");
+    assert.equal(cache.observe({ version: 2, revision: 99, ...valid }), false);
+    assert.equal(cache.observe({ version: 1, revision: 6, status: "refreshing" }), true);
+    assert.equal(documentEligibility(shared, { ...local, access: cache.result }, 100), "access-unknown");
+});
+
+test("only the matching acknowledgement completes a save and uncertain delivery retries the exact admitted command", async () => {
+    const { editor } = editorFixture();
+    editor.edit("link", "blue");
+    const wrong = await editor.save(
+        "selected",
+        async () => context,
+        async () => ({ version: 1, operationID: "other", revision: 12 }),
+    );
+    assert.equal(wrong.status, "unverified");
+    assert.deepEqual(editor.draft, { link: "blue" });
+    const calls = [];
+    const saved = await editor.save(
+        "selected",
+        async () => context,
+        async (command) => {
+            calls.push(command);
+            if (calls.length === 1) throw new UncertainDelivery("reply lost");
+            return receipt(command, 6);
+        },
+    );
+    assert.equal(saved.status, "saved");
+    assert.equal(calls.length, 2);
+    assert.equal(calls[0], calls[1]);
+});
+
+test("navigation or dismissal invalidates document preview and only a newly bound decision may restore saved behavior", () => {
+    const { receiver, publish, effects, setAuthority } = receiverFixture();
+    publish(1, { ...shared, active: false, preview: true });
+    assert.equal([...effects][1].reason, "preview");
+    receiver.refresh();
+    assert.equal([...effects][1].reason, "preview");
+    setAuthority({ navigation: 2 });
+    receiver.refresh();
+    assert.deepEqual([...effects], ["website"]);
+    publish(2, { ...shared, preview: true });
+    assert.deepEqual([...effects], ["website"]);
+    setAuthority({ editor: undefined });
+    receiver.refresh();
+    assert.deepEqual([...effects], ["website"]);
+    assert.equal(publish(3, shared), true);
+    assert.equal([...effects][1].reason, "active");
+});
+
+test("reentrant denial disposes the superseded effect once without touching site-owned state", () => {
+    const effects = new Set(["site"]);
+    let grant = "granted";
+    let receiver;
+    receiver = new DocumentReceiver(
+        id,
+        () => ({ ...local, grant }),
+        now,
+        () => {
+            effects.add("owned");
+            grant = "denied";
+            receiver.refresh();
+            return () => effects.delete("owned");
+        },
+    );
+    receiver.deliver({ revision: 1, recipient: id, topDocument: "first", navigation: 1, policy: shared });
+    assert.deepEqual([...effects], ["site"]);
+});
+
+test("transport errors remain distinguishable from permission rejection and cycles never consume response data", async () => {
+    const { receiver, publish } = receiverFixture();
+    publish(1);
+    await assert.rejects(
+        receiver.readResource(
+            "https://example.com/a",
+            () => true,
+            async () => {
+                throw new Error("transport unavailable");
+            },
+        ),
+        /transport unavailable/,
+    );
+    assert.equal(
+        await receiver.readResource(
+            "https://example.com/a",
+            () => true,
+            async () => ({ redirect: "/a" }),
+        ),
+        undefined,
+    );
+    assert.equal(
+        await receiver.readResource(
+            "not a URL",
+            () => true,
+            async () => assert.fail("invalid request"),
+        ),
+        undefined,
+    );
+});
+
+test("a second click shares the outstanding save identity and an unverified reply can be reconciled", async () => {
+    const { editor } = editorFixture();
+    editor.edit("link", "blue");
+    const ready = pending();
+    const gate = pending();
+    const first = editor.save(
+        "selected",
+        async () => context,
+        async (command) => {
+            ready.resolve(command);
+            return gate.promise;
+        },
+    );
+    const original = await ready.promise;
+    const unwanted = () => assert.fail("duplicate command admitted");
+    assert.equal((await editor.save("selected", async () => context, unwanted)).status, "pending");
+    gate.resolve({ version: 2, operationID: original.operationID, revision: 7 });
+    assert.equal((await first).status, "unverified");
+    const retry = await editor.save(
+        "selected",
+        async () => context,
+        async (command) => {
+            assert.equal(command, original);
+            return receipt(command, 7);
+        },
+    );
+    assert.equal(retry.status, "saved");
+});
+
+test("a fresh identical native read can recover from an unsupported reply but bridge failure cannot revive it", () => {
+    const cache = new NativeAccess();
+    const established = { version: 1, revision: 3, ...valid };
+    cache.observe(established);
+    cache.observe({ ...established, version: 2 });
+    cache.bridgeFailed();
+    assert.equal(documentEligibility(shared, { ...local, access: cache.result }, 100), "access-unknown");
+    assert.equal(cache.observe(established), true);
+    assert.equal(documentEligibility(shared, { ...local, access: cache.result }, 100), "active");
+});
+
+test("a receipt for a different scope cannot clear the current draft", async () => {
+    const { editor } = editorFixture();
+    editor.edit("link", "purple");
+    const result = await editor.save(
+        "selected",
+        async () => context,
+        async (command) => ({ ...receipt(command, 10), scope: page.scope }),
+    );
+    assert.equal(result.status, "unverified");
+    assert.deepEqual(editor.draft, { link: "purple" });
+});
+
+test("a delayed navigation decision cannot replace current work or consume its revision", () => {
+    const { receiver, effects, publish } = receiverFixture();
+    publish(1);
+    const owned = [...effects][1];
+    assert.equal(
+        receiver.deliver({
+            revision: 20,
+            recipient: id,
+            topDocument: "first",
+            navigation: 0,
+            policy: shared,
+        }),
+        false,
+    );
+    assert.deepEqual([...effects], ["website", owned]);
+    assert.equal(publish(2), true);
+});
+
+test("conflicting native evidence at the same revision blocks use until a newer result arrives", () => {
+    const cache = new NativeAccess();
+    const grant = { version: 1, revision: 8, ...valid };
+    cache.observe(grant);
+    cache.observe({ version: 1, revision: 8, status: "inactive" });
+    cache.bridgeFailed();
+    assert.notEqual(documentEligibility(shared, { ...local, access: cache.result }, 100), "active");
+    assert.equal(cache.observe(grant), false);
+    assert.equal(cache.observe({ ...grant, revision: 9 }), true);
+});
+
+test("invalid schedule input leaves scheduled rendering off", () => {
+    const instant = new Date("2026-12-02T23:00:00Z");
+    for (const weekdays of [undefined, false, "3"]) {
+        assert.equal(
+            activationAt("schedule", false, instant, "UTC", { weekdays, start: 0, end: 1439 }),
+            false,
+        );
+    }
+    const schedule = { weekdays: [3], start: 0, end: 1439 };
+    assert.equal(activationAt("schedule", false, instant, "invalid zone", schedule), false);
+    assert.equal(activationAt("schedule", false, new Date(NaN), "UTC", schedule), false);
+});
+
+test("withdrawal at an earlier redirect hop invalidates the pending result", async () => {
+    const { receiver, publish } = receiverFixture();
+    publish(1);
+    const first = "https://first.example/input.css";
+    const last = "https://last.example/output.css";
+    const permitted = new Set([first, last]);
+    const entered = pending();
+    const answer = pending();
+    const result = receiver.readResource(
+        first,
+        (url) => permitted.has(url),
+        async (url) => {
+            if (url === first) return { redirect: last };
+            entered.resolve();
+            return answer.promise;
+        },
+    );
+    await entered.promise;
+    permitted.delete(first);
+    answer.resolve({ value: "obsolete" });
+    assert.equal(await result, undefined);
+});
+
+test("an idle receiver restores owned effects and cancels pending work at native expiry", () => {
+    let time = 100;
+    let alarm;
+    let active = false;
+    const receiver = new DocumentReceiver(
+        id,
+        () => local,
+        () => time,
+        () => {
+            active = true;
+            return () => {
+                active = false;
+            };
+        },
+        (delay, wake, signal) => {
+            alarm = { delay, wake, signal };
+        },
+    );
+    receiver.deliver({ revision: 1, recipient: id, topDocument: "first", navigation: 1, policy: shared });
+    assert.equal(active, true);
+    assert.equal(alarm.delay, 100);
+    time = 205;
+    alarm.wake();
+    assert.equal(active, false);
+    assert.equal(alarm.signal.aborted, true);
+});
+
+test("observed path, search, fragment, SPA and same-URL document replacement invalidate the editor", async () => {
+    const { TopNavigation } = await import("../src/popup.ts");
+    const original = "https://example.com/read";
+    for (const [document, address] of [
+        ["first", `${original}/chapter`],
+        ["first", `${original}?page=2`],
+        ["first", `${original}#note`],
+        ["first", "https://example.com/app/state"],
+        ["new-document", original],
+    ]) {
+        const navigation = new TopNavigation();
+        let page = { ...context, topURL: original, navigation: navigation.observe("first", original) };
+        const editor = openPopup({ id: route.extensionID, url: route.url }, route, page, host, 4, () => page);
+        editor.edit("link", "yellow");
+        assert.equal(navigation.observe("first", original), page.navigation);
+        page = { ...page, document, topURL: address, navigation: navigation.observe(document, address) };
+        assert.deepEqual(editor.draft, {});
+        assert.equal(
+            (
+                await editor.save(
+                    "selected",
+                    async () => page,
+                    () => assert.fail("stale write"),
+                )
+            ).status,
+            "stale",
+        );
+    }
+});

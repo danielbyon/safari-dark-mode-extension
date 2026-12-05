@@ -1,0 +1,17 @@
+{
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "recommended"
+    }
+  },
+  "files": {
+    "includes": [
+      "src/**/*.ts",
+      "Bridge/**/*.ts",
+      "tests/**/*.test.mjs",
+      "build.mjs",
+      "build-bridge.mjs"
+    ]
+  }
+}

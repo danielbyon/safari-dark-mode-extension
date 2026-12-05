@@ -1,0 +1,497 @@
+[
+  {
+    "name": "IDN page keeps its serialized path",
+    "input": {"op":"identity","kind":"page","url":"https://BÜCHER.example.com.:8443/Docs/%2F?q=1#top"},
+    "expected": {"kind":"page","host":"xn--bcher-kva.example.com.","path":"/Docs/%2F"}
+  },
+  {
+    "name": "Registrable domain has a private tenant boundary",
+    "input": {"op":"identity","kind":"domain","url":"https://docs.alice.github.io/"},
+    "expected": {"kind":"domain","host":"alice.github.io","psl":"tldts-7.6.4"}
+  },
+  {
+    "name": "Multi-label ICANN suffix",
+    "input": {"op":"identity","kind":"domain","url":"http://a.shop.example.co.uk:8080/catalog"},
+    "expected": {"kind":"domain","host":"example.co.uk","psl":"tldts-7.6.4"}
+  },
+  {
+    "name": "PSL wildcard exception",
+    "input": {"op":"identity","kind":"domain","url":"https://mail.city.kawasaki.jp/"},
+    "expected": {"kind":"domain","host":"city.kawasaki.jp","psl":"tldts-7.6.4"}
+  },
+  {
+    "name": "HTTP and port share an HTTPS hostname identity",
+    "input": {"op":"identity","kind":"host","url":"http://WWW.EXAMPLE.COM:8080/irrelevant"},
+    "expected": {"kind":"host","host":"www.example.com"}
+  },
+  {
+    "name": "Repeated slashes and escaped unreserved bytes retain their spelling",
+    "input": {"op":"identity","kind":"section","url":"https://www.example.com/docs//%7e/%2f/"},
+    "expected": {"kind":"section","host":"www.example.com","path":"/docs//%7e/%2f/"}
+  },
+  {
+    "name": "A Unicode URL path uses its serialized bytes",
+    "input": {"op":"identity","kind":"page","url":"https://www.example.com/café"},
+    "expected": {"kind":"page","host":"www.example.com","path":"/caf%C3%A9"}
+  },
+  {
+    "name": "IPv4 has an exact hostname",
+    "input": {"op":"identity","kind":"host","url":"http://127.0.0.1:8000/"},
+    "expected": {"kind":"host","host":"127.0.0.1"}
+  },
+  {
+    "name": "IPv4 has no registrable domain",
+    "input": {"op":"identity","kind":"domain","url":"http://127.0.0.1:8000/"},
+    "expected": {"error":"domain-unavailable"}
+  },
+  {
+    "name": "IPv6 has an exact hostname",
+    "input": {"op":"identity","kind":"host","url":"https://[2001:0db8::1]:8443/"},
+    "expected": {"kind":"host","host":"[2001:db8::1]"}
+  },
+  {
+    "name": "IPv6 has no registrable domain",
+    "input": {"op":"identity","kind":"domain","url":"https://[2001:0db8::1]:8443/"},
+    "expected": {"error":"domain-unavailable"}
+  },
+  {
+    "name": "localhost has an exact hostname",
+    "input": {"op":"identity","kind":"host","url":"http://localhost/"},
+    "expected": {"kind":"host","host":"localhost"}
+  },
+  {
+    "name": "localhost has no registrable domain",
+    "input": {"op":"identity","kind":"domain","url":"http://localhost/"},
+    "expected": {"error":"domain-unavailable"}
+  },
+  {
+    "name": "private network has an exact hostname",
+    "input": {"op":"identity","kind":"host","url":"http://printer.local/"},
+    "expected": {"kind":"host","host":"printer.local"}
+  },
+  {
+    "name": "private network has no registrable domain",
+    "input": {"op":"identity","kind":"domain","url":"http://printer.local/"},
+    "expected": {"error":"domain-unavailable"}
+  },
+  {
+    "name": "private suffix itself has an exact hostname",
+    "input": {"op":"identity","kind":"host","url":"https://github.io/"},
+    "expected": {"kind":"host","host":"github.io"}
+  },
+  {
+    "name": "private suffix itself has no registrable domain",
+    "input": {"op":"identity","kind":"domain","url":"https://github.io/"},
+    "expected": {"error":"domain-unavailable"}
+  },
+  {
+    "name": "unknown suffix has an exact hostname",
+    "input": {"op":"identity","kind":"host","url":"https://example.invalid/"},
+    "expected": {"kind":"host","host":"example.invalid"}
+  },
+  {
+    "name": "unknown suffix has no registrable domain",
+    "input": {"op":"identity","kind":"domain","url":"https://example.invalid/"},
+    "expected": {"error":"domain-unavailable"}
+  },
+  {
+    "name": "Address rejected for missing authority",
+    "input": {"op":"identity","kind":"page","url":"https:///docs"},
+    "expected": {"error":"invalid-address"}
+  },
+  {
+    "name": "Address rejected for file URL",
+    "input": {"op":"identity","kind":"page","url":"file:///tmp/docs"},
+    "expected": {"error":"invalid-address"}
+  },
+  {
+    "name": "Address rejected for malformed port",
+    "input": {"op":"identity","kind":"page","url":"https://example.com:bad/docs"},
+    "expected": {"error":"invalid-address"}
+  },
+  {
+    "name": "Address rejected for raw backslash",
+    "input": {"op":"identity","kind":"page","url":"https://example.com/docs\\new"},
+    "expected": {"error":"invalid-address"}
+  },
+  {
+    "name": "Address rejected for encoded parent segment",
+    "input": {"op":"identity","kind":"page","url":"https://example.com/docs/%2e%2E/"},
+    "expected": {"error":"invalid-address"}
+  },
+  {
+    "name": "Address rejected for broken percent escape",
+    "input": {"op":"identity","kind":"page","url":"https://example.com/docs/%2"},
+    "expected": {"error":"invalid-address"}
+  },
+  {
+    "name": "Address rejected for repeated DNS root dot",
+    "input": {"op":"identity","kind":"page","url":"https://example.com../"},
+    "expected": {"error":"invalid-address"}
+  },
+  {
+    "name": "Page ignores query, fragment, scheme and port",
+    "input": {"op":"matches","scope":{"kind":"page","host":"www.example.com","path":"/docs"},"url":"http://www.example.com:8000/docs?session=1#two"},
+    "expected": true
+  },
+  {
+    "name": "Page distinguishes trailing slash",
+    "input": {"op":"matches","scope":{"kind":"page","host":"www.example.com","path":"/docs"},"url":"https://www.example.com/docs/"},
+    "expected": false
+  },
+  {
+    "name": "Section matches a descendant",
+    "input": {"op":"matches","scope":{"kind":"section","host":"www.example.com","path":"/docs"},"url":"https://www.example.com/docs/one"},
+    "expected": true
+  },
+  {
+    "name": "Section with slash matches its own path",
+    "input": {"op":"matches","scope":{"kind":"section","host":"www.example.com","path":"/docs/"},"url":"https://www.example.com/docs/"},
+    "expected": true
+  },
+  {
+    "name": "Section with slash excludes its unslashed parent",
+    "input": {"op":"matches","scope":{"kind":"section","host":"www.example.com","path":"/docs/"},"url":"https://www.example.com/docs"},
+    "expected": false
+  },
+  {
+    "name": "Section matches whole segments",
+    "input": {"op":"matches","scope":{"kind":"section","host":"www.example.com","path":"/docs"},"url":"https://www.example.com/docs-old"},
+    "expected": false
+  },
+  {
+    "name": "Repeated slash section stays narrow",
+    "input": {"op":"matches","scope":{"kind":"section","host":"www.example.com","path":"/docs//"},"url":"https://www.example.com/docs/one"},
+    "expected": false
+  },
+  {
+    "name": "Path case is significant",
+    "input": {"op":"matches","scope":{"kind":"section","host":"www.example.com","path":"/Docs"},"url":"https://www.example.com/docs/one"},
+    "expected": false
+  },
+  {
+    "name": "Encoded separator cannot create a child",
+    "input": {"op":"matches","scope":{"kind":"section","host":"www.example.com","path":"/docs"},"url":"https://www.example.com/docs%2Fx"},
+    "expected": false
+  },
+  {
+    "name": "Encoded separator spelling is significant",
+    "input": {"op":"matches","scope":{"kind":"section","host":"www.example.com","path":"/docs%2Fone"},"url":"https://www.example.com/docs%2fone/a"},
+    "expected": false
+  },
+  {
+    "name": "Encoded unreserved byte stays distinct",
+    "input": {"op":"matches","scope":{"kind":"section","host":"www.example.com","path":"/%7e"},"url":"https://www.example.com/~/a"},
+    "expected": false
+  },
+  {
+    "name": "Page on an apex excludes www",
+    "input": {"op":"matches","scope":{"kind":"page","host":"example.com","path":"/docs"},"url":"https://www.example.com/docs"},
+    "expected": false
+  },
+  {
+    "name": "Sibling private tenants have distinct domain rules",
+    "input": {"op":"matches","scope":{"kind":"domain","host":"alice.github.io","psl":"tldts-7.6.4"},"url":"https://bob.github.io/"},
+    "expected": false
+  },
+  {
+    "name": "Unrelated suffix cannot match by string ending",
+    "input": {"op":"matches","scope":{"kind":"domain","host":"example.com","psl":"tldts-7.6.4"},"url":"https://badexample.com/"},
+    "expected": false
+  },
+  {
+    "name": "Stable historical domain advances to the current list",
+    "input": {"op":"migrate","scope":{"kind":"domain","host":"example.com","psl":"tldts-6.1.86"}},
+    "expected": {"status":"migrated","scope":{"kind":"domain","host":"example.com","psl":"tldts-7.6.4"}}
+  },
+  {
+    "name": "An added private suffix invalidates its historical domain",
+    "input": {"op":"migrate","scope":{"kind":"domain","host":"bolt.host","psl":"tldts-6.1.86"}},
+    "expected": {"status":"quarantined","reason":"boundary-changed"}
+  },
+  {
+    "name": "A removed private suffix cannot widen a saved tenant",
+    "input": {"op":"migrate","scope":{"kind":"domain","host":"alice.glitch.me","psl":"tldts-6.1.86"}},
+    "expected": {"status":"quarantined","reason":"boundary-changed"}
+  },
+  {
+    "name": "Unchanged apex with a former tenant boundary needs review",
+    "input": {"op":"migrate","scope":{"kind":"domain","host":"bytemark.co.uk","psl":"tldts-6.1.86"}},
+    "expected": {"status":"quarantined","reason":"historical-subtree"}
+  },
+  {
+    "name": "An invalid historical origin cannot be legitimized by a new boundary",
+    "input": {"op":"migrate","scope":{"kind":"domain","host":"alice.bolt.host","psl":"tldts-6.1.86"}},
+    "expected": {"status":"quarantined","reason":"invalid-domain"}
+  },
+  {
+    "name": "A missing PSL version cannot be inferred",
+    "input": {"op":"migrate","scope":{"kind":"domain","host":"example.com"}},
+    "expected": {"status":"quarantined","reason":"unknown-psl"}
+  },
+  {
+    "name": "A future PSL version needs review",
+    "input": {"op":"migrate","scope":{"kind":"domain","host":"example.com","psl":"future"}},
+    "expected": {"status":"quarantined","reason":"unknown-psl"}
+  },
+  {
+    "name": "Explicit empty site path cannot widen to root",
+    "input": {"op":"migrate","scope":{"kind":"page","host":"www.example.com","path":""}},
+    "expected": {"status":"quarantined","reason":"invalid-path"}
+  },
+  {
+    "name": "A migrated path with a query cannot be truncated",
+    "input": {"op":"migrate","scope":{"kind":"page","host":"www.example.com","path":"/docs?q"}},
+    "expected": {"status":"quarantined","reason":"invalid-path"}
+  },
+  {
+    "name": "A decoded dot segment cannot widen a section",
+    "input": {"op":"migrate","scope":{"kind":"section","host":"www.example.com","path":"/docs/%2e%2e"}},
+    "expected": {"status":"quarantined","reason":"invalid-path"}
+  },
+  {
+    "name": "Stored scope may not silently shed its path",
+    "input": {"op":"migrate","scope":{"kind":"host","host":"www.example.com","path":"/docs"}},
+    "expected": {"status":"quarantined","reason":"invalid-scope"}
+  },
+  {
+    "name": "Host field cannot be a URL authority with a port",
+    "input": {"op":"migrate","scope":{"kind":"host","host":"www.example.com:443"}},
+    "expected": {"status":"quarantined","reason":"invalid-host"}
+  },
+  {
+    "name": "Safe imported IDN spelling changes only host serialization",
+    "input": {"op":"migrate","scope":{"kind":"page","host":"BÜCHER.example.com.","path":"/a//%2F/"}},
+    "expected": {"status":"migrated","scope":{"kind":"page","host":"xn--bcher-kva.example.com.","path":"/a//%2F/"}}
+  },
+  {
+    "name": "A yellow host draft still shows the narrower green page",
+    "input": {"op":"resolve","url":"https://www.example.com/docs","saved":{"revision":7,"records":[{"scope":{"kind":"page","host":"www.example.com","path":"/docs"},"fields":{"link":"green"}},{"scope":{"kind":"device"},"fields":{"activation":"schedule"}},{"scope":{"kind":"domain","host":"example.com","psl":"tldts-7.6.4"},"fields":{"link":"purple"}},{"scope":{"kind":"host","host":"www.example.com"},"fields":{"theme":"ocean","link":"blue","useMyTheme":true}}]},"draft":{"scope":{"kind":"host","host":"www.example.com"},"edits":{"link":"yellow"}}},
+    "expected": {"revision":7,"appearance":{"theme":"ocean","mode":"palette","background":"#102030","text":"#e0f4ff","link":"green","brightness":100,"contrast":100,"saturation":100,"warmth":0,"imageDimming":0},"activation":"schedule","useMyTheme":true,"sources":{"theme":{"kind":"host","host":"www.example.com"},"mode":{"kind":"theme","themeID":"ocean"},"background":{"kind":"theme","themeID":"ocean"},"text":{"kind":"theme","themeID":"ocean"},"link":{"kind":"page","host":"www.example.com","path":"/docs"},"brightness":{"kind":"theme","themeID":"ocean"},"contrast":{"kind":"theme","themeID":"ocean"},"saturation":{"kind":"theme","themeID":"ocean"},"warmth":{"kind":"theme","themeID":"ocean"},"imageDimming":{"kind":"theme","themeID":"ocean"},"activation":{"kind":"device"},"useMyTheme":{"kind":"host","host":"www.example.com"}},"quarantined":[]}
+  },
+  {
+    "name": "Recovery shows the owner and each link value a removal would reveal",
+    "input": {"op":"recovery","url":"https://www.example.com/docs","saved":{"revision":7,"records":[{"scope":{"kind":"page","host":"www.example.com","path":"/docs"},"fields":{"link":"green"}},{"scope":{"kind":"device"},"fields":{"activation":"schedule"}},{"scope":{"kind":"domain","host":"example.com","psl":"tldts-7.6.4"},"fields":{"link":"purple"}},{"scope":{"kind":"host","host":"www.example.com"},"fields":{"theme":"ocean","link":"blue","useMyTheme":true}}]}},
+    "expected": {"theme":"ocean","unmodifiedBuiltIn":false,"overrides":[{"field":"link","owners":[{"scope":{"kind":"page","host":"www.example.com","path":"/docs"},"value":"green","affects":"this-page"},{"scope":{"kind":"host","host":"www.example.com"},"value":"blue","affects":"this-host"},{"scope":{"kind":"domain","host":"example.com","psl":"tldts-7.6.4"},"value":"purple","affects":"domain-and-subdomains"}],"themeValue":"#62d2ed"}]}
+  },
+  {
+    "name": "A tombstone cycle at the global reference falls back to the built-in",
+    "input": {"op":"recovery","url":"https://www.example.com/docs","saved":{"revision":9,"records":[{"scope":{"kind":"global"},"fields":{"theme":"custom-a"}}],"replacements":{"custom-a":"custom-b","custom-b":"custom-a"}}},
+    "expected": {"theme":"graphite","unmodifiedBuiltIn":true,"overrides":[]}
+  },
+  {
+    "name": "Save as Default carries only edited fields to its explicit destination",
+    "input": {"op":"patch","target":{"scope":{"kind":"global"},"expected":"global"},"edits":{"link":null,"brightness":90}},
+    "expected": {"scope":{"kind":"global"},"edits":{"link":null,"brightness":90}}
+  },
+  {
+    "name": "A built-in theme is read-only",
+    "input": {"op":"patch","target":{"scope":{"kind":"theme","themeID":"ocean"}},"edits":{"link":"pink"}},
+    "expected": {"error":"immutable-built-in"}
+  },
+  {
+    "name": "A theme cannot own activation",
+    "input": {"op":"patch","target":{"scope":{"kind":"theme","themeID":"my-ocean"}},"edits":{"activation":"on"}},
+    "expected": {"error":"invalid-fields"}
+  },
+  {
+    "name": "A site cannot own a schedule",
+    "input": {"op":"patch","target":{"scope":{"kind":"host","host":"www.example.com"}},"edits":{"activation":"schedule"}},
+    "expected": {"error":"invalid-fields"}
+  },
+  {
+    "name": "A malformed typed patch has no writable subset",
+    "input": {"op":"patch","target":{"scope":{"kind":"host","host":"www.example.com"}},"edits":{"link":"green","brightness":"90"}},
+    "expected": {"error":"invalid-fields"}
+  },
+  {
+    "name": "An absent explicit target has no default destination",
+    "input": {"op":"patch","edits":{"link":"pink"}},
+    "expected": {"error":"invalid-scope"}
+  },
+  {
+    "name": "An unrecognized operation fails explicitly",
+    "input": {"op":"newer-operation"},
+    "expected": {"error":"unknown-operation"}
+  },
+  {
+    "name": "An IDN root dot remains part of the registrable domain",
+    "input": {"op":"identity","kind":"domain","url":"https://shop.BÜCHER.example.org./"},
+    "expected": {"kind":"domain","host":"example.org.","psl":"tldts-7.6.4"}
+  },
+  {
+    "name": "Dotted private registrable domain",
+    "input": {"op":"identity","kind":"domain","url":"https://docs.alice.github.io./"},
+    "expected": {"kind":"domain","host":"alice.github.io.","psl":"tldts-7.6.4"}
+  },
+  {
+    "name": "A dotted private suffix cannot become a domain",
+    "input": {"op":"identity","kind":"domain","url":"https://github.io./"},
+    "expected": {"error":"domain-unavailable"}
+  },
+  {
+    "name": "An arbitrary new domain uses the full suffix list",
+    "input": {"op":"identity","kind":"domain","url":"https://paper.example.org/notes"},
+    "expected": {"kind":"domain","host":"example.org","psl":"tldts-7.6.4"}
+  },
+  {
+    "name": "An IPv4 DNS root dot survives browser serialization",
+    "input": {"op":"identity","kind":"host","url":"http://127.0.0.1.:8080/"},
+    "expected": {"kind":"host","host":"127.0.0.1."}
+  },
+  {
+    "name": "IPv4-mapped IPv6 uses lowercase serialized address parts",
+    "input": {"op":"identity","kind":"host","url":"http://[::ffff:192.0.2.1]/"},
+    "expected": {"kind":"host","host":"[::ffff:c000:201]"}
+  },
+  {
+    "name": "IDNA-equivalent labels and root separator serialize together",
+    "input": {"op":"identity","kind":"host","url":"https://BÜCHER。de。/"},
+    "expected": {"kind":"host","host":"xn--bcher-kva.de."}
+  },
+  {
+    "name": "Raw octal authority is rejected before URL repair",
+    "input": {"op":"identity","kind":"host","url":"http://0177.0.0.1/p"},
+    "expected": {"error":"invalid-address"}
+  },
+  {
+    "name": "Raw hexadecimal authority is rejected before URL repair",
+    "input": {"op":"identity","kind":"host","url":"http://0x7f.0.0.1/p"},
+    "expected": {"error":"invalid-address"}
+  },
+  {
+    "name": "Raw abbreviated authority is rejected before URL repair",
+    "input": {"op":"identity","kind":"host","url":"http://127.1/p"},
+    "expected": {"error":"invalid-address"}
+  },
+  {
+    "name": "Raw integer authority is rejected before URL repair",
+    "input": {"op":"identity","kind":"host","url":"http://2130706433/p"},
+    "expected": {"error":"invalid-address"}
+  },
+  {
+    "name": "Raw rooted authority is rejected before URL repair",
+    "input": {"op":"identity","kind":"host","url":"http://0177.0.0.1./p"},
+    "expected": {"error":"invalid-address"}
+  },
+  {
+    "name": "Raw encoded authority is rejected before URL repair",
+    "input": {"op":"identity","kind":"host","url":"http://%31%32%37.0.0.1/p"},
+    "expected": {"error":"invalid-address"}
+  },
+  {
+    "name": "Raw credentials authority is rejected before URL repair",
+    "input": {"op":"identity","kind":"host","url":"http://username@example.com/p"},
+    "expected": {"error":"invalid-address"}
+  },
+  {
+    "name": "Raw emptyPort authority is rejected before URL repair",
+    "input": {"op":"identity","kind":"host","url":"http://example.com:/p"},
+    "expected": {"error":"invalid-address"}
+  },
+  {
+    "name": "Raw emptyLabel authority is rejected before URL repair",
+    "input": {"op":"identity","kind":"host","url":"http://example..com/p"},
+    "expected": {"error":"invalid-address"}
+  },
+  {
+    "name": "Dotted hostname excludes its undotted twin",
+    "input": {"op":"matches","scope":{"kind":"host","host":"www.example.com."},"url":"https://www.example.com/"},
+    "expected": false
+  },
+  {
+    "name": "Undotted hostname excludes its dotted twin",
+    "input": {"op":"matches","scope":{"kind":"host","host":"www.example.com"},"url":"https://www.example.com./"},
+    "expected": false
+  },
+  {
+    "name": "Dotted domain includes a rooted subdomain",
+    "input": {"op":"matches","scope":{"kind":"domain","host":"example.com.","psl":"tldts-7.6.4"},"url":"https://www.example.com./"},
+    "expected": true
+  },
+  {
+    "name": "Undotted domain excludes rooted subdomains",
+    "input": {"op":"matches","scope":{"kind":"domain","host":"example.com","psl":"tldts-7.6.4"},"url":"https://www.example.com./"},
+    "expected": false
+  },
+  {
+    "name": "Dotted domain excludes unrooted subdomains",
+    "input": {"op":"matches","scope":{"kind":"domain","host":"example.com.","psl":"tldts-7.6.4"},"url":"https://www.example.com/"},
+    "expected": false
+  },
+  {
+    "name": "Dotted page excludes unrooted URL",
+    "input": {"op":"matches","scope":{"kind":"page","host":"www.example.com.","path":"/docs"},"url":"https://www.example.com/docs"},
+    "expected": false
+  },
+  {
+    "name": "Dotted section matches the IDNA-equivalent rooted child",
+    "input": {"op":"matches","scope":{"kind":"section","host":"xn--bcher-kva.de.","path":"/docs"},"url":"https://BÜCHER.de./docs/intro"},
+    "expected": true
+  },
+  {
+    "name": "A dotted historical rule excludes undotted tenants",
+    "input": {"op":"matches","scope":{"kind":"domain","host":"alice.github.io.","psl":"tldts-6.1.86"},"url":"https://docs.alice.github.io/notes"},
+    "expected": false
+  },
+  {
+    "name": "Stable dotted historical domain migrates without dropping its dot",
+    "input": {"op":"migrate","scope":{"kind":"domain","host":"EXAMPLE.ORG.","psl":"tldts-6.1.86"}},
+    "expected": {"status":"migrated","scope":{"kind":"domain","host":"example.org.","psl":"tldts-7.6.4"}}
+  },
+  {
+    "name": "Dotted historical domain retains subtree quarantine",
+    "input": {"op":"migrate","scope":{"kind":"domain","host":"bytemark.co.uk.","psl":"tldts-6.1.86"}},
+    "expected": {"status":"quarantined","reason":"historical-subtree"}
+  },
+  {
+    "name": "Canonical rooted exact hostname remains rooted",
+    "input": {"op":"migrate","scope":{"kind":"host","host":"example.com."}},
+    "expected": {"status":"current","scope":{"kind":"host","host":"example.com."}}
+  },
+  {
+    "name": "Migrated IP aliases cannot change identity",
+    "input": {"op":"migrate","scope":{"kind":"host","host":"0177.0.0.1"}},
+    "expected": {"status":"quarantined","reason":"invalid-host"}
+  },
+  {
+    "name": "Malformed theme IDs cannot cross native storage",
+    "input": {"op":"migrate","scope":{"kind":"theme","themeID":"dusk\u0000extra"}},
+    "expected": {"status":"quarantined","reason":"invalid-scope"}
+  },
+  {
+    "name": "Discard keeps a newer saved warmth adjustment",
+    "input": {"op":"resolve","url":"https://www.example.com/docs/guides/intro","saved":{"revision":8,"records":[{"scope":{"kind":"host","host":"www.example.com"},"fields":{"link":"blue","theme":"ocean"}},{"scope":{"kind":"page","host":"www.example.com","path":"/docs/guides/intro"},"fields":{"link":"green"}},{"scope":{"kind":"domain","host":"example.com","psl":"tldts-7.6.4"},"fields":{"warmth":30}}]}},
+    "expected": {"revision":8,"appearance":{"theme":"ocean","mode":"palette","background":"#102030","text":"#e0f4ff","link":"green","brightness":100,"contrast":100,"saturation":100,"warmth":30,"imageDimming":0},"activation":"follow-system","useMyTheme":false,"sources":{"theme":{"kind":"host","host":"www.example.com"},"mode":{"kind":"theme","themeID":"ocean"},"background":{"kind":"theme","themeID":"ocean"},"text":{"kind":"theme","themeID":"ocean"},"link":{"kind":"page","host":"www.example.com","path":"/docs/guides/intro"},"brightness":{"kind":"theme","themeID":"ocean"},"contrast":{"kind":"theme","themeID":"ocean"},"saturation":{"kind":"theme","themeID":"ocean"},"warmth":{"kind":"domain","host":"example.com","psl":"tldts-7.6.4"},"imageDimming":{"kind":"theme","themeID":"ocean"},"activation":{"kind":"device"},"useMyTheme":{"kind":"global"}},"quarantined":[]}
+  },
+  {
+    "name": "Retargeting the yellow edit to the page shows yellow",
+    "input": {"op":"resolve","url":"https://www.example.com/docs/guides/intro","saved":{"revision":8,"records":[{"scope":{"kind":"host","host":"www.example.com"},"fields":{"link":"blue","theme":"ocean"}},{"scope":{"kind":"page","host":"www.example.com","path":"/docs/guides/intro"},"fields":{"link":"green"}},{"scope":{"kind":"domain","host":"example.com","psl":"tldts-7.6.4"},"fields":{"warmth":30}}]},"draft":{"scope":{"kind":"page","host":"www.example.com","path":"/docs/guides/intro"},"edits":{"link":"yellow"}}},
+    "expected": {"revision":8,"appearance":{"theme":"ocean","mode":"palette","background":"#102030","text":"#e0f4ff","link":"yellow","brightness":100,"contrast":100,"saturation":100,"warmth":30,"imageDimming":0},"activation":"follow-system","useMyTheme":false,"sources":{"theme":{"kind":"host","host":"www.example.com"},"mode":{"kind":"theme","themeID":"ocean"},"background":{"kind":"theme","themeID":"ocean"},"text":{"kind":"theme","themeID":"ocean"},"link":{"kind":"page","host":"www.example.com","path":"/docs/guides/intro"},"brightness":{"kind":"theme","themeID":"ocean"},"contrast":{"kind":"theme","themeID":"ocean"},"saturation":{"kind":"theme","themeID":"ocean"},"warmth":{"kind":"domain","host":"example.com","psl":"tldts-7.6.4"},"imageDimming":{"kind":"theme","themeID":"ocean"},"activation":{"kind":"device"},"useMyTheme":{"kind":"global"}},"quarantined":[]}
+  },
+  {
+    "name": "Previewing page Use Default shows the saved hostname link",
+    "input": {"op":"resolve","url":"https://www.example.com/docs/guides/intro","saved":{"revision":8,"records":[{"scope":{"kind":"host","host":"www.example.com"},"fields":{"link":"blue","theme":"ocean"}},{"scope":{"kind":"page","host":"www.example.com","path":"/docs/guides/intro"},"fields":{"link":"green"}},{"scope":{"kind":"domain","host":"example.com","psl":"tldts-7.6.4"},"fields":{"warmth":30}}]},"draft":{"scope":{"kind":"page","host":"www.example.com","path":"/docs/guides/intro"},"edits":{"link":null}}},
+    "expected": {"revision":8,"appearance":{"theme":"ocean","mode":"palette","background":"#102030","text":"#e0f4ff","link":"blue","brightness":100,"contrast":100,"saturation":100,"warmth":30,"imageDimming":0},"activation":"follow-system","useMyTheme":false,"sources":{"theme":{"kind":"host","host":"www.example.com"},"mode":{"kind":"theme","themeID":"ocean"},"background":{"kind":"theme","themeID":"ocean"},"text":{"kind":"theme","themeID":"ocean"},"link":{"kind":"host","host":"www.example.com"},"brightness":{"kind":"theme","themeID":"ocean"},"contrast":{"kind":"theme","themeID":"ocean"},"saturation":{"kind":"theme","themeID":"ocean"},"warmth":{"kind":"domain","host":"example.com","psl":"tldts-7.6.4"},"imageDimming":{"kind":"theme","themeID":"ocean"},"activation":{"kind":"device"},"useMyTheme":{"kind":"global"}},"quarantined":[]}
+  },
+  {
+    "name": "Theme choice, both matching sections and activation have independent sources",
+    "input": {"op":"resolve","url":"https://www.example.com/docs/guides/intro","saved":{"revision":11,"records":[{"scope":{"kind":"page","host":"www.example.com","path":"/docs/guides/intro"},"fields":{"theme":"ocean","brightness":73}},{"scope":{"kind":"section","host":"www.example.com","path":"/docs/guides"},"fields":{"text":"ivory"}},{"scope":{"kind":"domain","host":"example.com","psl":"tldts-7.6.4"},"fields":{"link":"green","useMyTheme":true}},{"scope":{"kind":"section","host":"www.example.com","path":"/docs"},"fields":{"contrast":112}},{"scope":{"kind":"device"},"fields":{"activation":"off"}}]}},
+    "expected": {"revision":11,"appearance":{"theme":"ocean","mode":"palette","background":"#102030","text":"ivory","link":"green","brightness":73,"contrast":112,"saturation":100,"warmth":0,"imageDimming":0},"activation":"off","useMyTheme":true,"sources":{"theme":{"kind":"page","host":"www.example.com","path":"/docs/guides/intro"},"mode":{"kind":"theme","themeID":"ocean"},"background":{"kind":"theme","themeID":"ocean"},"text":{"kind":"section","host":"www.example.com","path":"/docs/guides"},"link":{"kind":"domain","host":"example.com","psl":"tldts-7.6.4"},"brightness":{"kind":"page","host":"www.example.com","path":"/docs/guides/intro"},"contrast":{"kind":"section","host":"www.example.com","path":"/docs"},"saturation":{"kind":"theme","themeID":"ocean"},"warmth":{"kind":"theme","themeID":"ocean"},"imageDimming":{"kind":"theme","themeID":"ocean"},"activation":{"kind":"device"},"useMyTheme":{"kind":"domain","host":"example.com","psl":"tldts-7.6.4"}},"quarantined":[]}
+  },
+  {
+    "name": "Chosen replacement chain wins over a stale copy of a deleted theme",
+    "input": {"op":"recovery","url":"https://www.example.com/docs/guides/intro","saved":{"revision":9,"records":[{"scope":{"kind":"global"},"fields":{"theme":"retired"}},{"scope":{"kind":"theme","themeID":"retired"},"fields":{"link":"old"}},{"scope":{"kind":"page","host":"www.example.com","path":"/docs/guides/intro"},"fields":{"link":"green"}}],"replacements":{"retired":"also-deleted","also-deleted":"ocean"}}},
+    "expected": {"theme":"ocean","unmodifiedBuiltIn":false,"overrides":[{"field":"link","owners":[{"scope":{"kind":"page","host":"www.example.com","path":"/docs/guides/intro"},"value":"green","affects":"this-page"}],"themeValue":"#62d2ed"}]}
+  },
+  {
+    "name": "Missing narrow replacement restores the broader selected theme",
+    "input": {"op":"recovery","url":"https://www.example.com/docs/guides/intro","saved":{"revision":10,"records":[{"scope":{"kind":"global"},"fields":{"theme":"ocean"}},{"scope":{"kind":"page","host":"www.example.com","path":"/docs/guides/intro"},"fields":{"theme":"gone"}}],"replacements":{"gone":"missing"}}},
+    "expected": {"theme":"ocean","unmodifiedBuiltIn":true,"overrides":[]}
+  },
+  {
+    "name": "An unsaved removal cannot hide an owning scope in guided recovery",
+    "input": {"op":"recovery","url":"https://www.example.com/docs/guides/intro","saved":{"revision":3,"records":[{"scope":{"kind":"domain","host":"example.com","psl":"tldts-7.6.4"},"fields":{"link":"green"}}]},"draft":{"scope":{"kind":"domain","host":"example.com","psl":"tldts-7.6.4"},"edits":{"link":null}}},
+    "expected": {"theme":"graphite","unmodifiedBuiltIn":false,"overrides":[{"field":"link","owners":[{"scope":{"kind":"domain","host":"example.com","psl":"tldts-7.6.4"},"value":"green","affects":"domain-and-subdomains"}],"themeValue":"#90bfff"}]}
+  }
+]

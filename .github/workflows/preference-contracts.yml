@@ -1,0 +1,82 @@
+name: Preference contracts
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    outputs:
+      resolver_sha256: ${{ steps.digest.outputs.sha256 }}
+    defaults:
+      run:
+        working-directory: Experiments/PreferenceContracts/Web
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '26'
+          cache: npm
+          cache-dependency-path: Experiments/PreferenceContracts/Web/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm run coverage
+      - name: Record the resolver evaluated by Node
+        id: digest
+        run: echo "sha256=$(sha256sum dist/resolver.js | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+  native:
+    needs: web
+    runs-on: xcode-27
+    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '26'
+          cache: npm
+          cache-dependency-path: Experiments/PreferenceContracts/Web/package-lock.json
+      - name: Build the resolver used by both clients
+        working-directory: Experiments/PreferenceContracts/Web
+        env:
+          NODE_RESOLVER_SHA256: ${{ needs.web.outputs.resolver_sha256 }}
+        run: |
+          npm ci
+          npm run build
+          printf '%s  dist/resolver.js\n' "$NODE_RESOLVER_SHA256" | shasum -a 256 -c -
+          node --test tests/resolver.test.mjs
+      - name: Build the native store and writer
+        working-directory: Experiments/PreferenceContracts
+        run: |
+          xcodebuild -version
+          swift --version
+          swift build --disable-automatic-resolution
+      - name: Test the store, native WebKit and editor
+        working-directory: Experiments/PreferenceContracts
+        run: swift test --disable-automatic-resolution --enable-code-coverage
+      - name: Exercise popup commands with the Swift writer
+        working-directory: Experiments/PreferenceContracts
+        run: node --test Integration/popup-store.test.mjs
+      - name: Report first-party Swift coverage
+        working-directory: Experiments/PreferenceContracts
+        run: bash report-coverage.sh
+
+  swift-lint:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Bootstrap pinned lint tools
+        run: Scripts/swift-tools.sh bootstrap
+      - run: Scripts/swift-tools.sh lint
