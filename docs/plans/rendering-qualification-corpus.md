@@ -1,18 +1,20 @@
 # Rendering qualification corpus proposal
 
-**Status:** C–E corpus proposal for owner review. The proposed size remains 50 sites. Entries are candidates, not a frozen or owner-approved corpus; no candidate has been qualified.
+**Status:** The owner approved corpus v1 with 50 sites, the en-US/United States locale, logged-out workflows, and versioned equivalent-coverage replacement rules. The roster does not mean that every site is currently accessible or qualified. The reserve mappings below preserve category coverage; they do not replace or erase a case result.
 
-## 1. Proposed locale and run conditions
+## 1. Approved corpus and run conditions
 
-Propose one public-site locale and region for comparable captures: locale en-US, region United States, with America/Los_Angeles recorded as the local time zone when a page or schedule depends on time. This is a proposal for checkpoint F, not an accepted owner decision.
+Use the owner-approved public-site locale en-US and region United States. Record America/Los_Angeles when local time can affect a page or scheduled behavior.
 
-Run logged out, without personal browsing data, and without creating or changing accounts. Keep the same browser/device region and locale for paired observations. Record the exact final URL, date, page title or visible landmark, consent state, site theme, settings, viewport, zoom, and cache/network condition. Do not bypass an access control, paywall, consent choice, or regional restriction.
+Run logged out, without personal browsing data and without creating or changing accounts. Keep the locale, region, device, and browser build fixed within each pair. Record the final URL, date, page title or visible landmark, consent state, site theme, settings, viewport, zoom, and cache/network condition. Do not bypass access controls, paywalls, consent choices, or regional restrictions.
 
-The entries below are live public pages, so they can change between runs. For a changing feed or data view, record the exact item, timestamp, route, and visible state used for the paired comparison. If a page is unavailable, requires sign-in, changes materially, or cannot be returned to the same state, mark that case NOT_RUN or record a deviation. Do not replace a case after seeing a result.
+The sites are live and may change. For a changing feed or data view, record the exact item, timestamp, route, and visible state in both arms. If a page is blocked, requires sign-in, changes materially, or cannot be returned to the recorded state, preserve the original case as NOT_RUN or record the deviation. Use only a predeclared reserve for an access or availability limitation, and retain the original disposition.
 
-Anonymous public-page spot checks inform candidate selection; they are not Safari-extension qualification. The browser and OS build were not recorded, so repeat these observations in the pinned qualification environment before relying on them. On 2026-12-05, Wikipedia's Color vision page showed its Appearance control while signed out; selecting Dark visibly changed the page palette, and selecting Light restored it. An independent anonymous check of [Wikipedia's pinned Pizza revision](https://en.wikipedia.org/w/index.php?title=Pizza&oldid=1387307227) also selected the site's Dark control and observed a dark page background. MDN's input reference exposed a Light/Dark control and changed its page theme when Dark was selected. DuckDuckGo's public results page at a dark-theme URL rendered a dark background with a Themes control. These are actual site behaviors, not conclusions from theme documentation.
+Anonymous public-page spot checks support case selection only; they are not Safari-extension qualification. The browser and OS build were not recorded. On 2026-12-05, the pinned Wikipedia Pizza revision and MDN input reference visibly changed to their site-owned Dark appearances after selecting Dark through each page's own control, without signing in. DuckDuckGo's listed dark-theme URL rendered a dark search interface and controls, but the result list was not visibly populated in the capture. These observations come from rendered pages, not theme-setting documentation. The visual checks were not retained as screenshot artifacts. Repeat them in the pinned qualification environment before relying on them.
 
-The same spot checks found public Amazon product results while signed out, a Bing results page with its search field, and the W3Schools Tryit example with a nested YouTube player titled “Bohemian Rhapsody | Muppet Music Video | Muppets” and a Play video control. A Google Search request returned a 429 page; Walmart showed a robot challenge; eBay returned 403; and Reddit showed a CAPTCHA. Do not bypass these controls. If they persist in qualification, record the affected case NOT_RUN and do not count the blocked page as anonymous coverage. None of these observations establishes extension transformation quality or Safari frame authorization.
+The same anonymous checks found public Amazon product results and Bing search results. Google Search returned 429, eBay returned 403, Walmart showed a robot challenge, and Reddit showed a CAPTCHA. Do not bypass these controls. If a block persists at preflight, preserve the original case as NOT_RUN and use only its listed reserve for supplemental coverage. A public check of W3Schools S39 visibly showed the example with its embedded YouTube thumbnail and player controls on 2026-12-05; playback was left stopped. This confirms a public embed for browsing context only, not Safari frame eligibility, permission, transport, or extension behavior.
+
+An anonymous public fetch on 2026-12-05 opened Target's coffee results and Hacker News' front page. The current fetch could not verify Etsy's search page; treat Etsy as a reserve candidate and check it at preflight. These observations are availability checks only, not Safari qualification or evidence that a page will remain accessible.
 
 ## 2. Candidate sites
 
@@ -20,12 +22,12 @@ Tags name the behavior to inspect; they do not claim that the page passed or eve
 
 | ID | Site and candidate page | Proposed path through the page | Coverage tags |
 |---|---|---|---|
-| S01 | [Wikipedia — Pizza, pinned revision](https://en.wikipedia.org/w/index.php?title=Pizza&oldid=1387307227) | Read the lead, open one identified illustration, follow a section anchor, return, and compare the site-owned Light and Dark appearance settings while logged out. | Everyday article, navigation, image, anonymous native-dark behavior observed |
+| S01 | [Wikipedia — Pizza, pinned revision](https://en.wikipedia.org/w/index.php?title=Pizza&oldid=1387307227) | Read the lead, open one identified illustration, follow a section anchor, return, and compare the site-owned Light and Dark appearance settings while logged out. | Everyday article, navigation, image; Dark appearance visibly confirmed anonymously on 2026-12-05 |
 | S02 | [Encyclopaedia Britannica — Color vision](https://www.britannica.com/science/color-vision) | Read the introduction, follow an in-page heading, and inspect the article image and links without signing in. | Article, image, access-wall risk |
 | S03 | [The Guardian — World](https://www.theguardian.com/world) | Record one visible lead story, open it, follow an in-article link, and return to the same recorded URL. | Editorial, dynamic feed, navigation |
 | S04 | [NPR — News](https://www.npr.org/sections/news/) | Open a recorded story, inspect its text and any embedded media, then return to the section. | Editorial, media, dynamic feed |
 | S05 | [CBC — News](https://www.cbc.ca/news) | Open a recorded story, scroll through the article, and inspect its page controls and embedded media. | Editorial, dynamic feed, media |
-| S06 | [MDN — HTML input element](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/input) | Compare the site-owned Light and Dark appearance settings, navigate to the input-types table, and keyboard-focus a control or link. | Documentation, forms, controls, focus, anonymous native-dark behavior observed |
+| S06 | [MDN — HTML input element](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/input) | Compare the site-owned Light and Dark appearance settings, navigate to the input-types table, and keyboard-focus a control or link. | Documentation, forms, controls, focus; Dark appearance visibly confirmed anonymously on 2026-12-05 |
 | S07 | [W3C WAI — Forms tutorials](https://www.w3.org/WAI/tutorials/forms/) | Open a form tutorial, follow its example links, and inspect labels, instructions, and controls. | Documentation, forms, accessibility |
 | S08 | [Python documentation — Data structures](https://docs.python.org/3/tutorial/datastructures.html) | Use the table of contents, inspect a code block, and follow a section link. | Documentation, code, navigation |
 | S09 | [The Rust Programming Language — Ownership](https://doc.rust-lang.org/book/ch04-00-understanding-ownership.html) | Follow a section anchor and inspect syntax-highlighted examples and in-page navigation. | Documentation, code, controls |
@@ -39,7 +41,7 @@ Tags name the behavior to inspect; they do not claim that the page passed or eve
 | S17 | [Google Maps — Central London](https://www.google.com/maps/@51.5074,-0.1278,15z) | Record the visible map state, zoom once, use a map control, and return to the recorded center and zoom. | Map, dynamic application, controls |
 | S18 | [Google Search — coffee](https://www.google.com/search?q=coffee) | Record the query and visible result landmarks if the public page loads; do not dismiss or bypass an access challenge. | Mainstream search, dynamic results, anonymous-access risk observed |
 | S19 | [Bing Search — weather today](https://www.bing.com/search?q=weather+today) | Record the query and visible result landmarks; open one result and return to the same results page. | Mainstream search, dynamic results, anonymous results observed |
-| S20 | [DuckDuckGo — privacy, dark theme](https://duckduckgo.com/?q=privacy&kae=d) | Record the query and rendered theme, inspect the public results, and return to the same page. | Mainstream search, dynamic results, anonymous native-dark behavior observed |
+| S20 | [DuckDuckGo — privacy, dark theme](https://duckduckgo.com/?q=privacy&kae=d) | Record the query and rendered theme, inspect the public results, and return to the same page. | Mainstream search, dynamic results; anonymous dark interface confirmed on 2026-12-05; result list must be checked at preflight |
 | S21 | [YouTube — public video](https://www.youtube.com/watch?v=dQw4w9WgXcQ) | Inspect the player and media, play and pause, and record whether a site-owned dark theme is available without signing in. | Video, controls, preserved media, native-theme candidate |
 | S22 | [Vimeo — Staff picks](https://vimeo.com/channels/staffpicks) | Open a recorded public video, inspect its player, play/pause if available, and return to the channel. | Video, controls, preserved media, dynamic feed |
 | S23 | [Wikimedia Commons — Wikimedia logo SVG](https://commons.wikimedia.org/wiki/File:Wikimedia-logo.svg) | Open the file page, inspect the rendered vector and metadata, and follow one image-page control. | SVG, image, controls |
@@ -71,11 +73,11 @@ Tags name the behavior to inspect; they do not claim that the page passed or eve
 | S49 | [Internet Archive — Prelinger collection](https://archive.org/details/prelinger) | Open a recorded public item, inspect media and metadata controls, and play only if freely available. | Media, video, controls, access-wall risk |
 | S50 | [Open Library — Sherlock Holmes search](https://openlibrary.org/search?q=Sherlock%20Holmes) | Record a result, open its book page, inspect cover and metadata, and return to the same search. | Library catalog, forms, images, dynamic results |
 
-## 3. Proposed balance and coverage
+## 3. Approved coverage profile and reserves
 
-The revised 50-site proposal retains two map cases, one scientific-data chart, and one government information page. It replaces several overlapping map, government, and scientific-data entries with three search engines, three large retailers including Amazon, and five everyday browsing tasks. The distribution is a proposal, not a claim that these services are stable, accessible, or suitable on every supported build.
+The owner-approved 50-site roster retains two map cases, one scientific-data chart, and one government information page. It reduces duplication in those groups in favor of mainstream search, commerce, and everyday browsing, including Amazon. This describes the intended coverage mix; it does not claim population representativeness or current availability on every build.
 
-| Candidate group | Proposed cases |
+| Candidate group | Cases |
 |---|---|
 | Search | S18–S20 |
 | Commerce | S11–S15, S27–S28 |
@@ -83,10 +85,25 @@ The revised 50-site proposal retains two map cases, one scientific-data chart, a
 | Government information | S36 |
 | Scientific-data chart | S26 |
 | Everyday browsing | S29–S30, S32, S37–S38 |
-| Public native-dark behavior observed | S01, S06, S20 |
+| Site-owned native-dark behavior observed | S01, S06, S20 |
 | Public embedded content observed | S39 |
 
-The public corpus samples common page types and interactions. Deterministic fixtures remain necessary for exact states that live sites cannot reliably provide.
+The public corpus samples common page types and interactions. Deterministic fixtures provide controlled states that live sites cannot hold stable.
+
+### Access-restricted case reserves
+
+Use these predeclared, within-roster reserve mappings only when the original page is blocked or unavailable before measurement. Keep the original case and its NOT_RUN disposition. Run the reserve under its own corpus ID and report it as supplemental category coverage; it does not turn the original into a pass or remove a recorded failure.
+
+| Original case | Reserve already in corpus v1 | Coverage retained and limitation |
+|---|---|---|
+| S18 Google Search | S19 Bing Search or S20 DuckDuckGo | Mainstream public search results. If a reserve is already in the selected workload, report that one run once; do not double-count it. |
+| S15 eBay | S14 Etsy | Public marketplace listings and controls. Etsy access was not verified by the current anonymous fetch; check it at preflight. If both pages are blocked, preserve the marketplace gap as NOT_RUN. |
+| S27 Walmart | S28 Target | Mainstream retailer search and product details. An anonymous fetch displayed filters and product listings on Target's coffee results page on 2026-12-05. This is not Safari qualification. |
+| S34 Reddit | S33 Hacker News | Public discussion feed and thread navigation. An anonymous fetch displayed the Hacker News front page on 2026-12-05. It does not cover Reddit-specific social or personalization behavior. |
+
+Do not select a reserve because its performance result is better. If the reserve is also blocked, or does not preserve the required behavior, record the coverage gap and ask the owner before adding a site or changing corpus v1.
+
+The corpus samples common page types and interactions. Deterministic fixtures provide controlled states that live sites cannot hold stable.
 
 | Fixture | Proposed family |
 |---|---|
@@ -97,7 +114,7 @@ The public corpus samples common page types and interactions. Deterministic fixt
 | F05 | Preference inheritance, site overrides, preview eligibility, Use My Theme, and discard or recovery. |
 | F06 | Product-controlled roles, states, focus, contrast, and accessible recovery. |
 
-These family names describe proposed coverage. They do not claim that fixtures exist or have run.
+These fixture-family names describe required coverage. They do not claim that fixtures have been implemented or run.
 
 | Requirement family | Candidate coverage | Fixture family |
 |---|---|---|
@@ -120,12 +137,14 @@ The existing [Issue #4 comparison protocol](rendering-comparison-protocol.md) an
 
 ## 4. Corpus handling rules
 
-1. Keep one frozen locale and region for the entire run. Record site-specific language or region settings if a page overrides the browser preference.
-2. Pair extension-off and candidate observations on the same recorded URL and visible state. Do not compare different headlines, map layers, chart ranges, or product selections.
-3. Preserve an extension-off reference to separate existing site defects from candidate regressions.
-4. Record site version or revision when available. For live content, record the title, publication/data timestamp, exact route, and visible landmark.
-5. Keep public-site compatibility observations separate from deterministic performance samples. A live page is not a stable replacement for a controlled fixture.
-6. Do not enter credentials, purchase data, personal content, or account settings. If a required interaction is behind sign-in or a paywall, record the limitation and leave it NOT_RUN.
-7. At checkpoint F, approve and freeze a versioned corpus manifest before qualification. Record the version, page IDs, exact routes, locale/region, weights, coverage tags, and reserve cases in that manifest.
-8. After freeze, changes apply only to a new corpus version. A one-for-one replacement with equivalent coverage increments the minor version; a change to coverage, weights, or acceptance scope increments the major version. The owner must approve the reason, old-to-new mapping, and new version before a replacement is exercised.
-9. Preserve every version and every case result, including FAIL, INCONCLUSIVE, and NOT_RUN with its reason. A site that becomes unavailable remains in its original version with its recorded disposition; a later version may add a replacement only for a documented reason independent of the result. Never substitute a passing case to erase or relabel a failure. A prior FAIL remains failed until the defect is corrected and the applicable failed condition is requalified; a new corpus version alone cannot turn it into PASS.
+1. Keep the approved en-US/United States locale and the same device region throughout each paired run. Record America/Los_Angeles when behavior depends on local time.
+2. Pair extension-off and candidate observations on the same exact URL, visible state, consent choice, and content landmark. Do not compare different headlines, map layers, chart ranges, or product selections.
+3. Preserve an extension-off reference so existing site behavior can be separated from candidate-associated changes.
+4. Record a page revision when available. For live content, record its title, publication or data timestamp, exact route, and visible landmark before collecting measurements.
+5. Keep public-site compatibility observations separate from deterministic controls. A live page is not a substitute for a fixture state it cannot reproduce.
+6. Do not enter credentials, purchase data, personal content, or account settings. If a required interaction is behind sign-in or a paywall, record the limitation and leave the case NOT_RUN.
+7. Corpus v1 and the equivalent-coverage versioning process are owner-approved. Record the corpus version, page IDs, exact routes, locale/region, coverage tags, and reserve mapping with each run.
+8. A one-for-one replacement with equivalent coverage increments the minor version. A change to coverage, weights, or acceptance scope increments the major version. Obtain owner approval of the reason, old-to-new mapping, and new version before exercising a replacement.
+9. Preserve every version and every case result, including FAIL, INCONCLUSIVE, and NOT_RUN with its reason. A newly unavailable site remains in its original version with its recorded disposition. A later version may add a replacement for a documented access or availability reason, never to improve a result.
+10. Never replace a correctness or performance failure with a reserve. Keep the original failure until the defect is corrected and the applicable failed condition is requalified; a corpus-version change cannot convert it to PASS.
+11. Finite-workload qualification uses its named cases and requires no statistical corpus weights. Use weights only for a separately justified population study, with the target population and weights approved before sampling.
