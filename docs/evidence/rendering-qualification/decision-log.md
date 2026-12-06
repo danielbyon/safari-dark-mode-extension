@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Issue | [#8 — Establish competitive rendering qualification and release gates](https://github.com/danielbyon/safari-dark-mode-extension/issues/8) |
-| Status | A–B published; checkpoint F froze protocol v1.0 on 2026-12-05; checkpoint G validation and draft-PR publication are in progress. Numerical budgets, calibration, integrated qualification, and confirmation remain NOT_RUN. |
+| Status | A–B published; checkpoint F froze protocol v1.0 on 2026-12-05; draft PR #22 remains open for owner readiness review. This correction clarifies T7 execution, the cleanup oracle, mobile energy input, and current-state reconciliation. Numerical budgets, calibration, integrated qualification, and confirmation remain NOT_RUN. |
 | Updated | 2026-12-05 |
 
 This log records execution identity, evidence disposition, and unresolved owner decisions. It separates observed state from proposals and preserves the outcomes recorded by earlier issues.
@@ -64,7 +64,7 @@ The following values appeared in an earlier draft and were explicitly rejected o
 | Post-disable CPU | At most 0.1 incremental CPU-seconds per 60 seconds, approximately 0.17% of one core. |
 | Peak process footprint | At most 25 MiB above extension-off. |
 | Settled process footprint | At most 20 MiB above extension-off after 10 minutes idle. |
-| Live renderer allocations | At most 5 MiB above extension-off within 60 seconds after three enable/disable cycles. Zero reachable detached renderer roots and exact restoration remain correctness requirements. |
+| Live renderer allocations | The proposed 5 MiB limit is rejected. The separate correctness oracle requires zero unintended renderer-owned retention of detached elements otherwise unreachable by the website, while preserving legitimate website-owned references and exact restoration required by #17. |
 | Active energy | At most 5% increase in a selected energy/power measure over a 10-minute paired trace. |
 | Idle energy | At most 2% increase over a 10-minute paired trace. |
 | Input response | P95 at most 100 ms, with no controlled sample above 200 ms. |
@@ -100,7 +100,7 @@ Other transferred evidence remains unchanged:
 | Tier 0 routine controls | Run F03–F06 once each in extension-off and candidate-on arms from the same reset state; check each arm against its fixture oracle. Four paired smoke runs are estimated at about 10 minutes per platform/configuration. No performance claim. | Frozen controls-only regression tier; not run. Estimate excludes setup and analysis. |
 | Tier 1 finite workloads | Ten unique cases: S01, S13, S18, S27, S30, S31, S34, S39, F01, and F02. Eight public pages exercise active transformations; two deterministic fixtures supplement them. Three paired cold and three paired warm blocks per case; n=3 is descriptive only. | Frozen workload; all runs remain NOT_RUN. No population or statistical claim. |
 | Native-dark preservation | S06 MDN and S20 DuckDuckGo are separate from Tier 1; the S20 dark interface was observed but its result list was blank. | Preservation is a correctness observation, not an active-rendering performance sample. S20 search-content behavior remains NOT_RUN. |
-| Energy and cleanup windows | Run three matched cycles on the pinned S01 Wikipedia revision in site-owned Light, in active–idle, idle–active, active–idle order. Repeat the frozen 60-second keyboard-action script during each 10-minute active window. Each cycle has one 25-minute extension-off/candidate pair per condition (10 minutes per arm plus five minutes for reset and stabilization), for six energy pairs and 150 minutes total. Repeat the fixed F02 enable/disable cleanup sequence in three separate pairs. | Frozen methods; energy and cleanup measurements remain NOT_RUN. S01 is one site case, not an additional sample. |
+| Energy and cleanup windows | Run three matched cycles on the pinned S01 Wikipedia revision in site-owned Light, in active–idle, idle–active, active–idle order. Repeat the frozen 60-second action script during each active window, using keyboard input on macOS and the mapped touch sequence on iPhone/iPad; match input method, timing, and gestures across paired arms. Each cycle has one 25-minute extension-off/candidate pair per condition (10 minutes per arm plus five minutes for reset and stabilization), for six energy pairs and 150 minutes total. Repeat the fixed F02 enable/disable cleanup sequence in three separate pairs. | Frozen methods; energy and cleanup measurements remain NOT_RUN. S01 is one site case, not an additional sample. |
 | Instruments and attribution | Use Safari Web Inspector and Instruments; Activity Monitor and powermetrics for macOS context; physical-device Web Inspector/Instruments and Power Profiler where supported, with Energy Log where exposed by the selected OS/Xcode. Map Safari UI, WebContent, extension/background, and helper processes without double-counting. | Documentation reviewed; no candidate trace or calibration exists. Relative energy scores remain diagnostic unless validated against the intended energy quantity. |
 | Instrument characterization | Ten matched blocks per selected instrument-condition pair are a ceiling, not a minimum. The 10 h 10 min scenario covers one primary instrument for each of five named pairs; separately calibrated alternatives and channels add work at the stated rates. | Calibration is NOT_RUN. Stop earlier when adequate capture limits are documented; no instrument or product pass/fail threshold is frozen. |
 | Expanded statistical work | Use only for an owner-justified question. Keep cold/warm strata separate; approve the target population and weights for population inference. Keep fixed sample sizes and uncertainty methods; no optional stopping. | Bounded sampling design remains available. No sample has been collected and no confidence is claimed from Tier 0/1. |
@@ -118,7 +118,7 @@ Other transferred evidence remains unchanged:
 | Instrument adequacy | No integrated calibration. Ten blocks per selected instrument-condition pair are a ceiling, not a required sample count. | Issue #12 records capture overhead, resolution, repeatability, attribution, and uncertainty proportionately; unavailable measures remain INCONCLUSIVE/NOT_RUN. |
 | Tier 2 statistical question | Not required for finite qualification. | Request a specific population or uncertainty question before approving weights or expanded sampling. |
 | Platform configurations | No OS floor selected. | Issue #9 recommends floors; qualify the selected minimum and representative current configurations if distinct. |
-| Issue contracts | Current #8, #9, and #12 bodies were retrieved through the danielbyon GitHub connection on 2026-12-05 at 22:06:42Z, 22:06:44Z, and 22:06:46Z. They reflect measurement-first ownership and separate confirmation. | No tracker amendment was made. Reconcile the shared T6/T7 and integrated-qualification rows after coordination with #6/#7. |
+| Issue contracts | Current #8, #9, and #12 bodies were rechecked read-only; their last-updated times remain 2026-12-05 22:06:42Z, 22:06:44Z, and 22:06:46Z. They retain measurement-first ownership and separate confirmation. | The T6/T7 and integrated-qualification rows are reconciled in this document. #7 confirmed its shared-file changes are limited to the T5 row and adjacent note, outside the #8 sections. No issue body was edited. |
 
 ## 7. GitHub issue contract reconciliation
 
@@ -127,8 +127,8 @@ Current bodies were fetched read-only from the `danielbyon/safari-dark-mode-exte
 | Issue | Current contract recorded for the maintained plan | Body last updated |
 |---|---|---|
 | #8 | Owns the corpus, frozen measurement protocol, and independent correctness gates. The transfer changes budget timing and ownership, not mandatory requirements. Preserve historical failures, NOT_RUN, and UNVERIFIED results. Issue #12 owns remaining integrated characterization, budget approval/freeze, and separate confirmation. | 2026-12-05 22:06:42Z |
-| #9 | Use the frozen #8 method to inform floor recommendations. Numerical budgets are not a prerequisite to investigate candidate floors; record observed performance without claiming a pass. No OS floor is selected here. | 2026-12-05 22:06:44Z |
-| #12 | Characterize the integrated candidate without predetermined numeric pass/fail limits; derive evidence-backed budgets, obtain owner approval and freeze them, then collect separate confirmatory results. Preserve mandatory gates and unavailable evidence. | 2026-12-05 22:06:46Z |
+| #9 | At proposed floors, execute applicable capability and bounded performance controls using the candidate implementation available, validate actual Safari, and record limitations. T7 does not require completed production renderer implementation or the complete integrated Tier 1 suite. No OS floor is selected here. | 2026-12-05 22:06:44Z |
+| #12 | Run full integrated characterization and confirmation. Characterize without predetermined numerical pass/fail limits; derive evidence-backed budgets, obtain owner approval and freeze them before collecting separate confirmatory results. Preserve mandatory gates and unavailable evidence. | 2026-12-05 22:06:46Z |
 
 ## 8. Checkpoint status
 
@@ -137,4 +137,4 @@ Current bodies were fetched read-only from the `danielbyon/safari-dark-mode-exte
 | A–B: requirements reconciliation and corpus v1 | Published as commit c6d484e201790906b5578eefb135060c94e5675f (tree 55898e62081b2975ed81a8406b6f0a4d17fce99f) on codex/issue-8-release-qualification; owner decisions are recorded above. |
 | C–E: measurement, budgets, severity, accessibility, lifecycle, security, and validation traceability | Published in commit 8a0aaf97f1baae2a659fd0ee98bc13199f631f80. Existing historical evidence and NOT_RUN/UNVERIFIED dispositions are retained. |
 | F: owner approval and protocol freeze | Complete: protocol v1.0 frozen on 2026-12-05 under the owner instruction. No numerical budget or qualification result was approved. |
-| G: final validation and PR | In progress: validate and independently review the cumulative candidate, publish a draft PR, then record hosted CI and final candidate identity. |
+| G: final validation and PR | Published as draft PR #22; this candidate includes the bounded correction set and awaits owner readiness review. The final handoff records candidate identity, independent review, validation, and hosted CI status. |
