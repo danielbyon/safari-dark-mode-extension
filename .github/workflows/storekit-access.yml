@@ -41,6 +41,9 @@ jobs:
           ARCHS=arm64
           ONLY_ACTIVE_ARCH=YES
           CODE_SIGNING_ALLOWED=NO
+      - name: Install browser integration dependencies
+        working-directory: Experiments/PreferenceContracts/Web
+        run: npm ci
       - name: Test the existing browser access boundary
         run: node --test Integration/permanent-access.test.mjs
       - name: Report first-party Swift coverage
