@@ -4,6 +4,8 @@
 
 **OBSERVED:** This work uses worktree `/Users/daniel/.codex/worktrees/issue-7-storekit-access/safari-dark-mode-extension`, branch `codex/issue-7-storekit-access`, from baseline `4bc338c778220ac56b64b9fe75117d3867e6bf00`. The pinned process policy is release `2026.11.27`, revision `a536fa90a473c346ac5df8b12125a6d2e877ee78`.
 
+The current candidate's first-party and PAC/TAC dispositions are in the [T5 qualification matrix](issue-7-t5-qualification.md). Host runs below remain historical evidence.
+
 **OBSERVED:** The candidate adds a sibling Swift package, an isolated macOS test host, a local `.storekit` catalog, a browser integration test, a coverage script, and a dedicated workflow. It also updates the existing PreferenceContracts browser access consumer and its tests. It does not change the PreferenceContracts Swift package or its workflow, a production app project, native messaging, production signing, App Groups, or App Store Connect.
 
 **COORDINATED (2026-12-06):** PR #21 is merged at `f0482b1`; PR #22's merge `418519a` is in its history. The Issue #7 branch merges current `origin/main` at `f0482b1`. Issue #7 keeps its separate StoreKit package and workflow and edits only its T5 and evidence text in `technical-feasibility.md`.
@@ -105,7 +107,9 @@ The experiment models these rules:
 
 **NOT_RUN:** This package has no product UI or containing app. Preservation of configuration, sample preview, support, and restore availability is a contract boundary only; it has not been demonstrated in an integrated app.
 
-## 8. PAC and TAC evidence
+## 8. Previous PAC and TAC dispositions
+
+The following table preserves the pre-correction status. The [current candidate matrix](issue-7-t5-qualification.md) supersedes it.
 
 | Contract | Result | Evidence |
 | --- | --- | --- |
@@ -176,7 +180,9 @@ The experiment models these rules:
 
 **NOT_RUN:** Sandbox purchases, Family Sharing accounts, production grace-period settings, physical-device tests, network-disabled process-restart recovery, Safari native-handler lifecycle tests, and actual webpage-effect restoration.
 
-## 10. Qualification blockers and next evidence
+## 10. Historical qualification blockers and next evidence
+
+These items preserve the original investigation's open questions. The [current candidate matrix](issue-7-t5-qualification.md) records their present disposition.
 
 1. The version 2 validity payload remains approved; the current candidate wraps it in a correlated version 3 message. The containing app still has no native message handler that publishes verified StoreKit state or echoes request IDs to Safari.
 2. The owner selected option C: after process or handler recreation, require verified current StoreKit evidence and allow StoreKit's local cache to satisfy the read without network access or routine `AppStore.sync()`. Persisted positive ledger rows cannot grant access by themselves. Service-object recovery passed in hosted runs `47599608563` and `47632403768` under normal network conditions; other host attempts were inconsistent, and the latest local attempt failed before service recreation because `Transaction.currentEntitlements` was empty. No recovery attempt terminated and relaunched the OS process or disabled network access. Offline restart for permanent and subscription access, expiration, observed revocation, account-context retirement, cached StoreKit evidence after native process recreation, and Safari handler recreation remain unqualified. The repository has no containing app or native Safari message handler to exercise those paths. The iPhone 17 simulator is also ineligible because `StoreKitAccessTestHost.app` supports macOS only. Product and subscription-status lookup may need App Store data; these experiments do not establish whether StoreKit can satisfy those reads from its local cache. The evidence does not show that StoreKit fails the offline contract, so option B remains unimplemented. If a real offline restart test fails that contract, return the observed limitation for owner adjudication before changing options.

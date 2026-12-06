@@ -12,8 +12,7 @@ let package = Package(
         .testTarget(
             name: "StoreKitAccessTests",
             dependencies: ["StoreKitAccess"],
-            resources: [.copy("Resources/StoreKitConfiguration.storekit")],
-            linkerSettings: [.linkedFramework("StoreKitTest", .when(platforms: [.macOS]))]
+            exclude: ["StoreKitSessionTests.swift", "Resources"]
         )
     ]
 )

@@ -1,5 +1,4 @@
 import Foundation
-import StoreKit
 
 /// A localized product record for a containing app's purchase screen.
 public struct StoreKitProductOffer: Equatable, Sendable {
@@ -54,6 +53,9 @@ public enum StoreKitAccessError: Error {
     /// StoreKit did not return the requested product identifier.
     case productUnavailable(String)
 
+    /// The adapter returned a product with a different identifier than requested.
+    case productIdentifierMismatch(String)
+
     /// The configured product type does not match its purchase route.
     case productTypeMismatch(String)
 }
@@ -67,10 +69,7 @@ struct PurchaseContext: Equatable, Sendable {
 /// Reads verified StoreKit state and publishes it to a durable, ordered entitlement ledger.
 public actor StoreKitAccessService {
     private let ledger: EntitlementLedger
-    private let purchaseAction: @Sendable (Product) async throws -> Product.PurchaseResult
-    /// Loads product records for offer display and purchase requests.
-    private let productLookupAction: @Sendable ([String]) async throws -> [Product]
-    private let currentEntitlementsAction: (@Sendable (Date) async -> CurrentEntitlementsRead)?
+    private let adapter: StoreKitAccessAdapter
     private var updatesTask: Task<Void, Never>?
     private var confirmedCurrentEntitlementsToken: UUID?
     /// Changes before an account-context transition suspends.
@@ -80,77 +79,31 @@ public actor StoreKitAccessService {
     public init(snapshotURL: URL) throws {
         let store = try FileLedgerSnapshotStore(url: snapshotURL)
         ledger = try EntitlementLedger(store: store)
-        currentEntitlementsAction = nil
-        purchaseAction = { product in
-            try await product.purchase()
-        }
-        productLookupAction = { productIDs in
-            try await Product.products(for: productIDs)
-        }
+        adapter = StoreKitPlatformAdapter.live()
     }
 
     init(
         ledger: EntitlementLedger,
-        purchaseAction: @escaping @Sendable (Product) async throws -> Product.PurchaseResult = { product in
-            try await product.purchase()
-        },
-        productLookupAction: @escaping @Sendable ([String]) async throws -> [Product] = { productIDs in
-            try await Product.products(for: productIDs)
-        },
-        currentEntitlementsAction: (@Sendable (Date) async -> CurrentEntitlementsRead)? = nil
+        adapter: StoreKitAccessAdapter
     ) {
         self.ledger = ledger
-        self.purchaseAction = purchaseAction
-        self.productLookupAction = productLookupAction
-        self.currentEntitlementsAction = currentEntitlementsAction
+        self.adapter = adapter
     }
 
     /// Returns localized prices and the product's subscription and Family Sharing metadata.
     public func productOffers() async throws -> [StoreKitProductOffer] {
         let offerContextToken = accountContextToken
-        let products = try await productLookupAction(PurchaseRoute.allCases.map(\.productID))
-        var offerDetails: [(
-            route: PurchaseRoute,
-            productID: String,
-            displayName: String,
-            displayPrice: String,
-            subscriptionGroupID: String?,
-            isFamilyShareable: Bool,
-            isEligibleForIntroOffer: Bool
-        )] = []
+        let products = try await adapter.productLookupAction(PurchaseRoute.allCases.map(\.productID))
+        var offerDetails: [(route: PurchaseRoute, product: StoreKitProductRecord)] = []
         for product in products {
-            guard let route = PurchaseRoute(productID: product.id) else {
+            guard let route = PurchaseRoute(productID: product.productID) else {
                 continue
             }
-
-            let groupID: String?
-            let eligible: Bool
-            if route.isSubscription {
-                guard let subscription = product.subscription,
-                      productTypeMatches(product.type, for: route) else {
-                    throw StoreKitAccessError.productTypeMismatch(product.id)
-                }
-
-                groupID = subscription.subscriptionGroupID
-                eligible = await subscription.isEligibleForIntroOffer
-            } else {
-                guard productTypeMatches(product.type, for: route) else {
-                    throw StoreKitAccessError.productTypeMismatch(product.id)
-                }
-
-                groupID = nil
-                eligible = false
+            guard productTypeMatches(product.kind, for: route) else {
+                throw StoreKitAccessError.productTypeMismatch(product.productID)
             }
 
-            offerDetails.append((
-                route: route,
-                productID: product.id,
-                displayName: product.displayName,
-                displayPrice: product.displayPrice,
-                subscriptionGroupID: groupID,
-                isFamilyShareable: product.isFamilyShareable,
-                isEligibleForIntroOffer: eligible
-            ))
+            offerDetails.append((route: route, product: product))
         }
 
         let access = await accessForOperation(contextToken: offerContextToken)
@@ -160,12 +113,12 @@ public actor StoreKitAccessService {
         return offerDetails.map { offer in
             StoreKitProductOffer(
                 route: offer.route,
-                productID: offer.productID,
-                displayName: offer.displayName,
-                displayPrice: offer.displayPrice,
-                subscriptionGroupID: offer.subscriptionGroupID,
-                isFamilyShareable: offer.isFamilyShareable,
-                isEligibleForIntroOffer: offer.isEligibleForIntroOffer,
+                productID: offer.product.productID,
+                displayName: offer.product.displayName,
+                displayPrice: offer.product.displayPrice,
+                subscriptionGroupID: offer.product.subscriptionGroupID,
+                isFamilyShareable: offer.product.isFamilyShareable,
+                isEligibleForIntroOffer: offer.product.isEligibleForIntroOffer,
                 isAvailableForPurchase: accessIsCurrent &&
                     PurchaseOfferPolicy.allows(offer.route, given: state)
             )
@@ -192,29 +145,36 @@ public actor StoreKitAccessService {
     /// Refreshes from StoreKit's current entitlements and verified subscription status.
     public func refresh() async -> AccessState {
         let readContextToken = accountContextToken
-        let ticket = await ledger.beginRefresh()
-        let observedAt = Date()
-        let read: CurrentEntitlementsRead
-        if let currentEntitlementsAction {
-            read = await currentEntitlementsAction(observedAt)
-        } else {
-            read = await currentEntitlements(at: observedAt)
+        let ticket: RefreshTicket
+        do {
+            ticket = try await ledger.beginRefresh()
+        } catch {
+            return await accessState(at: Date())
         }
+        let observedAt = Date()
+        let read = await adapter.currentEntitlementsAction(observedAt)
         let transactionIDs = Set(read.entitlements.map(\.transactionID))
-        let readIsComplete = read.isComplete &&
+        let readIsComplete = read.isAvailable && read.isComplete &&
             transactionIDs.count == read.entitlements.count &&
             read.entitlements.allSatisfy(\.isWellFormed)
         do {
-            for transactionID in read.revokedTransactionIDs {
-                try await ledger.recordVerifiedRevocation(
-                    transactionID: transactionID,
-                    contextGeneration: ticket.contextGeneration,
-                    observedAt: observedAt
-                )
+            if read.isAvailable {
+                for transactionID in read.revokedTransactionIDs {
+                    try await ledger.recordVerifiedRevocation(
+                        transactionID: transactionID,
+                        contextGeneration: ticket.contextGeneration,
+                        observedAt: observedAt
+                    )
+                }
             }
-            let observation: RefreshObservation = readIsComplete
-                ? .complete(read.entitlements)
-                : .incomplete(read.entitlements)
+            let observation: RefreshObservation
+            if !read.isAvailable {
+                observation = .unavailable
+            } else if readIsComplete {
+                observation = .complete(read.entitlements)
+            } else {
+                observation = .incomplete(read.entitlements)
+            }
             let disposition = try await ledger.apply(observation, for: ticket, observedAt: observedAt)
             let currentGeneration = await ledger.currentContextGeneration()
             if disposition == .applied,
@@ -237,12 +197,12 @@ public actor StoreKitAccessService {
 
         let contextGeneration = await ledger.currentContextGeneration()
         updatesTask = Task {
-            for await result in StoreKit.Transaction.updates {
+            for await update in adapter.transactionUpdatesAction() {
                 guard !Task.isCancelled else {
                     break
                 }
 
-                await self.process(result, contextGeneration: contextGeneration)
+                await self.process(update, contextGeneration: contextGeneration)
             }
         }
     }
@@ -294,23 +254,27 @@ public actor StoreKitAccessService {
             return .alreadyEntitled(current)
         }
 
-        let products = try await productLookupAction([route.productID])
+        let products = try await adapter.productLookupAction([route.productID])
         guard await isCurrent(purchaseContext, ledgerRevision: preflight.revision) else {
             return .accessUnknown
         }
         guard let product = products.first else {
             throw StoreKitAccessError.productUnavailable(route.productID)
         }
-        guard productTypeMatches(product.type, for: route) else {
+        guard product.productID == route.productID else {
+            throw StoreKitAccessError.productIdentifierMismatch(route.productID)
+        }
+        guard productTypeMatches(product.kind, for: route) else {
             throw StoreKitAccessError.productTypeMismatch(route.productID)
         }
         guard await isCurrent(purchaseContext, ledgerRevision: preflight.revision) else {
             return .accessUnknown
         }
 
-        let result = try await purchaseAction(product)
+        let result = try await product.purchaseAction()
         return try await applyPurchaseResult(
             result,
+            expectedRoute: route,
             context: purchaseContext
         )
     }
@@ -328,41 +292,45 @@ public actor StoreKitAccessService {
 
     /// Resolves StoreKit's purchase result without mixing it with preflight checks.
     private func applyPurchaseResult(
-        _ result: Product.PurchaseResult,
+        _ result: StoreKitPurchaseResult,
+        expectedRoute: PurchaseRoute,
         context: PurchaseContext
     ) async throws -> StoreKitPurchaseOutcome {
         switch result {
-        case let .success(verification):
-            return try await applyVerifiedPurchase(verification, context: context)
+        case let .verified(transaction):
+            let outcome = try await applyPurchaseTransaction(
+                transaction,
+                expectedRoute: expectedRoute,
+                context: context
+            )
+            await transaction.finishAction()
+            return outcome
         case .pending:
             return .pending
-        case .userCancelled:
+        case .cancelled:
             return .cancelled
-        @unknown default:
+        case .unverified:
             return .verificationFailed
         }
     }
 
-    /// Publishes a verified transaction only if its original account context is still current.
-    private func applyVerifiedPurchase(
-        _ verification: VerificationResult<StoreKit.Transaction>,
+    /// Applies a verified StoreKit transaction and records its completion afterward.
+    private func applyPurchaseTransaction(
+        _ transaction: StoreKitPurchaseTransaction,
+        expectedRoute: PurchaseRoute,
         context: PurchaseContext
     ) async throws -> StoreKitPurchaseOutcome {
-        guard case let .verified(transaction) = verification else {
-            return .verificationFailed
-        }
         guard await isCurrent(context) else {
-            await transaction.finish()
             return .verificationFailed
         }
 
-        if transaction.revocationDate != nil {
+        switch transaction.disposition {
+        case let .revocation(transactionID):
             let disposition = try await ledger.recordVerifiedRevocation(
-                transactionID: String(transaction.id),
+                transactionID: transactionID,
                 contextGeneration: context.ledgerContextGeneration,
                 observedAt: Date()
             )
-            await transaction.finish()
             guard disposition == .applied, await isCurrent(context) else {
                 return .verificationFailed
             }
@@ -373,20 +341,16 @@ public actor StoreKitAccessService {
             }
 
             return .purchased(state)
-        }
+        case let .entitlement(entitlement):
+            guard entitlement.route == expectedRoute,
+                  entitlement.productID == expectedRoute.productID else {
+                return .verificationFailed
+            }
 
-        guard let entitlement = await makeEntitlement(from: transaction, at: Date()) else {
-            await transaction.finish()
+            return try await applyVerifiedPurchase(entitlement, context: context)
+        case .unsupported:
             return .verificationFailed
         }
-
-        let outcome = try await applyVerifiedPurchase(entitlement, context: context)
-        await transaction.finish()
-        guard await isCurrent(context) else {
-            return .verificationFailed
-        }
-
-        return outcome
     }
 
     /// Applies verified purchase evidence only while its captured context remains current.
@@ -417,37 +381,55 @@ public actor StoreKitAccessService {
 
     /// Requests StoreKit synchronization after an explicit restore action, then refreshes state.
     public func restorePurchases() async throws -> AccessState {
-        try await AppStore.sync()
+        try await adapter.restorePurchasesAction()
         return await refresh()
     }
 
     private func process(
-        _ result: VerificationResult<StoreKit.Transaction>,
+        _ transaction: StoreKitPurchaseTransaction,
         contextGeneration: UInt64
     ) async {
-        guard case let .verified(transaction) = result else {
-            return
-        }
-
         do {
-            if transaction.revocationDate != nil {
+            switch transaction.disposition {
+            case let .revocation(transactionID):
                 try await ledger.recordVerifiedRevocation(
-                    transactionID: String(transaction.id),
+                    transactionID: transactionID,
                     contextGeneration: contextGeneration,
                     observedAt: Date()
                 )
-            } else if let entitlement = await makeEntitlement(from: transaction, at: Date()) {
+            case let .entitlement(entitlement):
                 try await ledger.applyVerifiedUpdate(
                     entitlement,
                     contextGeneration: contextGeneration,
                     observedAt: Date()
                 )
-            } else {
+            case .unsupported:
                 return
             }
-            await transaction.finish()
+            await transaction.finishAction()
         } catch {
             // StoreKit can deliver the transaction again after a failed local commit.
+        }
+    }
+
+    /// Refreshes current evidence when a transaction update cannot establish a supported route.
+    func process(_ update: StoreKitTransactionUpdate, contextGeneration: UInt64) async {
+        switch update {
+        case let .verified(transaction):
+            await process(transaction, contextGeneration: contextGeneration)
+        case .unverified:
+            guard await ledger.currentContextGeneration() == contextGeneration else {
+                return
+            }
+
+            confirmedCurrentEntitlementsToken = nil
+            _ = await refresh()
+        case let .unsupported(finishAction):
+            if await ledger.currentContextGeneration() == contextGeneration {
+                confirmedCurrentEntitlementsToken = nil
+                _ = await refresh()
+            }
+            await finishAction()
         }
     }
 
@@ -497,166 +479,31 @@ public actor StoreKitAccessService {
         )
     }
 
-    private func currentEntitlements(at date: Date) async -> CurrentEntitlementsRead {
-        var entitlements: [VerifiedEntitlement] = []
-        var revokedTransactionIDs: [String] = []
-        var isComplete = true
-
-        for await result in StoreKit.Transaction.currentEntitlements {
-            switch result {
-            case let .verified(transaction):
-                if transaction.revocationDate != nil {
-                    revokedTransactionIDs.append(String(transaction.id))
-                    continue
-                }
-                guard let route = PurchaseRoute(productID: transaction.productID),
-                      let entitlement = baseEntitlement(from: transaction) else {
-                    isComplete = false
-                    continue
-                }
-
-                if route.isSubscription,
-                   let expirationDate = transaction.expirationDate,
-                   expirationDate <= date,
-                   entitlement.gracePeriodExpirationDate == nil {
-                    switch await graceStatus(for: transaction, at: date) {
-                    case let .grace(until):
-                        entitlements.append(entitlement.withGracePeriod(until))
-                    case .noGrace:
-                        break
-                    case .unknown:
-                        isComplete = false
-                    }
-                } else {
-                    entitlements.append(entitlement)
-                }
-            case .unverified:
-                isComplete = false
-            }
-        }
-        return CurrentEntitlementsRead(
-            entitlements: entitlements,
-            revokedTransactionIDs: revokedTransactionIDs,
-            isComplete: isComplete
-        )
-    }
-
-    private func makeEntitlement(
-        from transaction: StoreKit.Transaction,
-        at date: Date
-    ) async -> VerifiedEntitlement? {
-        guard var entitlement = baseEntitlement(from: transaction) else {
-            return nil
-        }
-
-        if entitlement.route.isSubscription,
-           let expirationDate = entitlement.expirationDate,
-           expirationDate <= date {
-            guard case let .grace(graceEnd) = await graceStatus(for: transaction, at: date) else {
-                return nil
-            }
-
-            entitlement = entitlement.withGracePeriod(graceEnd)
-        }
-        return entitlement
-    }
-
-    private func baseEntitlement(from transaction: StoreKit.Transaction) -> VerifiedEntitlement? {
-        guard let route = PurchaseRoute(productID: transaction.productID) else {
-            return nil
-        }
-        guard productTypeMatches(transaction.productType, for: route) else {
-            return nil
-        }
-
-        let ownership: TransactionOwnership
-        switch transaction.ownershipType {
-        case .purchased:
-            ownership = .purchased
-        case .familyShared:
-            ownership = .familyShared
-        default:
-            return nil
-        }
-
-        let entitlement = VerifiedEntitlement(
-            transactionID: String(transaction.id),
-            productID: transaction.productID,
-            route: route,
-            ownership: ownership,
-            expirationDate: transaction.expirationDate,
-            gracePeriodExpirationDate: nil,
-            originalTransactionID: String(transaction.originalID)
-        )
-        return entitlement.isWellFormed ? entitlement : nil
-    }
-
-    private func productTypeMatches(_ productType: Product.ProductType, for route: PurchaseRoute) -> Bool {
-        route.isSubscription ? productType == .autoRenewable : productType == .nonConsumable
-    }
-
-    private func graceStatus(
-        for transaction: StoreKit.Transaction,
-        at date: Date
-    ) async -> GraceStatus {
-        do {
-            guard let product = try await Product.products(for: [transaction.productID]).first,
-                  let subscription = product.subscription else {
-                return .unknown
-            }
-
-            let statuses = try await subscription.status
-            for status in statuses {
-                guard case let .verified(statusTransaction) = status.transaction else {
-                    return .unknown
-                }
-                guard statusTransaction.id == transaction.id else {
-                    continue
-                }
-
-                switch status.state {
-                case .inGracePeriod:
-                    guard case let .verified(renewalInfo) = status.renewalInfo,
-                          let graceEnd = renewalInfo.gracePeriodExpirationDate else {
-                        return .unknown
-                    }
-
-                    return graceEnd > date ? .grace(graceEnd) : .noGrace
-                case .subscribed:
-                    return .unknown
-                default:
-                    return .noGrace
-                }
-            }
-            return .unknown
-        } catch {
-            return .unknown
-        }
+    private func productTypeMatches(_ productKind: StoreKitProductKind, for route: PurchaseRoute) -> Bool {
+        route.isSubscription ? productKind == .autoRenewable : productKind == .nonConsumable
     }
 }
 
-extension VerifiedEntitlement {
-    fileprivate func withGracePeriod(_ expirationDate: Date) -> VerifiedEntitlement {
-        VerifiedEntitlement(
-            transactionID: transactionID,
-            productID: productID,
-            route: route,
-            ownership: ownership,
-            expirationDate: self.expirationDate,
-            gracePeriodExpirationDate: expirationDate,
-            originalTransactionID: originalTransactionID
-        )
-    }
-}
-
+/// A current-entitlement observation after the StoreKit adapter applies platform verification.
 struct CurrentEntitlementsRead: Sendable {
     let entitlements: [VerifiedEntitlement]
     let revokedTransactionIDs: [String]
-    let isComplete: Bool
-}
 
-private enum GraceStatus {
-    case grace(Date)
-    case noGrace
-    case unknown
+    /// False when any required item could not be interpreted safely.
+    let isComplete: Bool
+
+    /// False when the adapter could not obtain a usable current-entitlement result.
+    let isAvailable: Bool
+
+    init(
+        entitlements: [VerifiedEntitlement],
+        revokedTransactionIDs: [String],
+        isComplete: Bool,
+        isAvailable: Bool = true
+    ) {
+        self.entitlements = entitlements
+        self.revokedTransactionIDs = revokedTransactionIDs
+        self.isComplete = isComplete
+        self.isAvailable = isAvailable
+    }
 }

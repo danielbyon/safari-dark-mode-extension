@@ -118,17 +118,20 @@ final class StoreKitSessionTests: XCTestCase {
             store: FileLedgerSnapshotStore(url: temporaryDirectory.appendingPathComponent("ledger.json"))
         )
         let purchaseCall = PurchaseCallObservation()
-        let service = StoreKitAccessService(ledger: ledger, purchaseAction: { product in
-            await purchaseCall.recordStarted(product.id)
-            do {
-                let result = try await product.purchase()
-                await purchaseCall.recordReturned(product.id)
-                return result
-            } catch {
-                await purchaseCall.recordFailed(product.id, error: String(reflecting: error))
-                throw error
-            }
-        })
+        let service = StoreKitAccessService(
+            ledger: ledger,
+            adapter: StoreKitPlatformAdapter.live(purchaseAction: { product in
+                await purchaseCall.recordStarted(product.id)
+                do {
+                    let result = try await product.purchase()
+                    await purchaseCall.recordReturned(product.id)
+                    return result
+                } catch {
+                    await purchaseCall.recordFailed(product.id, error: String(reflecting: error))
+                    throw error
+                }
+            })
+        )
         await service.startTransactionUpdates()
         addTeardownBlock {
             await service.stopTransactionUpdates()
@@ -275,11 +278,14 @@ final class StoreKitSessionTests: XCTestCase {
             store: FileLedgerSnapshotStore(url: temporaryDirectory.appendingPathComponent("ledger.json"))
         )
         let gate = PurchaseGate()
-        let service = StoreKitAccessService(ledger: ledger, purchaseAction: { product in
-            let result = try await Self.purchaseUsingAppKitConfirmation(product)
-            await gate.waitUntilReleased()
-            return result
-        })
+        let service = StoreKitAccessService(
+            ledger: ledger,
+            adapter: StoreKitPlatformAdapter.live(purchaseAction: { product in
+                let result = try await Self.purchaseUsingAppKitConfirmation(product)
+                await gate.waitUntilReleased()
+                return result
+            })
+        )
         defer { Task { await gate.release() } }
         let initialState = await service.refresh()
         XCTAssertEqual(initialState.status, .inactive)
@@ -356,9 +362,9 @@ final class StoreKitSessionTests: XCTestCase {
         )
         let service = StoreKitAccessService(
             ledger: ledger,
-            purchaseAction: { product in
+            adapter: StoreKitPlatformAdapter.live(purchaseAction: { product in
                 try await Self.purchaseUsingAppKitConfirmation(product)
-            }
+            })
         )
         await service.startTransactionUpdates()
         addTeardownBlock {

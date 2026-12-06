@@ -10,7 +10,6 @@ struct LedgerAccessSnapshot: Sendable {
 actor EntitlementLedger {
     private let store: any LedgerSnapshotStore
     private var snapshot: PersistedLedgerSnapshot
-    private var attemptGeneration: UInt64
     private var inFlightAttempts: [UInt64: UInt64] = [:]
     /// Disk-loaded transactions stay inactive until StoreKit confirms them in this process.
     private var unconfirmedTransactionKeys: Set<TransactionKey>
@@ -19,35 +18,39 @@ actor EntitlementLedger {
     init(store: any LedgerSnapshotStore) throws {
         self.store = store
         let loaded = try store.load() ?? PersistedLedgerSnapshot()
-        guard loaded.schemaVersion == 1 else {
+        guard loaded.schemaVersion == 2 else {
             throw LedgerError.unsupportedSchema(loaded.schemaVersion)
         }
 
         snapshot = loaded
-        attemptGeneration = loaded.latestCompletedAttemptGeneration
         unconfirmedTransactionKeys = Set(loaded.entitlements.map {
             TransactionKey(contextGeneration: $0.contextGeneration, transactionID: $0.transaction.transactionID)
         })
     }
 
     /// Captures the account context and ledger revision before a StoreKit read starts.
-    func beginRefresh() -> RefreshTicket {
-        attemptGeneration += 1
-        let ticket = RefreshTicket(
-            attemptGeneration: attemptGeneration,
-            contextGeneration: snapshot.contextGeneration,
-            baselineRevision: snapshot.revision
-        )
+    func beginRefresh() throws -> RefreshTicket {
+        let ticket = try updateSnapshot { current in
+            let next = try incremented(current)
+            let ticket = RefreshTicket(
+                attemptGeneration: next.revision,
+                contextGeneration: next.contextGeneration,
+                baselineRevision: next.revision
+            )
+            return (next, ticket)
+        }
         inFlightAttempts[ticket.attemptGeneration] = ticket.contextGeneration
         return ticket
     }
 
     func currentContextGeneration() -> UInt64 {
-        snapshot.contextGeneration
+        reloadFromStore()
+        return snapshot.contextGeneration
     }
 
     /// Checks whether asynchronous work still matches this context and revision.
     func matches(contextGeneration: UInt64, revision: UInt64?) -> Bool {
+        reloadFromStore()
         guard contextGeneration == snapshot.contextGeneration else {
             return false
         }
@@ -60,7 +63,7 @@ actor EntitlementLedger {
         LedgerAccessSnapshot(state: state(at: date), revision: snapshot.revision)
     }
 
-    /// Publishes verified rows and reconciles omissions only when the read was complete.
+    /// Publishes verified rows and records complete-read omissions separately from revocations.
     @discardableResult
     func apply(
         _ observation: RefreshObservation,
@@ -68,12 +71,6 @@ actor EntitlementLedger {
         observedAt _: Date
     ) throws -> ApplyDisposition {
         inFlightAttempts.removeValue(forKey: ticket.attemptGeneration)
-        guard ticket.contextGeneration == snapshot.contextGeneration else {
-            return .ignoredRetiredContext
-        }
-        guard ticket.attemptGeneration >= snapshot.latestCompletedAttemptGeneration else {
-            return .ignoredSupersededAttempt
-        }
 
         let rawEntitlements: [VerifiedEntitlement]
         let requestedComplete: Bool
@@ -100,75 +97,94 @@ actor EntitlementLedger {
         let allRowsUsable = validEntitlements.count == rawEntitlements.count
         let complete = requestedComplete && allRowsUsable
 
-        var next = try incremented(snapshot)
-        let revision = next.revision
-        let tombstones = Set(next.tombstones.map(TransactionKey.init))
-        let incomingIDs = Set(validEntitlements.map(\.transactionID))
-
-        for entitlement in validEntitlements {
-            let key = TransactionKey(
-                contextGeneration: ticket.contextGeneration,
-                transactionID: entitlement.transactionID
-            )
-            unconfirmedTransactionKeys.remove(key)
-            guard !tombstones.contains(key) else {
-                continue
+        let disposition = try updateSnapshot { current -> (PersistedLedgerSnapshot, ApplyDisposition) in
+            guard ticket.contextGeneration == current.contextGeneration else {
+                return (current, .ignoredRetiredContext)
+            }
+            guard ticket.attemptGeneration >= current.latestCompletedAttemptGeneration else {
+                return (current, .ignoredSupersededAttempt)
             }
 
-            if let existing = next.entitlements.first(where: {
-                $0.contextGeneration == ticket.contextGeneration &&
-                    $0.transaction.transactionID == entitlement.transactionID
-            }), !existing.canBeSuperseded(by: ticket) {
-                continue
-            }
-            next.entitlements.removeAll {
-                $0.contextGeneration == ticket.contextGeneration &&
-                    $0.transaction.transactionID == entitlement.transactionID
-            }
-            next.entitlements.append(StoredEntitlement(
-                contextGeneration: ticket.contextGeneration,
-                transaction: entitlement,
-                mutationRevision: revision,
-                readAttemptGeneration: ticket.attemptGeneration
-            ))
-        }
+            var next = try incremented(current)
+            let incomingIDs = Set(validEntitlements.map(\.transactionID))
 
-        if complete {
-            let absent = next.entitlements.filter {
-                $0.contextGeneration == ticket.contextGeneration &&
-                    !incomingIDs.contains($0.transaction.transactionID) &&
-                    $0.canBeSuperseded(by: ticket)
-            }
-            for stored in absent {
-                unconfirmedTransactionKeys.remove(TransactionKey(
-                    contextGeneration: stored.contextGeneration,
-                    transactionID: stored.transaction.transactionID
-                ))
-                let tombstone = RevocationTombstone(
+            for entitlement in validEntitlements {
+                let key = TransactionKey(
                     contextGeneration: ticket.contextGeneration,
-                    transactionID: stored.transaction.transactionID
+                    transactionID: entitlement.transactionID
                 )
-                if !next.tombstones.contains(tombstone) {
-                    next.tombstones.append(tombstone)
+                let retirement = next.retirements.first {
+                    $0.contextGeneration == key.contextGeneration && $0.transactionID == key.transactionID
+                }
+                guard retirement?.reason != .verifiedRevocation else {
+                    continue
+                }
+
+                next.retirements.removeAll {
+                    $0.contextGeneration == key.contextGeneration && $0.transactionID == key.transactionID
+                }
+
+                if let existing = next.entitlements.first(where: {
+                    $0.contextGeneration == ticket.contextGeneration &&
+                        $0.transaction.transactionID == entitlement.transactionID
+                }), !existing.canBeSuperseded(by: ticket) {
+                    continue
+                }
+                next.entitlements.removeAll {
+                    $0.contextGeneration == ticket.contextGeneration &&
+                        $0.transaction.transactionID == entitlement.transactionID
+                }
+                next.entitlements.append(StoredEntitlement(
+                    contextGeneration: ticket.contextGeneration,
+                    transaction: entitlement,
+                    mutationRevision: next.revision,
+                    readAttemptGeneration: ticket.attemptGeneration
+                ))
+            }
+
+            if complete {
+                let absent = next.entitlements.filter {
+                    $0.contextGeneration == ticket.contextGeneration &&
+                        !incomingIDs.contains($0.transaction.transactionID) &&
+                        $0.canBeSuperseded(by: ticket)
+                }
+                for stored in absent {
+                    let alreadyRetired = next.retirements.contains {
+                        $0.contextGeneration == stored.contextGeneration &&
+                            $0.transactionID == stored.transaction.transactionID
+                    }
+                    if !alreadyRetired {
+                        next.retirements.append(EntitlementRetirement(
+                            contextGeneration: stored.contextGeneration,
+                            transactionID: stored.transaction.transactionID,
+                            reason: .completeReadOmission
+                        ))
+                    }
+                }
+                let absentKeys = Set(absent.map {
+                    TransactionKey(contextGeneration: $0.contextGeneration, transactionID: $0.transaction.transactionID)
+                })
+                next.entitlements.removeAll {
+                    absentKeys.contains(TransactionKey(
+                        contextGeneration: $0.contextGeneration,
+                        transactionID: $0.transaction.transactionID
+                    ))
                 }
             }
-            let absentKeys = Set(absent.map {
-                TransactionKey(contextGeneration: $0.contextGeneration, transactionID: $0.transaction.transactionID)
-            })
-            next.entitlements.removeAll {
-                absentKeys.contains(TransactionKey(
-                    contextGeneration: $0.contextGeneration,
-                    transactionID: $0.transaction.transactionID
+
+            next.latestCompletedAttemptGeneration = ticket.attemptGeneration
+            next.lastReadWasComplete = complete
+            return (next, .applied)
+        }
+        if disposition == .applied {
+            validEntitlements.forEach {
+                unconfirmedTransactionKeys.remove(TransactionKey(
+                    contextGeneration: ticket.contextGeneration,
+                    transactionID: $0.transactionID
                 ))
             }
         }
-
-        if ticket.attemptGeneration >= next.latestCompletedAttemptGeneration {
-            next.latestCompletedAttemptGeneration = ticket.attemptGeneration
-            next.lastReadWasComplete = complete
-        }
-        try commit(next)
-        return .applied
+        return disposition
     }
 
     /// Retires exactly one transaction and persists a tombstone before returning.
@@ -178,34 +194,44 @@ actor EntitlementLedger {
         contextGeneration: UInt64,
         observedAt _: Date
     ) throws -> ApplyDisposition {
-        guard contextGeneration == snapshot.contextGeneration else {
-            return .ignoredRetiredContext
-        }
         guard !transactionID.isEmpty else {
             throw LedgerError.malformedEntitlement
         }
 
         let key = TransactionKey(contextGeneration: contextGeneration, transactionID: transactionID)
-        guard !snapshot.tombstones.contains(where: { TransactionKey($0) == key }) ||
-            snapshot.entitlements.contains(where: {
-                $0.contextGeneration == contextGeneration && $0.transaction.transactionID == transactionID
-            }) else {
-            return .applied
-        }
+        let disposition = try updateSnapshot { current -> (PersistedLedgerSnapshot, ApplyDisposition) in
+            guard contextGeneration == current.contextGeneration else {
+                return (current, .ignoredRetiredContext)
+            }
 
-        var next = try incremented(snapshot)
-        next.entitlements.removeAll {
-            $0.contextGeneration == contextGeneration && $0.transaction.transactionID == transactionID
-        }
-        unconfirmedTransactionKeys.remove(key)
-        if !next.tombstones.contains(where: { TransactionKey($0) == key }) {
-            next.tombstones.append(RevocationTombstone(
+            let retirement = current.retirements.first {
+                $0.contextGeneration == key.contextGeneration && $0.transactionID == key.transactionID
+            }
+            let hasEntitlement = current.entitlements.contains {
+                $0.contextGeneration == contextGeneration && $0.transaction.transactionID == transactionID
+            }
+            guard retirement?.reason != .verifiedRevocation || hasEntitlement else {
+                return (current, .applied)
+            }
+
+            var next = try incremented(current)
+            next.entitlements.removeAll {
+                $0.contextGeneration == contextGeneration && $0.transaction.transactionID == transactionID
+            }
+            next.retirements.removeAll {
+                $0.contextGeneration == contextGeneration && $0.transactionID == transactionID
+            }
+            next.retirements.append(EntitlementRetirement(
                 contextGeneration: contextGeneration,
-                transactionID: transactionID
+                transactionID: transactionID,
+                reason: .verifiedRevocation
             ))
+            return (next, .applied)
         }
-        try commit(next)
-        return .applied
+        if disposition == .applied {
+            unconfirmedTransactionKeys.remove(key)
+        }
+        return disposition
     }
 
     /// Adds a verified transaction update unless that exact transaction was already retired.
@@ -215,49 +241,62 @@ actor EntitlementLedger {
         contextGeneration: UInt64,
         observedAt _: Date
     ) throws -> ApplyDisposition {
-        guard contextGeneration == snapshot.contextGeneration else {
-            return .ignoredRetiredContext
-        }
         guard entitlement.isWellFormed else {
             throw LedgerError.malformedEntitlement
         }
 
         let key = TransactionKey(contextGeneration: contextGeneration, transactionID: entitlement.transactionID)
-        guard !snapshot.tombstones.contains(where: { TransactionKey($0) == key }) else {
-            return .applied
-        }
+        return try updateSnapshot { current -> (PersistedLedgerSnapshot, ApplyDisposition) in
+            guard contextGeneration == current.contextGeneration else {
+                return (current, .ignoredRetiredContext)
+            }
 
-        var next = try incremented(snapshot)
-        next.entitlements.removeAll {
-            $0.contextGeneration == contextGeneration && $0.transaction.transactionID == entitlement.transactionID
+            let retirement = current.retirements.first {
+                $0.contextGeneration == key.contextGeneration && $0.transactionID == key.transactionID
+            }
+            guard retirement?.reason != .verifiedRevocation,
+                  retirement?.reason != .legacyUnknown else {
+                return (current, .applied)
+            }
+
+            var next = try incremented(current)
+            next.retirements.removeAll {
+                $0.contextGeneration == key.contextGeneration && $0.transactionID == key.transactionID
+            }
+            next.entitlements.removeAll {
+                $0.contextGeneration == contextGeneration && $0.transaction.transactionID == entitlement.transactionID
+            }
+            next.entitlements.append(StoredEntitlement(
+                contextGeneration: contextGeneration,
+                transaction: entitlement,
+                mutationRevision: next.revision,
+                readAttemptGeneration: nil
+            ))
+            return (next, .applied)
         }
-        next.entitlements.append(StoredEntitlement(
-            contextGeneration: contextGeneration,
-            transaction: entitlement,
-            mutationRevision: next.revision,
-            readAttemptGeneration: nil
-        ))
-        try commit(next)
-        return .applied
     }
 
     /// Prevents reads from a prior account context from changing current access.
     func advanceAccountContext() throws -> UInt64 {
-        guard snapshot.contextGeneration < UInt64.max else {
-            throw LedgerError.contextGenerationExhausted
-        }
+        let newGeneration = try updateSnapshot { current in
+            guard current.contextGeneration < UInt64.max else {
+                throw LedgerError.contextGenerationExhausted
+            }
 
-        var next = try incremented(snapshot)
-        next.contextGeneration += 1
-        next.latestCompletedAttemptGeneration = attemptGeneration
-        next.lastReadWasComplete = false
-        try commit(next)
+            var next = try incremented(current)
+            next.contextGeneration += 1
+            next.latestCompletedAttemptGeneration = next.revision
+            next.lastReadWasComplete = false
+            return (next, next.contextGeneration)
+        }
         unconfirmedTransactionKeys.removeAll()
-        return next.contextGeneration
+        inFlightAttempts = inFlightAttempts.filter { $0.value == newGeneration }
+        return newGeneration
     }
 
     /// Resolves the current context without extending a stored transaction boundary.
     func state(at date: Date) -> AccessState {
+        reloadFromStore()
         guard !storageIsUncertain else {
             return AccessState(
                 status: .unknown,
@@ -268,7 +307,9 @@ actor EntitlementLedger {
             )
         }
 
-        let blocked = Set(snapshot.tombstones.map(TransactionKey.init))
+        let blocked = Set(snapshot.retirements.map {
+            TransactionKey(contextGeneration: $0.contextGeneration, transactionID: $0.transactionID)
+        })
         let active = snapshot.entitlements.filter { stored in
             let key = TransactionKey(
                 contextGeneration: stored.contextGeneration,
@@ -344,27 +385,75 @@ actor EntitlementLedger {
         return next
     }
 
-    private func commit(_ next: PersistedLedgerSnapshot) throws {
+    private func updateSnapshot<Result>(
+        _ update: (PersistedLedgerSnapshot) throws -> (PersistedLedgerSnapshot, Result)
+    ) throws -> Result {
         do {
-            try store.saveAtomically(next)
+            let transaction = try store.updateAtomically { current in
+                guard current.map(\.revision).map({ $0 >= snapshot.revision }) ?? (snapshot.revision == 0) else {
+                    throw LedgerError.invalidSnapshot
+                }
+
+                return try update(current ?? PersistedLedgerSnapshot())
+            }
+            reconcile(previous: transaction.previous, published: transaction.next)
+            storageIsUncertain = false
+            return transaction.result
         } catch {
             storageIsUncertain = true
             throw error
         }
-        snapshot = next
+    }
+
+    /// Integrates rows written by other processes before publishing this process's update.
+    private func reconcile(previous: PersistedLedgerSnapshot?, published: PersistedLedgerSnapshot) {
+        if let previous {
+            absorb(previous)
+        }
+        publish(published)
+    }
+
+    private func reloadFromStore() {
+        do {
+            let latest = try store.load() ?? PersistedLedgerSnapshot()
+            guard latest.revision >= snapshot.revision else {
+                storageIsUncertain = true
+                return
+            }
+
+            absorb(latest)
+            storageIsUncertain = false
+        } catch {
+            storageIsUncertain = true
+        }
+    }
+
+    private func absorb(_ latest: PersistedLedgerSnapshot) {
+        if latest.contextGeneration != snapshot.contextGeneration {
+            inFlightAttempts = inFlightAttempts.filter { $0.value == latest.contextGeneration }
+            unconfirmedTransactionKeys.removeAll()
+        }
+        let previouslyKnown = Set(snapshot.entitlements.map {
+            TransactionKey(contextGeneration: $0.contextGeneration, transactionID: $0.transaction.transactionID)
+        })
+        let latestKeys = Set(latest.entitlements.map {
+            TransactionKey(contextGeneration: $0.contextGeneration, transactionID: $0.transaction.transactionID)
+        })
+        unconfirmedTransactionKeys.formUnion(latestKeys.subtracting(previouslyKnown))
+        unconfirmedTransactionKeys.formIntersection(latestKeys)
+        snapshot = latest
+    }
+
+    private func publish(_ latest: PersistedLedgerSnapshot) {
+        let latestKeys = Set(latest.entitlements.map {
+            TransactionKey(contextGeneration: $0.contextGeneration, transactionID: $0.transaction.transactionID)
+        })
+        unconfirmedTransactionKeys.formIntersection(latestKeys)
+        snapshot = latest
     }
 }
 
 struct TransactionKey: Hashable {
     let contextGeneration: UInt64
     let transactionID: String
-
-    init(contextGeneration: UInt64, transactionID: String) {
-        self.contextGeneration = contextGeneration
-        self.transactionID = transactionID
-    }
-
-    init(_ tombstone: RevocationTombstone) {
-        self.init(contextGeneration: tombstone.contextGeneration, transactionID: tombstone.transactionID)
-    }
 }
