@@ -473,7 +473,7 @@ extension PreferenceStore {
         }
     }
 
-    /// Persists deletion attempts and keeps confirmed account/configuration deletion terminal across generations.
+    /// Persists deletion attempts, admits outcome-bound retries, and keeps confirmed configuration deletion terminal across generations.
     package func recordSyncStudyDeletion(_ deletion: PreferenceSyncStudyDeletionRecord) throws {
         try db.transaction(writing: true) {
             try ensureSyncStudySchema()
@@ -503,6 +503,25 @@ extension PreferenceStore {
                           previous.phase == .pending || previous.phase == .uncertain,
                           !(previous.phase == .uncertain && deletion.phase == .pending),
                           previous != deletion else {
+                        return
+                    }
+                } else {
+                    let retryZoneIDs: Set<String>
+                    switch previous.phase {
+                    case .uncertain,
+                         .failed:
+                        retryZoneIDs = previous.zoneIDs
+                    case .partialFailure:
+                        retryZoneIDs = previous.failedZoneIDs
+                    case .pending,
+                         .confirmed:
+                        return
+                    }
+                    guard !hasConfirmedDeletion,
+                          previous.attempt < Int.max,
+                          deletion.attempt == previous.attempt + 1,
+                          deletion.phase == .pending,
+                          deletion.zoneIDs == retryZoneIDs else {
                         return
                     }
                 }

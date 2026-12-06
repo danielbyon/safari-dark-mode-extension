@@ -162,7 +162,20 @@ struct CloudConfigurationDeletionStudy: Sendable {
 
     /// A retry keeps the original target and operation ID; partial retries include only failed zones.
     mutating func retryDeletion(for identity: CloudConfigurationIdentity) -> CloudDeletionRequest? {
-        guard let status = statuses[identity] else {
+        let configurationHasConfirmedDeletion = statuses.contains { entry in
+            let (existingIdentity, status) = entry
+            guard existingIdentity.accountID == identity.accountID,
+                  existingIdentity.id == identity.id else {
+                return false
+            }
+
+            if case .confirmed = status {
+                return true
+            }
+            return false
+        }
+        guard !configurationHasConfirmedDeletion,
+              let status = statuses[identity] else {
             return nil
         }
 

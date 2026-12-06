@@ -217,6 +217,7 @@ final class CloudConfigurationDeletionTests: XCTestCase {
         XCTAssertEqual(uncertainReplica.status(for: older), .confirmed(uncertainDeletion))
         XCTAssertEqual(uncertainReplica.status(for: newer), .uncertain(uncertain))
         XCTAssertEqual(uncertainReplica.deletionRequest(for: newer), uncertain)
+        XCTAssertNil(uncertainReplica.retryDeletion(for: newer))
         XCTAssertNil(uncertainReplica.currentConfiguration)
         XCTAssertEqual(uncertainReplica.localPreferences, localPreferences)
     }

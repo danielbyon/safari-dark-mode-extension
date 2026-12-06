@@ -829,6 +829,188 @@ final class PreferenceSyncPersistenceTests: XCTestCase {
         XCTAssertEqual(snapshot.metadata.participation, participation(.deletionUncertain, identity))
     }
 
+    func testFailedAndUncertainDeletionRetriesKeepAllOutstandingZones() throws {
+        let fixture = try SyncStoreFixture()
+        let adapter = try PreferenceSyncPersistenceAdapter(store: PreferenceStore.open(at: fixture.url))
+        let outstandingZones: Set = ["preferences", "metadata"]
+
+        for (configurationID, phase) in [
+            ("cloud-uncertain", PreferenceSyncStudyDeletionPhase.uncertain),
+            ("cloud-failed", .failed),
+        ] {
+            let identity = identity("account-a", configurationID, 1)
+            let original = PreferenceSyncStudyDeletionRecord(
+                identity: identity,
+                operationID: "delete-\(configurationID)",
+                attempt: 1,
+                phase: phase,
+                zoneIDs: outstandingZones,
+                failedZoneIDs: []
+            )
+            try adapter.recordDeletion(original)
+
+            let wrongRetry = PreferenceSyncStudyDeletionRecord(
+                identity: identity,
+                operationID: original.operationID,
+                attempt: 2,
+                phase: .pending,
+                zoneIDs: ["metadata"],
+                failedZoneIDs: []
+            )
+            try adapter.recordDeletion(wrongRetry)
+            XCTAssertEqual(try adapter.load().metadata.deletions.first { $0.identity == identity }, original)
+
+            let retry = PreferenceSyncStudyDeletionRecord(
+                identity: identity,
+                operationID: original.operationID,
+                attempt: 2,
+                phase: .pending,
+                zoneIDs: outstandingZones,
+                failedZoneIDs: []
+            )
+            try adapter.recordDeletion(retry)
+            XCTAssertEqual(try adapter.load().metadata.deletions.first { $0.identity == identity }, retry)
+        }
+    }
+
+    func testPartialDeletionRetryUsesOnlyFailedZonesAndRejectsFalseConfirmation() throws {
+        let fixture = try SyncStoreFixture()
+        let identity = identity("account-a", "cloud-partial", 1)
+        let adapter = try PreferenceSyncPersistenceAdapter(store: PreferenceStore.open(at: fixture.url))
+        try adapter.setParticipation(participation(.enabled, identity))
+        let partialFailure = PreferenceSyncStudyDeletionRecord(
+            identity: identity,
+            operationID: "delete-partial",
+            attempt: 1,
+            phase: .partialFailure,
+            zoneIDs: ["preferences", "metadata"],
+            failedZoneIDs: ["metadata"]
+        )
+        try adapter.recordDeletion(partialFailure)
+
+        let reopened = try PreferenceSyncPersistenceAdapter(store: PreferenceStore.open(at: fixture.url))
+        let wrongRetry = PreferenceSyncStudyDeletionRecord(
+            identity: identity,
+            operationID: partialFailure.operationID,
+            attempt: 2,
+            phase: .pending,
+            zoneIDs: ["preferences"],
+            failedZoneIDs: []
+        )
+        try reopened.recordDeletion(wrongRetry)
+        XCTAssertEqual(try reopened.load().metadata.deletions, [partialFailure])
+
+        let wrongOperationRetry = PreferenceSyncStudyDeletionRecord(
+            identity: identity,
+            operationID: "replacement-operation",
+            attempt: 2,
+            phase: .pending,
+            zoneIDs: ["metadata"],
+            failedZoneIDs: []
+        )
+        try reopened.recordDeletion(wrongOperationRetry)
+        XCTAssertEqual(try reopened.load().metadata.deletions, [partialFailure])
+
+        let falseConfirmation = PreferenceSyncStudyDeletionRecord(
+            identity: identity,
+            operationID: partialFailure.operationID,
+            attempt: 2,
+            phase: .confirmed,
+            zoneIDs: ["preferences"],
+            failedZoneIDs: []
+        )
+        try reopened.recordDeletion(falseConfirmation)
+        XCTAssertEqual(try reopened.load().metadata.deletions, [partialFailure])
+        XCTAssertNotEqual(
+            try reopened.load().metadata.participation,
+            participation(.deletionConfirmed, identity)
+        )
+
+        let retry = PreferenceSyncStudyDeletionRecord(
+            identity: identity,
+            operationID: partialFailure.operationID,
+            attempt: 2,
+            phase: .pending,
+            zoneIDs: ["metadata"],
+            failedZoneIDs: []
+        )
+        try reopened.recordDeletion(retry)
+        XCTAssertEqual(try reopened.load().metadata.deletions, [retry])
+
+        let confirmed = PreferenceSyncStudyDeletionRecord(
+            identity: identity,
+            operationID: retry.operationID,
+            attempt: retry.attempt,
+            phase: .confirmed,
+            zoneIDs: retry.zoneIDs,
+            failedZoneIDs: []
+        )
+        try reopened.recordDeletion(confirmed)
+        XCTAssertEqual(try reopened.load().metadata.deletions, [confirmed])
+        XCTAssertEqual(try reopened.load().metadata.participation, participation(.deletionConfirmed, identity))
+    }
+
+    func testConfirmedConfigurationRetainsNewerAttemptsWithoutAllowingRetries() throws {
+        let fixture = try SyncStoreFixture()
+        let olderIdentity = identity("account-a", "cloud-a", 1)
+        let newerPendingIdentity = identity("account-a", "cloud-a", 2)
+        let newerUncertainIdentity = identity("account-a", "cloud-a", 3)
+        let adapter = try PreferenceSyncPersistenceAdapter(store: PreferenceStore.open(at: fixture.url))
+        try adapter.setParticipation(participation(.enabled, newerUncertainIdentity))
+
+        let outstandingZones: Set = ["preferences", "metadata"]
+        let newerPending = PreferenceSyncStudyDeletionRecord(
+            identity: newerPendingIdentity,
+            operationID: "delete-generation-two",
+            attempt: 1,
+            phase: .pending,
+            zoneIDs: outstandingZones,
+            failedZoneIDs: []
+        )
+        let newerUncertain = PreferenceSyncStudyDeletionRecord(
+            identity: newerUncertainIdentity,
+            operationID: "delete-generation-three",
+            attempt: 1,
+            phase: .uncertain,
+            zoneIDs: outstandingZones,
+            failedZoneIDs: []
+        )
+        let olderConfirmed = PreferenceSyncStudyDeletionRecord(
+            identity: olderIdentity,
+            operationID: "delete-generation-one",
+            attempt: 1,
+            phase: .confirmed,
+            zoneIDs: outstandingZones,
+            failedZoneIDs: []
+        )
+        try adapter.recordDeletion(newerPending)
+        try adapter.recordDeletion(newerUncertain)
+        try adapter.recordDeletion(olderConfirmed)
+
+        let pendingRetry = PreferenceSyncStudyDeletionRecord(
+            identity: newerPending.identity,
+            operationID: newerPending.operationID,
+            attempt: 2,
+            phase: .pending,
+            zoneIDs: outstandingZones,
+            failedZoneIDs: []
+        )
+        let uncertainRetry = PreferenceSyncStudyDeletionRecord(
+            identity: newerUncertain.identity,
+            operationID: newerUncertain.operationID,
+            attempt: 2,
+            phase: .pending,
+            zoneIDs: outstandingZones,
+            failedZoneIDs: []
+        )
+        try adapter.recordDeletion(pendingRetry)
+        try adapter.recordDeletion(uncertainRetry)
+
+        let snapshot = try adapter.load()
+        XCTAssertEqual(snapshot.metadata.deletions, [olderConfirmed, newerPending, newerUncertain])
+        XCTAssertEqual(snapshot.metadata.participation, participation(.deletionConfirmed, newerUncertainIdentity))
+    }
+
     func testDeletionCompletionIsAttemptScopedAndCannotDowngradeConfirmation() throws {
         let fixture = try SyncStoreFixture()
         let identity = identity("account-a", "cloud-a", 1)
@@ -910,28 +1092,37 @@ final class PreferenceSyncPersistenceTests: XCTestCase {
         let identity = identity("account-a", "cloud-a", 1)
         let adapter = try PreferenceSyncPersistenceAdapter(store: PreferenceStore.open(at: fixture.url))
         try adapter.setParticipation(participation(.enabled, identity))
-        let pending = PreferenceSyncStudyDeletionRecord(
+        let uncertain = PreferenceSyncStudyDeletionRecord(
             identity: identity,
             operationID: "delete-fixed-target",
             attempt: 1,
-            phase: .pending,
+            phase: .uncertain,
             zoneIDs: ["preferences", "metadata"],
             failedZoneIDs: []
         )
-        try adapter.recordDeletion(pending)
+        try adapter.recordDeletion(uncertain)
+        let retry = PreferenceSyncStudyDeletionRecord(
+            identity: identity,
+            operationID: uncertain.operationID,
+            attempt: 2,
+            phase: .pending,
+            zoneIDs: uncertain.zoneIDs,
+            failedZoneIDs: []
+        )
+        try adapter.recordDeletion(retry)
         let confirmed = PreferenceSyncStudyDeletionRecord(
             identity: identity,
-            operationID: pending.operationID,
-            attempt: 2,
+            operationID: uncertain.operationID,
+            attempt: retry.attempt,
             phase: .confirmed,
-            zoneIDs: pending.zoneIDs,
+            zoneIDs: retry.zoneIDs,
             failedZoneIDs: []
         )
         try adapter.recordDeletion(confirmed)
         try adapter.recordDeletion(PreferenceSyncStudyDeletionRecord(
             identity: identity,
-            operationID: pending.operationID,
-            attempt: 3,
+            operationID: uncertain.operationID,
+            attempt: retry.attempt + 1,
             phase: .confirmed,
             zoneIDs: ["preferences"],
             failedZoneIDs: []
