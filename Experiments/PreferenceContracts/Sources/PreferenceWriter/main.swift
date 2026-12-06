@@ -67,8 +67,9 @@ do {
         throw PreferenceStoreError.invalidOperation
     }
 
-    let operation = try JSONDecoder().decode(PreferenceOperation.self, from: Data(line.utf8))
     var verified: Set<PreferenceScope> = []
+    let mode = args.count == 3 ? args[2] : nil
+    let operation = try JSONDecoder().decode(PreferenceOperation.self, from: Data(line.utf8))
     if args.count == 4 {
         // The trusted harness supplies the shared resolver's verdict separately from the operation on stdin.
         guard args[2] == "--verified-domain" else {
@@ -82,8 +83,9 @@ do {
 
         verified.insert(domain)
     }
+
     let store = try PreferenceStore.open(at: URL(fileURLWithPath: args[1]), verifiedDomains: verified)
-    let receipt = try write(operation, to: store, mode: args.count == 3 ? args[2] : nil)
+    let receipt = try write(operation, to: store, mode: mode)
     try FileHandle.standardOutput.write(contentsOf: JSONEncoder().encode(receipt) + Data([10]))
 } catch {
     let code = (error as? PreferenceStoreError)?.code ?? "invalidRequest"
