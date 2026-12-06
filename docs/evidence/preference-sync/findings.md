@@ -7,7 +7,7 @@
 - Baseline: `4bc338c778220ac56b64b9fe75117d3867e6bf00`
 - Branch: `codex/issue-6-preference-persistence-sync`
 - Prior validation snapshot: `087ad77f2e50020dceadf1c96469061152973460`
-- Corrected candidate: pending final local commit
+- Corrected implementation snapshot: `644451376b8a591ebeaa5ca7e942d2222c16c714` (tree `6a50653a634adc9a4b077a48939754076e8fb32f`)
 - Worktree: `/Users/daniel/.codex/worktrees/issue-6-preference-persistence-sync/safari-dark-mode-extension`
 - Policy release: `2026.11.27`
 - Policy revision: `a536fa90a473c346ac5df8b12125a6d2e877ee78`
@@ -128,7 +128,7 @@ Exercise initial opt-in with conflicting local and cloud values, ordinary disabl
 These checks measure behavior of the authorized development container and tested OS builds. They cannot establish a universal CloudKit guarantee beyond those observations. Report service-side stale-write rejection, zone recreation, account-notification timing, and opaque engine-state recovery as observed, failed, or unresolved for the tested environment. Remove only synthetic fixtures created for this qualification and only within the same owner authorization.
 
 ## Candidate validation
-The earlier candidate `9c6dd5cc94577a8b946309a3f7ff120ad155b79f` received a **BLOCKED** review. The corrected worktree now scopes deletion observation and upload cleanup to the account/configuration pair. A confirmed deletion remains terminal across generations, including when a persisted earlier attempt completes after a newer request starts. The newer record keeps its original operation and zone target. Later failures cannot downgrade confirmation, and same-account recreation requires a new configuration ID. Another account can use the same ID without changing the first account’s active configuration or uploads. The latest local Cubic review found no issues; it ran without repository-linked PR context. The exact commit, independent full-diff review, and hosted CI remain pending.
+The earlier candidate `9c6dd5cc94577a8b946309a3f7ff120ad155b79f` received a **BLOCKED** review. The corrected implementation snapshot is `644451376b8a591ebeaa5ca7e942d2222c16c714` (tree `6a50653a634adc9a4b077a48939754076e8fb32f`). It scopes deletion observation and upload cleanup to the account/configuration pair. A confirmed deletion remains terminal across generations, including when a persisted earlier attempt completes after a newer request starts. The newer record keeps its original operation and zone target. Later failures cannot downgrade confirmation, and same-account recreation requires a new configuration ID. Another account can use the same ID without changing the first account’s active configuration or uploads. The latest local Cubic review found no issues; it ran without repository-linked PR context. The commit containing this evidence update is the final review candidate; its independent full-diff review and hosted CI remain pending.
 
 On 2026-12-05, local validation ran on macOS 27.2.1 arm64 with Xcode 27.2 (build 27B52) and Swift 6.4.2. The package runner reported `arm64e-apple-macos14.0`; deployment floors remain iOS 16 and macOS 13.
 
@@ -136,7 +136,7 @@ On 2026-12-05, local validation ran on macOS 27.2.1 arm64 with Xcode 27.2 (build
 
 `node --test Integration/popup-store.test.mjs` passed all 5 tests. `Scripts/swift-tools.sh lint` found zero violations and zero serious findings across 34 Swift files. SwiftFormat reported 0/34 files requiring formatting. The formatter emitted its existing warning that the package does not specify a Swift version. `swift build` passed with a non-fatal warning for the unavailable `/usr/local/lib` search path. `git diff --check` passed.
 
-`bash report-coverage.sh` passed. Its traced run included `PreferenceSyncStudyTests.xctest`; the report contained `PreferenceSyncStudy/PreferenceSyncStudy.swift` and `PreferenceStore/PreferenceSyncFieldPolicy.swift`. Total line coverage was 93.74%; distinct executable Swift coverage was 2,395/2,579 lines (92.87%). The local commit, independent review, and hosted CI on the exact pushed candidate remain pending.
+`bash report-coverage.sh` passed. Its traced run included `PreferenceSyncStudyTests.xctest`; the report contained `PreferenceSyncStudy/PreferenceSyncStudy.swift` and `PreferenceStore/PreferenceSyncFieldPolicy.swift`. Total line coverage was 93.74%; distinct executable Swift coverage was 2,395/2,579 lines (92.87%). The implementation snapshot is committed at `644451376b8a591ebeaa5ca7e942d2222c16c714` (tree `6a50653a634adc9a4b077a48939754076e8fb32f`). Independent review and hosted CI remain pending for the final candidate containing this evidence update; its exact commit and tree are reported in the execution handoff.
 
 ## Evidence labels
 
