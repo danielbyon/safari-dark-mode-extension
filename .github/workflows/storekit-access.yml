@@ -1,0 +1,61 @@
+name: StoreKit access
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  storekit-access:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    defaults:
+      run:
+        working-directory: Experiments/StoreKitAccess
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '26'
+      - name: Report Xcode and Swift versions
+        run: |
+          xcodebuild -version
+          swift --version
+      - name: Build StoreKit access package
+        run: swift build --disable-automatic-resolution
+      - name: Test StoreKit access package
+        run: swift test --disable-automatic-resolution --enable-code-coverage
+      - name: Compile app-hosted StoreKit probe
+        run: >-
+          xcodebuild build
+          -project XcodeHost/StoreKitAccessHost.xcodeproj
+          -scheme StoreKitAccessHost
+          -destination 'platform=macOS,arch=arm64'
+          -disableAutomaticPackageResolution
+          ARCHS=arm64
+          ONLY_ACTIVE_ARCH=YES
+          CODE_SIGNING_ALLOWED=NO
+      - name: Install browser integration dependencies
+        working-directory: Experiments/PreferenceContracts/Web
+        run: npm ci
+      - name: Test the existing browser access boundary
+        run: node --test Integration/permanent-access.test.mjs
+      - name: Report first-party Swift coverage
+        run: bash report-coverage.sh
+
+  swift-lint:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Bootstrap pinned lint tools
+        run: Scripts/swift-tools.sh bootstrap
+      - run: Scripts/swift-tools.sh lint

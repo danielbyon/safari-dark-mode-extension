@@ -1,7 +1,17 @@
-/** A native provider sets the validity boundary. Browser code never extends it. */
+/** A native provider supplies finite or explicit no-expiry evidence. Browser code never extends it. */
+export type AccessValidity =
+    | { kind: "finite"; validUntil: number }
+    | { kind: "nonExpiring" };
+
+/** Carries a validity rule after the native result has passed wire validation. */
+export interface AccessEvidence {
+    validity: AccessValidity;
+}
+
+/** Reports native access status and any previously verified evidence retained by that provider. */
 export interface AccessResult {
     status: "valid" | "inactive" | "unknown" | "refreshing" | "bridge-failure";
-    evidence?: { validUntil: number };
+    evidence?: AccessEvidence;
 }
 
 export interface PagePolicy {
@@ -34,8 +44,11 @@ export type Reason =
 export function documentEligibility(policy: PagePolicy, local: DocumentAuthority, now: number): Reason {
     if (local.grant !== "granted") return "permission";
     if (local.access.status === "inactive") return "access-inactive";
-    const end = local.access.evidence?.validUntil;
-    if (end === undefined || !Number.isFinite(end) || !(now < end)) return "access-unknown";
+    if (!hasRecognizedAccessEvidence(local.access.evidence)) return "access-unknown";
+    const validity = local.access.evidence.validity;
+    if (validity.kind === "finite") {
+        if (!Number.isFinite(validity.validUntil) || !(now < validity.validUntil)) return "access-unknown";
+    }
     if (local.paused !== false) return "paused";
     if (policy.preview) return "preview";
     if (!policy.active) return "inactive";
@@ -126,64 +139,141 @@ export class TabOverrides {
     }
 }
 
-/** Keeps the latest native revision for this runtime. A worker restart requires a new native read. */
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+const requestIDPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function hasExactKeys(value: Record<string, unknown>, keys: string[]): boolean {
+    const actual = Object.keys(value);
+    return actual.length === keys.length && keys.every((key) => Object.hasOwn(value, key));
+}
+
+function hasRecognizedAccessEvidence(value: AccessEvidence | undefined): value is AccessEvidence {
+    if (!isRecord(value) || !isRecord(value.validity)) return false;
+    if (value.validity.kind === "finite") return Number.isFinite(value.validity.validUntil);
+    return value.validity.kind === "nonExpiring";
+}
+
+function parseEvidence(version: 1 | 2 | 3, value: unknown): AccessEvidence | undefined | null {
+    if (value === undefined) return undefined;
+    if (!isRecord(value)) return null;
+
+    if (version === 1) {
+        const validUntil = value.validUntil;
+        if (typeof validUntil !== "number" || !Number.isFinite(validUntil)) return null;
+        return Object.freeze({ validity: Object.freeze({ kind: "finite", validUntil }) });
+    }
+
+    if (!hasExactKeys(value, ["validity"]) || !isRecord(value.validity)) return null;
+    const validity = value.validity;
+    if (validity.kind === "finite") {
+        const validUntil = validity.validUntil;
+        if (
+            !hasExactKeys(validity, ["kind", "validUntil"]) ||
+            typeof validUntil !== "number" ||
+            !Number.isFinite(validUntil)
+        )
+            return null;
+        return Object.freeze({ validity: Object.freeze({ kind: "finite", validUntil }) });
+    }
+    if (validity.kind === "nonExpiring" && hasExactKeys(validity, ["kind"]))
+        return Object.freeze({ validity: Object.freeze({ kind: "nonExpiring" }) });
+    return null;
+}
+
+function sameEvidence(left: AccessEvidence | undefined, right: AccessEvidence | undefined): boolean {
+    if (!left || !right) return left === right;
+    if (left.validity.kind !== right.validity.kind) return false;
+    return left.validity.kind === "nonExpiring" ||
+        (right.validity.kind === "finite" && left.validity.validUntil === right.validity.validUntil);
+}
+
+/** Keeps validated native access in revision order. A worker restart requires a new native read. */
 export class NativeAccess {
     #revision = -1;
     #highestObserved = -1;
     #conflict = -1;
+    #pendingRequestID?: string;
+    #lastRequestID?: string;
     #native: AccessResult = { status: "unknown" };
     #current: AccessResult = this.#native;
     #recognized = true;
     get result(): AccessResult {
         return this.#current;
     }
-    bridgeFailed(): void {
-        this.#current = {
-            status: "bridge-failure",
-            evidence: this.#recognized ? this.#native.evidence : undefined,
-        };
-    }
-    observe(input: unknown): boolean {
-        if (!input || typeof input !== "object") return this.#unusable();
-        const reply = input as Record<string, unknown>;
-        const revision = reply.revision;
-        if (
-            reply.version !== 1 ||
-            typeof revision !== "number" ||
-            !Number.isSafeInteger(revision) ||
-            revision < 0
-        )
-            return this.#unusable();
-        if (revision < this.#highestObserved || revision === this.#conflict) return false;
-        // In this wire version an ordering revision remains meaningful even if its payload is unusable.
-        this.#highestObserved = revision;
-        const status = reply.status;
-        if (status !== "valid" && status !== "inactive" && status !== "unknown" && status !== "refreshing")
-            return this.#unusable();
-        let evidence: AccessResult["evidence"];
-        if (status !== "inactive" && reply.evidence !== undefined) {
-            const bound = (reply.evidence as { validUntil?: unknown } | null)?.validUntil;
-            if (typeof bound !== "number" || !Number.isFinite(bound)) return this.#unusable();
-            evidence = Object.freeze({ validUntil: bound });
-        }
-        if (status === "valid" && !evidence) return this.#unusable();
-        if (
-            revision === this.#revision &&
-            (this.#native.status !== status || this.#native.evidence?.validUntil !== evidence?.validUntil)
-        ) {
-            this.#conflict = revision;
-            this.#recognized = false;
-            this.#current = {
-                status: this.#native.status === "inactive" || status === "inactive" ? "inactive" : "unknown",
-            };
+    /** Marks the StoreKit read whose reply may update access. */
+    beginRequest(requestID: string): boolean {
+        const normalized = typeof requestID === "string" ? requestID.toLowerCase() : "";
+        if (!requestIDPattern.test(normalized) || normalized === this.#lastRequestID) {
+            this.#pendingRequestID = undefined;
             return false;
         }
-        this.#recognized = true;
-        this.#revision = revision;
-        this.#native = this.#current = Object.freeze({ status, evidence });
+        this.#lastRequestID = normalized;
+        this.#pendingRequestID = normalized;
         return true;
     }
-    #unusable(): false {
+    /** Retains finite evidence for downstream expiry checks and fences the latest observed revision. */
+    bridgeFailed(): void {
+        this.#pendingRequestID = undefined;
+        const evidence = this.#native.evidence;
+        this.#conflict = Math.max(this.#conflict, this.#highestObserved);
+        this.#current = {
+            status: "bridge-failure",
+            evidence: this.#recognized && evidence?.validity.kind === "finite" ? evidence : undefined,
+        };
+    }
+    /** Accepts a reply only for the latest request, then checks its revision and evidence. */
+    observe(input: unknown): boolean {
+        let revision: number | undefined;
+        try {
+            if (!isRecord(input)) return false;
+            const requestID = input.requestID;
+            if (
+                typeof requestID !== "string" ||
+                !requestIDPattern.test(requestID) ||
+                requestID.toLowerCase() !== this.#pendingRequestID
+            )
+                return false;
+            this.#pendingRequestID = undefined;
+
+            const candidate = input.revision;
+            if (typeof candidate !== "number" || !Number.isSafeInteger(candidate) || candidate < 0)
+                return this.#unusable();
+            revision = candidate;
+            if (revision < this.#highestObserved || revision === this.#conflict) return false;
+            if (revision > this.#highestObserved) {
+                this.#highestObserved = revision;
+                this.#conflict = -1;
+            }
+
+            const version = input.version;
+            if (version !== 1 && version !== 2 && version !== 3) return this.#unusable(revision);
+            const status = input.status;
+            if (status !== "valid" && status !== "inactive" && status !== "unknown" && status !== "refreshing")
+                return this.#unusable(revision);
+            const evidence = status === "inactive" ? undefined : parseEvidence(version, input.evidence);
+            if (evidence === null || (status === "valid" && !evidence)) return this.#unusable(revision);
+
+            if (revision === this.#revision) {
+                if (this.#native.status !== status || !sameEvidence(this.#native.evidence, evidence))
+                    return this.#unusable(revision);
+                this.#recognized = true;
+                this.#current = this.#native;
+                return true;
+            }
+            this.#recognized = true;
+            this.#revision = revision;
+            this.#native = this.#current = Object.freeze({ status, evidence });
+            return true;
+        } catch {
+            return this.#unusable(revision);
+        }
+    }
+    #unusable(revision?: number): false {
+        const poisonedRevision = revision ?? (this.#highestObserved >= 0 ? this.#highestObserved : undefined);
+        if (poisonedRevision !== undefined) this.#conflict = poisonedRevision;
         this.#recognized = false;
         this.#current = { status: "unknown" };
         return false;

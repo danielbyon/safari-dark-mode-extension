@@ -1,0 +1,45 @@
+name: StoreKit access integration probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  storekit-host:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      STOREKIT_RESULT_BUNDLE: ${{ runner.temp }}/StoreKitAccessHost-${{ github.run_id }}-${{ github.run_attempt }}.xcresult
+    defaults:
+      run:
+        working-directory: Experiments/StoreKitAccess
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Report Xcode and Swift versions
+        run: |
+          xcodebuild -version
+          swift --version
+      - name: Run app-hosted StoreKit tests serially
+        run: >-
+          xcodebuild test
+          -project XcodeHost/StoreKitAccessHost.xcodeproj
+          -scheme StoreKitAccessHost
+          -destination 'platform=macOS,arch=arm64'
+          -disableAutomaticPackageResolution
+          -parallel-testing-enabled NO
+          -resultBundlePath "$STOREKIT_RESULT_BUNDLE"
+          ARCHS=arm64
+          ONLY_ACTIVE_ARCH=YES
+          CODE_SIGNING_ALLOWED=YES
+          CODE_SIGN_IDENTITY=-
+      - name: Preserve the StoreKit test result bundle
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: storekit-access-xcresult-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/StoreKitAccessHost-${{ github.run_id }}-${{ github.run_attempt }}.xcresult
+          if-no-files-found: ignore
+          retention-days: 14
