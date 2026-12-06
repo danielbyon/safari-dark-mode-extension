@@ -4,8 +4,8 @@ import XCTest
 
 final class CloudConfigurationDeletionTests: XCTestCase {
     func testUncertainDeletionRetryCannotTargetARecreatedConfiguration() throws {
-        let old = CloudConfigurationIdentity(id: "configuration-a", generation: 1)
-        let new = CloudConfigurationIdentity(id: "configuration-b", generation: 1)
+        let old = CloudConfigurationIdentity(accountID: "account-a", id: "configuration-a", generation: 1)
+        let new = CloudConfigurationIdentity(accountID: "account-a", id: "configuration-b", generation: 1)
         var study = CloudConfigurationDeletionStudy(
             configuration: old,
             localPreferences: ["theme": .string("midnight")]
@@ -34,7 +34,7 @@ final class CloudConfigurationDeletionTests: XCTestCase {
     }
 
     func testPartialDeletionFailureRemainsUnconfirmedAndRetriesOnlyFailedZones() throws {
-        let identity = CloudConfigurationIdentity(id: "configuration-a", generation: 1)
+        let identity = CloudConfigurationIdentity(accountID: "account-a", id: "configuration-a", generation: 1)
         var study = CloudConfigurationDeletionStudy(configuration: identity, localPreferences: [:])
         let request = try study.requestDeletion(
             operationID: "delete-a",
@@ -56,7 +56,7 @@ final class CloudConfigurationDeletionTests: XCTestCase {
     }
 
     func testIncompletePerZoneResultsCannotConfirmWholeConfigurationDeletion() throws {
-        let identity = CloudConfigurationIdentity(id: "configuration-a", generation: 1)
+        let identity = CloudConfigurationIdentity(accountID: "account-a", id: "configuration-a", generation: 1)
         var study = CloudConfigurationDeletionStudy(configuration: identity, localPreferences: [:])
         let request = try study.requestDeletion(
             operationID: "delete-a",
@@ -72,7 +72,7 @@ final class CloudConfigurationDeletionTests: XCTestCase {
     }
 
     func testDefinitiveFailureRemainsVisibleUntilAnExplicitRetry() throws {
-        let identity = CloudConfigurationIdentity(id: "configuration-a", generation: 1)
+        let identity = CloudConfigurationIdentity(accountID: "account-a", id: "configuration-a", generation: 1)
         var study = CloudConfigurationDeletionStudy(configuration: identity, localPreferences: [:])
         let request = try study.requestDeletion(operationID: "delete-a", zoneIDs: ["preferences"])
 
@@ -88,7 +88,7 @@ final class CloudConfigurationDeletionTests: XCTestCase {
     }
 
     func testDeletionFencesPendingAndInFlightUploadsWithoutRemovingLocalPreferences() throws {
-        let identity = CloudConfigurationIdentity(id: "configuration-a", generation: 1)
+        let identity = CloudConfigurationIdentity(accountID: "account-a", id: "configuration-a", generation: 1)
         var study = CloudConfigurationDeletionStudy(
             configuration: identity,
             localPreferences: ["site:example.com": .string("dark")]
@@ -110,8 +110,8 @@ final class CloudConfigurationDeletionTests: XCTestCase {
     }
 
     func testOfflineReplicaKeepsLocalEditsAndRejectsDeletedConfigurationOperations() throws {
-        let old = CloudConfigurationIdentity(id: "configuration-a", generation: 1)
-        let new = CloudConfigurationIdentity(id: "configuration-b", generation: 1)
+        let old = CloudConfigurationIdentity(accountID: "account-a", id: "configuration-a", generation: 1)
+        let new = CloudConfigurationIdentity(accountID: "account-a", id: "configuration-b", generation: 1)
         var owner = CloudConfigurationDeletionStudy(
             configuration: old,
             localPreferences: ["site:offline.example": .string("sepia")]
@@ -145,5 +145,134 @@ final class CloudConfigurationDeletionTests: XCTestCase {
             configuration: new,
             payload: "new-configuration-edit"
         )))
+    }
+
+    func testEarlierGenerationDeletionFencesActiveGenerationAndAllowsExplicitRecreation() throws {
+        let active = CloudConfigurationIdentity(accountID: "account-a", id: "configuration-a", generation: 2)
+        let older = CloudConfigurationIdentity(accountID: "account-a", id: "configuration-a", generation: 1)
+        let recreated = CloudConfigurationIdentity(accountID: "account-a", id: "configuration-b", generation: 1)
+        var replica = CloudConfigurationDeletionStudy(
+            configuration: active,
+            localPreferences: ["site:example.com": .string("dark")]
+        )
+        let activeUpload = CloudSyncOperation(
+            operationID: "active-generation-upload",
+            configuration: active,
+            payload: "brightness=0.8"
+        )
+        XCTAssertTrue(replica.queueUpload(activeUpload))
+        let inFlight = try XCTUnwrap(replica.beginUpload(operationID: activeUpload.operationID))
+
+        XCTAssertTrue(replica.observeRemoteDeletion(older, operationID: "delete-older-generation"))
+
+        XCTAssertNil(replica.currentConfiguration)
+        XCTAssertEqual(replica.localPreferences["site:example.com"], .string("dark"))
+        XCTAssertFalse(replica.queueUpload(activeUpload))
+        XCTAssertFalse(replica.completeUpload(inFlight))
+        XCTAssertFalse(replica.queueUpload(CloudSyncOperation(
+            operationID: "old-generation-upload",
+            configuration: older,
+            payload: "stale=true"
+        )))
+
+        try replica.createConfiguration(recreated)
+        XCTAssertFalse(replica.queueUpload(activeUpload))
+        XCTAssertTrue(replica.queueUpload(CloudSyncOperation(
+            operationID: "recreated-upload",
+            configuration: recreated,
+            payload: "brightness=0.8"
+        )))
+    }
+
+    func testConfirmedOlderGenerationDeletionFencesNewerPendingAndUncertainAttempts() throws {
+        let older = CloudConfigurationIdentity(accountID: "account-a", id: "configuration-a", generation: 1)
+        let newer = CloudConfigurationIdentity(accountID: "account-a", id: "configuration-a", generation: 2)
+        let localPreferences = ["site:example.com": PreferenceValue.string("dark")]
+        var pendingReplica = CloudConfigurationDeletionStudy(
+            configuration: newer,
+            localPreferences: localPreferences
+        )
+        let pending = try pendingReplica.requestDeletion(operationID: "delete-new-pending", zoneIDs: ["preferences"])
+
+        XCTAssertTrue(pendingReplica.observeRemoteDeletion(older, operationID: "delete-old-pending"))
+        let pendingDeletion = try XCTUnwrap(pendingReplica.deletionRequest(for: older))
+        XCTAssertEqual(pendingReplica.status(for: older), .confirmed(pendingDeletion))
+        XCTAssertEqual(pendingReplica.status(for: newer), .pending(pending))
+        XCTAssertEqual(pendingReplica.deletionRequest(for: newer), pending)
+        XCTAssertNil(pendingReplica.currentConfiguration)
+        XCTAssertEqual(pendingReplica.localPreferences, localPreferences)
+
+        var uncertainReplica = CloudConfigurationDeletionStudy(
+            configuration: newer,
+            localPreferences: localPreferences
+        )
+        let uncertain = try uncertainReplica.requestDeletion(
+            operationID: "delete-new-uncertain",
+            zoneIDs: ["preferences"]
+        )
+        XCTAssertTrue(uncertainReplica.recordDeletionOutcome(.uncertain, for: uncertain))
+
+        XCTAssertTrue(uncertainReplica.observeRemoteDeletion(older, operationID: "delete-old-uncertain"))
+        let uncertainDeletion = try XCTUnwrap(uncertainReplica.deletionRequest(for: older))
+        XCTAssertEqual(uncertainReplica.status(for: older), .confirmed(uncertainDeletion))
+        XCTAssertEqual(uncertainReplica.status(for: newer), .uncertain(uncertain))
+        XCTAssertEqual(uncertainReplica.deletionRequest(for: newer), uncertain)
+        XCTAssertNil(uncertainReplica.currentConfiguration)
+        XCTAssertEqual(uncertainReplica.localPreferences, localPreferences)
+    }
+
+    func testRemoteDeletionInAnotherAccountLeavesMatchingConfigurationActive() throws {
+        let accountA = CloudConfigurationIdentity(accountID: "account-a", id: "shared-configuration", generation: 1)
+        let accountB = CloudConfigurationIdentity(accountID: "account-b", id: "shared-configuration", generation: 1)
+        var replica = CloudConfigurationDeletionStudy(
+            configuration: accountA,
+            localPreferences: ["site:example.com": .string("dark")]
+        )
+        let upload = CloudSyncOperation(
+            operationID: "account-a-upload",
+            configuration: accountA,
+            payload: "brightness=0.8"
+        )
+        XCTAssertTrue(replica.queueUpload(upload))
+        let attempt = try XCTUnwrap(replica.beginUpload(operationID: upload.operationID))
+
+        XCTAssertTrue(replica.observeRemoteDeletion(accountB, operationID: "delete-account-b"))
+
+        XCTAssertEqual(replica.currentConfiguration, accountA)
+        XCTAssertEqual(replica.status(for: accountA), .active)
+        XCTAssertEqual(replica.localPreferences["site:example.com"], .string("dark"))
+        XCTAssertTrue(replica.completeUpload(attempt))
+        XCTAssertTrue(replica.observeRemoteDeletion(accountA, operationID: "delete-account-a"))
+        XCTAssertNil(replica.currentConfiguration)
+        XCTAssertThrowsError(try replica.createConfiguration(CloudConfigurationIdentity(
+            accountID: "account-b",
+            id: "shared-configuration",
+            generation: 2
+        )))
+        let recreated = CloudConfigurationIdentity(accountID: "account-b", id: "new-configuration", generation: 1)
+        try replica.createConfiguration(recreated)
+        XCTAssertEqual(replica.currentConfiguration, recreated)
+    }
+
+    func testNewerGenerationDeletionCanFollowConfirmedOlderGeneration() throws {
+        let older = CloudConfigurationIdentity(accountID: "account-a", id: "configuration-a", generation: 1)
+        let newer = CloudConfigurationIdentity(accountID: "account-a", id: "configuration-a", generation: 2)
+        let localPreferences = ["site:example.com": PreferenceValue.string("dark")]
+        var replica = CloudConfigurationDeletionStudy(
+            configuration: newer,
+            localPreferences: localPreferences
+        )
+
+        XCTAssertTrue(replica.observeRemoteDeletion(older, operationID: "delete-generation-one"))
+        let oldRequest = try XCTUnwrap(replica.deletionRequest(for: older))
+        XCTAssertEqual(replica.status(for: older), .confirmed(oldRequest))
+
+        XCTAssertTrue(replica.observeRemoteDeletion(newer, operationID: "delete-generation-two"))
+        let newRequest = try XCTUnwrap(replica.deletionRequest(for: newer))
+        XCTAssertEqual(replica.status(for: newer), .confirmed(newRequest))
+        XCTAssertEqual(replica.status(for: older), .confirmed(oldRequest))
+        XCTAssertEqual(replica.localPreferences, localPreferences)
+        XCTAssertFalse(replica.observeRemoteDeletion(older, operationID: "late-old-deletion"))
+        XCTAssertEqual(replica.status(for: newer), .confirmed(newRequest))
     }
 }

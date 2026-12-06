@@ -220,6 +220,40 @@ final class SyncDocumentTests: XCTestCase {
         )
     }
 
+    func testThemeReplacementChainEndingInInheritanceUsesScopeFallbackAndKeepsOverrides() throws {
+        let oldTheme = SyncRecordIdentity(scope: "theme:old", incarnation: "old-v1")
+        let middleTheme = SyncRecordIdentity(scope: "theme:middle", incarnation: "middle-v1")
+        let globalReference = field("global", "global", "theme")
+        let siteReference = field("site:example.com", "rule-v1", "theme")
+        let siteBrightness = field("site:example.com", "rule-v1", "brightness")
+        var local = SyncDocument(configurationID: "device-local")
+        try local.apply(edit("global-old-theme", globalReference, .string("theme:old"), timestamp: 1, replica: "phone"))
+        try local.apply(edit("site-old-theme", siteReference, .string("theme:old"), timestamp: 2, replica: "phone"))
+        try local.apply(edit("site-brightness", siteBrightness, .number(0.65), timestamp: 3, replica: "phone"))
+
+        var cloud = SyncDocument(configurationID: "cloud-main")
+        try cloud.deleteRecord(
+            oldTheme,
+            operationID: "delete-old-theme",
+            version: EditVersion(timestamp: 4, replicaID: "mac", operationID: "delete-old-theme"),
+            themeChoice: .replace(with: "theme:middle")
+        )
+        try cloud.deleteRecord(
+            middleTheme,
+            operationID: "delete-middle-theme",
+            version: EditVersion(timestamp: 5, replicaID: "mac", operationID: "delete-middle-theme"),
+            themeChoice: .inherit
+        )
+
+        let merged = try local.merged(with: cloud, configurationID: "cloud-main")
+
+        XCTAssertTrue(merged.isDeleted(oldTheme))
+        XCTAssertTrue(merged.isDeleted(middleTheme))
+        XCTAssertEqual(merged.value(for: globalReference), .string("graphite"))
+        XCTAssertNil(merged.value(for: siteReference))
+        XCTAssertEqual(merged.value(for: siteBrightness), .number(0.65))
+    }
+
     func testSyncBoundaryIncludesSharedPreferencesAndRejectsDeviceOrTransientState() throws {
         let globalBrightness = field("global", "global", "brightness")
         let themeBackground = field("theme:night", "night-v1", "background")

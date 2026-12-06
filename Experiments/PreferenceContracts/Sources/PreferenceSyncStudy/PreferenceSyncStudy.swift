@@ -15,47 +15,14 @@ struct SyncFieldKey: Equatable, Hashable, Codable, Sendable {
 
 /// Limits study documents to saved shared preferences; unknown and device-only state stays local.
 enum SyncFieldPolicy {
-    private static let appearanceFields: Set = [
-        "background",
-        "brightness",
-        "contrast",
-        "imageDimming",
-        "link",
-        "mode",
-        "saturation",
-        "text",
-        "warmth",
-    ]
-    private static let globalFields = appearanceFields.union(["theme"])
-    private static let themeFields = appearanceFields
-    private static let siteRuleFields = appearanceFields.union(["activation", "theme", "useMyTheme"])
-
     static func isSynchronizable(_ key: SyncFieldKey) -> Bool {
-        guard !key.record.incarnation.isEmpty else {
-            return false
-        }
-
-        let scope = key.record.scope
-        return switch scope {
-        case "global":
-            globalFields.contains(key.field)
-        case _ where hasNamedSuffix(scope, prefix: "theme:"):
-            themeFields.contains(key.field)
-        case _ where hasNamedSuffix(scope, prefix: "site:"):
-            siteRuleFields.contains(key.field)
-        default:
-            false
-        }
+        !key.record.incarnation.isEmpty
+            && PreferenceSyncFieldPolicy.isSynchronizable(scopeIdentity: key.record.scope, field: key.field)
     }
 
     static func isSynchronizableRecord(_ record: SyncRecordIdentity) -> Bool {
-        !record.incarnation.isEmpty && (record.scope == "global"
-            || hasNamedSuffix(record.scope, prefix: "theme:")
-            || hasNamedSuffix(record.scope, prefix: "site:"))
-    }
-
-    private static func hasNamedSuffix(_ value: String, prefix: String) -> Bool {
-        value.hasPrefix(prefix) && value.count > prefix.count
+        !record.incarnation.isEmpty
+            && PreferenceSyncFieldPolicy.isSynchronizableRecord(scopeIdentity: record.scope)
     }
 }
 
@@ -126,7 +93,7 @@ struct ThemeReferenceResolver: Sendable {
             case let .replace(with: replacement):
                 currentTheme = replacement
             case .inherit:
-                return .inherit
+                return fallbackResolution(fallback)
             }
         }
         return .theme(currentTheme)

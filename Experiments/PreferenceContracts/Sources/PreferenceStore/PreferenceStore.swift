@@ -7,6 +7,54 @@ public final class PreferenceStore {
     private let db: SQLiteDatabase
     private let verifiedDomains: Set<PreferenceScope>
 
+    /// Coordinates study outbox work without taking ownership of the store transaction.
+    private struct SyncStudyMutationCoordinator {
+        enum SchemaMode {
+            case existingOnly
+            case ensure
+        }
+
+        let store: PreferenceStore
+
+        func outboxIdentity(
+            for operation: PreferenceOperation,
+            schemaMode: SchemaMode
+        ) throws -> PreferenceSyncStudyIdentity? {
+            let isSynchronizable = PreferenceSyncFieldPolicy.isSynchronizable(operation)
+            let metadata: PreferenceSyncStudyMetadata?
+            switch schemaMode {
+            case .ensure:
+                try store.ensureSyncStudySchema()
+                metadata = isSynchronizable ? try store.syncStudyMetadata() : nil
+            case .existingOnly:
+                if isSynchronizable, try store.hasSyncStudySchema() {
+                    metadata = try store.syncStudyMetadata()
+                } else {
+                    metadata = nil
+                }
+            }
+
+            switch metadata?.participation.status {
+            case .enabled,
+                 .temporarilyUnavailable:
+                guard let identity = metadata?.participation.identity else {
+                    throw PreferenceStoreError.invalidOperation
+                }
+
+                return identity
+            default:
+                return nil
+            }
+        }
+
+        func enqueue(_ operation: PreferenceOperation, for identity: PreferenceSyncStudyIdentity) throws {
+            try store.insertSyncOutbox(PreferenceSyncStudyOutboxEntry(
+                identity: identity,
+                operation: operation
+            ))
+        }
+    }
+
     private init(_ db: SQLiteDatabase, verifiedDomains: Set<PreferenceScope>) {
         self.db = db
         self.verifiedDomains = verifiedDomains
@@ -92,7 +140,7 @@ public final class PreferenceStore {
     public func apply(_ operation: PreferenceOperation) throws -> PreferenceSnapshot {
         let prepared = try PreparedPreferenceOperation(operation)
         let outcome = try db.transaction(writing: true) {
-            try applyWithinTransaction(prepared).outcome
+            try applyLocalMutationWithinTransaction(prepared, schemaMode: .existingOnly)
         }
         switch outcome {
         case let .applied(receipt):
@@ -100,6 +148,25 @@ public final class PreferenceStore {
         case let .rejected(rejection):
             throw rejection
         }
+    }
+
+    /// Applies every local writer through the same receipt and optional outbox transaction.
+    private func applyLocalMutationWithinTransaction(
+        _ prepared: PreparedPreferenceOperation,
+        schemaMode: SyncStudyMutationCoordinator.SchemaMode
+    ) throws -> RecordedOutcome {
+        let syncCoordinator = SyncStudyMutationCoordinator(store: self)
+        let outboxIdentity = try syncCoordinator.outboxIdentity(
+            for: prepared.operation,
+            schemaMode: schemaMode
+        )
+        let application = try applyWithinTransaction(prepared)
+        if application.isNew,
+           case .applied = application.outcome,
+           let outboxIdentity {
+            try syncCoordinator.enqueue(prepared.operation, for: outboxIdentity)
+        }
+        return application.outcome
     }
 
     /// Applies an operation inside its caller's transaction and reports whether it created a receipt.
@@ -261,6 +328,12 @@ extension PreferenceStore {
                         "Sync outbox identity does not match its payload"
                     )
                 }
+                guard PreferenceSyncFieldPolicy.isSynchronizable(entry.operation) else {
+                    throw PreferenceStoreError.database(
+                        SQLITE_CORRUPT,
+                        "Sync outbox contains a local-only preference operation"
+                    )
+                }
 
                 outbox.append(entry)
             }
@@ -268,7 +341,7 @@ extension PreferenceStore {
         }
     }
 
-    /// Persists participation, rejects deleted cloud configurations, and clears checkpoints on identity changes.
+    /// Persists participation, fences deleted configurations for their account, and clears stale checkpoints.
     package func setSyncStudyParticipation(_ participation: PreferenceSyncStudyParticipation) throws {
         try db.transaction(writing: true) {
             try ensureSyncStudySchema()
@@ -292,30 +365,9 @@ extension PreferenceStore {
 
     /// Commits an accepted local edit and its eligible outbox entry as one unit.
     package func applyLocalSyncStudyOperation(_ operation: PreferenceOperation) throws -> PreferenceSnapshot {
+        let prepared = try PreparedPreferenceOperation(operation)
         let result = try db.transaction(writing: true) {
-            try ensureSyncStudySchema()
-            let metadata = try syncStudyMetadata()
-            let outboxIdentity: PreferenceSyncStudyIdentity?
-            switch metadata.participation.status {
-            case .enabled,
-                 .temporarilyUnavailable:
-                guard let identity = metadata.participation.identity else {
-                    throw PreferenceStoreError.invalidOperation
-                }
-
-                outboxIdentity = identity
-            default:
-                outboxIdentity = nil
-            }
-
-            let application = try applyWithinTransaction(operation)
-            if case let .applied(snapshot) = application.outcome,
-               application.isNew,
-               let identity = outboxIdentity {
-                try insertSyncOutbox(PreferenceSyncStudyOutboxEntry(identity: identity, operation: operation))
-                return RecordedOutcome.applied(snapshot)
-            }
-            return application.outcome
+            try applyLocalMutationWithinTransaction(prepared, schemaMode: .ensure)
         }
         switch result {
         case let .applied(snapshot):
@@ -336,6 +388,9 @@ extension PreferenceStore {
             let metadata = try syncStudyMetadata()
             guard metadata.participation.status == .enabled,
                   metadata.participation.identity == identity else {
+                throw PreferenceStoreError.invalidOperation
+            }
+            guard operations.allSatisfy(PreferenceSyncFieldPolicy.isSynchronizable) else {
                 throw PreferenceStoreError.invalidOperation
             }
 
@@ -366,6 +421,9 @@ extension PreferenceStore {
             let metadata = try syncStudyMetadata()
             guard metadata.participation.status == .enabled,
                   metadata.participation.identity == checkpoint.identity else {
+                throw PreferenceStoreError.invalidOperation
+            }
+            guard operations.allSatisfy(PreferenceSyncFieldPolicy.isSynchronizable) else {
                 throw PreferenceStoreError.invalidOperation
             }
 
@@ -409,18 +467,28 @@ extension PreferenceStore {
         }
     }
 
-    /// Saves one deletion attempt and ignores stale or regressive callbacks without touching preferences.
+    /// Persists deletion attempts and keeps confirmed account/configuration deletion terminal across generations.
     package func recordSyncStudyDeletion(_ deletion: PreferenceSyncStudyDeletionRecord) throws {
         try db.transaction(writing: true) {
             try ensureSyncStudySchema()
             try validate(deletion)
             var metadata = try syncStudyMetadata()
-            if let index = metadata.deletions.firstIndex(where: {
-                $0.identity == deletion.identity && $0.operationID == deletion.operationID
-            }) {
+            var latestDeletionGeneration: Int64?
+            var hasConfirmedDeletion = false
+            for existing in metadata.deletions where
+                existing.identity.accountID == deletion.identity.accountID
+                && existing.identity.configurationID == deletion.identity.configurationID {
+                latestDeletionGeneration = max(
+                    latestDeletionGeneration ?? existing.identity.generation,
+                    existing.identity.generation
+                )
+                hasConfirmedDeletion = hasConfirmedDeletion || existing.phase == .confirmed
+            }
+            if let index = metadata.deletions.firstIndex(where: { $0.identity == deletion.identity }) {
                 let previous = metadata.deletions[index]
-                guard deletion.attempt >= previous.attempt,
-                      !(previous.phase == .confirmed && deletion.phase != .confirmed) else {
+                guard previous.operationID == deletion.operationID,
+                      previous.phase != .confirmed,
+                      deletion.attempt >= previous.attempt else {
                     return
                 }
 
@@ -434,8 +502,20 @@ extension PreferenceStore {
                 }
                 metadata.deletions[index] = deletion
             } else {
+                let isAtOrAfterLatest = latestDeletionGeneration.map {
+                    $0 <= deletion.identity.generation
+                } ?? true
+                guard deletion.phase == .confirmed
+                    || (!hasConfirmedDeletion && isAtOrAfterLatest) else {
+                    return
+                }
+
                 metadata.deletions.append(deletion)
             }
+            let resultingLatestGeneration = max(
+                latestDeletionGeneration ?? deletion.identity.generation,
+                deletion.identity.generation
+            )
             metadata.deletions.sort {
                 ($0.identity.accountID, $0.identity.configurationID, $0.identity.generation, $0.operationID)
                     < ($1.identity.accountID, $1.identity.configurationID, $1.identity.generation, $1.operationID)
@@ -443,16 +523,30 @@ extension PreferenceStore {
             if let activeIdentity = metadata.participation.identity,
                activeIdentity.accountID == deletion.identity.accountID,
                activeIdentity.configurationID == deletion.identity.configurationID {
-                metadata.participation = PreferenceSyncStudyParticipation(
-                    status: participationStatus(for: deletion.phase),
-                    identity: deletion.identity,
-                    pendingAccountID: nil,
-                    generation: deletion.identity.generation
-                )
-                metadata.checkpoint = nil
+                let configurationHasConfirmedDeletion = hasConfirmedDeletion || deletion.phase == .confirmed
+                if configurationHasConfirmedDeletion
+                    || resultingLatestGeneration == deletion.identity.generation {
+                    metadata.participation = PreferenceSyncStudyParticipation(
+                        status: configurationHasConfirmedDeletion
+                            ? .deletionConfirmed
+                            : participationStatus(for: deletion.phase),
+                        identity: activeIdentity,
+                        pendingAccountID: nil,
+                        generation: activeIdentity.generation
+                    )
+                    metadata.checkpoint = nil
+                }
             }
             try saveSyncStudyMetadata(metadata)
         }
+    }
+
+    private func hasSyncStudySchema() throws -> Bool {
+        try db.first(
+            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='study_sync_schema'",
+            [],
+            { _ in true }
+        ) ?? false
     }
 
     /// Creates the versioned study namespace without changing SQLite's application schema marker.
@@ -516,6 +610,10 @@ extension PreferenceStore {
     }
 
     private func insertSyncOutbox(_ entry: PreferenceSyncStudyOutboxEntry) throws {
+        guard PreferenceSyncFieldPolicy.isSynchronizable(entry.operation) else {
+            throw PreferenceStoreError.invalidOperation
+        }
+
         try db.execute("""
         INSERT INTO study_sync_outbox (operation_id, account_id, configuration_id, generation, payload)
         VALUES (?, ?, ?, ?, ?)

@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import PreferenceStore
+import SQLite3
 import XCTest
 @testable import PreferenceSyncStudy
 
@@ -58,6 +59,239 @@ final class PreferenceSyncPersistenceTests: XCTestCase {
             reopenedAfterSwitch.pendingOutbox(for: identity("account-b", "cloud-b", 3)).map(\.operation),
             [explicitNewAccountEdit]
         )
+    }
+
+    func testOrdinaryApplyFromIndependentConnectionRecordsOneReceiptAndOutboxOperation() throws {
+        let fixture = try SyncStoreFixture()
+        let syncIdentity = identity("account-a", "cloud-a", 1)
+        let adapter = try PreferenceSyncPersistenceAdapter(store: PreferenceStore.open(at: fixture.url))
+        try adapter.setParticipation(participation(.enabled, syncIdentity))
+        let edit = operation(
+            "00000000-0000-0000-0000-000000000650",
+            base: 0,
+            ["brightness": .number(0.65)]
+        )
+
+        let firstWriter = try PreferenceStore.open(at: fixture.url)
+        let receipt = try firstWriter.apply(edit)
+        let retryWriter = try PreferenceStore.open(at: fixture.url)
+        let retryReceipt = try retryWriter.apply(edit)
+        let recovered = try PreferenceSyncPersistenceAdapter(
+            store: PreferenceStore.open(at: fixture.url)
+        ).load()
+
+        XCTAssertEqual(receipt.revision, 1)
+        XCTAssertEqual(retryReceipt, receipt)
+        XCTAssertEqual(try adapter.read(.global).fields["brightness"], .number(0.65))
+        XCTAssertEqual(recovered.pendingOutbox(for: syncIdentity).map(\.operation), [edit])
+    }
+
+    func testOrdinaryApplyRetriesNeverJoinLaterParticipationIdentity() throws {
+        let fixture = try SyncStoreFixture()
+        let originalIdentity = identity("account-a", "cloud-a", 1)
+        let newIdentity = identity("account-b", "cloud-b", 3)
+        let store = try PreferenceStore.open(at: fixture.url)
+        let adapter = PreferenceSyncPersistenceAdapter(store: store)
+        try adapter.setParticipation(participation(.disabled, originalIdentity))
+        let disabledEdit = operation(
+            "00000000-0000-0000-0000-000000000658",
+            base: 0,
+            ["brightness": .number(0.55)]
+        )
+        let disabledReceipt = try store.apply(disabledEdit)
+
+        try adapter.setParticipation(participation(.enabled, originalIdentity))
+        let reenabledRetry = try PreferenceStore.open(at: fixture.url).apply(disabledEdit)
+        XCTAssertEqual(reenabledRetry, disabledReceipt)
+        XCTAssertTrue(try adapter.load().outbox.isEmpty)
+
+        let enabledEdit = operation(
+            "00000000-0000-0000-0000-000000000659",
+            base: 1,
+            ["contrast": .number(1.15)]
+        )
+        let enabledReceipt = try PreferenceStore.open(at: fixture.url).apply(enabledEdit)
+        try adapter.setParticipation(participation(.enabled, newIdentity))
+        let switchedAccountRetry = try PreferenceStore.open(at: fixture.url).apply(enabledEdit)
+        let recovered = try adapter.load()
+
+        XCTAssertEqual(switchedAccountRetry, enabledReceipt)
+        XCTAssertEqual(recovered.pendingOutbox(for: originalIdentity).map(\.operation), [enabledEdit])
+        XCTAssertTrue(recovered.pendingOutbox(for: newIdentity).isEmpty)
+        XCTAssertEqual(recovered.metadata.participation, participation(.enabled, newIdentity))
+        XCTAssertEqual(try adapter.read(.global).fields["brightness"], .number(0.55))
+        XCTAssertEqual(try adapter.read(.global).fields["contrast"], .number(1.15))
+    }
+
+    func testOrdinaryApplyKeepsDeviceActivationAndPauseLocalWhilePersistingSiteActivation() throws {
+        let fixture = try SyncStoreFixture()
+        let syncIdentity = identity("account-a", "cloud-a", 1)
+        let store = try PreferenceStore.open(at: fixture.url)
+        let adapter = PreferenceSyncPersistenceAdapter(store: store)
+        try adapter.setParticipation(participation(.enabled, syncIdentity))
+        let deviceEdit = operation(
+            "00000000-0000-0000-0000-000000000651",
+            base: 0,
+            ["activation": .string("schedule"), "paused": .bool(true)],
+            expected: "device",
+            scope: .device
+        )
+
+        let trace = SQLStatementTrace()
+        let traceStatus = sqlite3_trace_v2(
+            store.sqliteHandle,
+            UInt32(SQLITE_TRACE_STMT),
+            { _, context, statement, _ in
+                guard let context,
+                      let statement,
+                      let sql = sqlite3_sql(OpaquePointer(statement))
+                else {
+                    return 0
+                }
+
+                Unmanaged<SQLStatementTrace>.fromOpaque(context)
+                    .takeUnretainedValue()
+                    .statements
+                    .append(String(cString: sql))
+                return 0
+            },
+            Unmanaged.passUnretained(trace).toOpaque()
+        )
+        XCTAssertEqual(traceStatus, SQLITE_OK)
+        defer { sqlite3_trace_v2(store.sqliteHandle, 0, nil, nil) }
+        _ = try store.apply(deviceEdit)
+        XCTAssertFalse(trace.statements.contains { $0.contains("sqlite_schema") })
+        XCTAssertFalse(trace.statements.contains { $0.contains("study_sync_participation") })
+
+        let device = try adapter.read(.device)
+        XCTAssertEqual(device.fields["activation"], .string("schedule"))
+        XCTAssertEqual(device.fields["paused"], .bool(true))
+        XCTAssertTrue(try adapter.load().outbox.isEmpty)
+
+        let deviceDelete = operation(
+            "00000000-0000-0000-0000-000000000655",
+            base: 1,
+            [:],
+            expected: "device",
+            scope: .device,
+            action: .delete
+        )
+        XCTAssertFalse(PreferenceSyncFieldPolicy.isSynchronizable(deviceDelete))
+        XCTAssertTrue(try adapter.load().outbox.isEmpty)
+
+        let siteScope = try PreferenceScope(kind: .host, host: "example.com")
+        let siteActivation = operation(
+            "00000000-0000-0000-0000-000000000652",
+            base: 1,
+            ["activation": .string("follow-system")],
+            expected: nil,
+            scope: siteScope
+        )
+        _ = try store.apply(siteActivation)
+
+        let persisted = try adapter.load().pendingOutbox(for: syncIdentity)
+        XCTAssertEqual(persisted.map(\.operation), [siteActivation])
+        XCTAssertEqual(persisted.first?.operation.target.scope, siteScope)
+        XCTAssertEqual(try adapter.read(siteScope).fields["activation"], .string("follow-system"))
+    }
+
+    func testDomainDeletionMapsToDistinctCanonicalSiteIdentityAndSurvivesPayloadRoundTrip() throws {
+        let fixture = try SyncStoreFixture()
+        let syncIdentity = identity("account-a", "cloud-a", 1)
+        let domainScope = try PreferenceScope(kind: .domain, host: "example.com", psl: "tldts-7.6.4")
+        let hostScope = try PreferenceScope(kind: .host, host: "example.com")
+        let sectionScope = try PreferenceScope(kind: .section, host: "example.com", path: "/docs/")
+        let otherSectionScope = try PreferenceScope(kind: .section, host: "example.com", path: "/help/")
+        let adapter = try PreferenceSyncPersistenceAdapter(
+            store: PreferenceStore.open(at: fixture.url, verifiedDomains: [domainScope])
+        )
+        try adapter.setParticipation(participation(.enabled, syncIdentity))
+        let domainIdentity = try XCTUnwrap(PreferenceSyncFieldPolicy.synchronizationIdentity(for: domainScope))
+        let hostIdentity = try XCTUnwrap(PreferenceSyncFieldPolicy.synchronizationIdentity(for: hostScope))
+        let sectionIdentity = try XCTUnwrap(PreferenceSyncFieldPolicy.synchronizationIdentity(for: sectionScope))
+        let otherSectionIdentity = try XCTUnwrap(
+            PreferenceSyncFieldPolicy.synchronizationIdentity(for: otherSectionScope)
+        )
+
+        XCTAssertTrue(domainIdentity.hasPrefix("site:"))
+        XCTAssertTrue(PreferenceSyncFieldPolicy.isSynchronizableRecord(scopeIdentity: domainIdentity))
+        XCTAssertFalse(PreferenceSyncFieldPolicy.isSynchronizableRecord(scopeIdentity: "domain:example.com"))
+        XCTAssertNotEqual(domainIdentity, hostIdentity)
+        XCTAssertNotEqual(sectionIdentity, otherSectionIdentity)
+        XCTAssertNil(PreferenceSyncFieldPolicy.synchronizationIdentity(for: .device))
+
+        let create = operation(
+            "00000000-0000-0000-0000-000000000656",
+            base: 0,
+            ["activation": .string("follow-system")],
+            expected: nil,
+            scope: domainScope
+        )
+        let created = try adapter.applyLocal(create)
+        let deletion = try operation(
+            "00000000-0000-0000-0000-000000000657",
+            base: created.revision,
+            [:],
+            expected: XCTUnwrap(created.incarnation),
+            scope: domainScope,
+            action: .delete
+        )
+        XCTAssertTrue(PreferenceSyncFieldPolicy.isSynchronizable(deletion))
+        _ = try adapter.applyLocal(deletion)
+
+        let entry = try XCTUnwrap(try adapter.load().pendingOutbox(for: syncIdentity).last)
+        XCTAssertEqual(entry.operation, deletion)
+        let payload = try JSONEncoder().encode(entry)
+        let decoded = try JSONDecoder().decode(PreferenceSyncStudyOutboxEntry.self, from: payload)
+        XCTAssertEqual(decoded, entry)
+        XCTAssertEqual(decoded.operation.target.scope, domainScope)
+        XCTAssertEqual(try adapter.read(domainScope).incarnation, nil)
+    }
+
+    func testRemoteAdmissionRejectsDevicePreferencesAtomicallyAndKeepsSiteActivationSyncable() throws {
+        let fixture = try SyncStoreFixture()
+        let syncIdentity = identity("account-a", "cloud-a", 1)
+        let adapter = try PreferenceSyncPersistenceAdapter(store: PreferenceStore.open(at: fixture.url))
+        try adapter.setParticipation(participation(.enabled, syncIdentity))
+        let deviceScope = PreferenceScope.device
+        let siteScope = try PreferenceScope(kind: .host, host: "example.com")
+        let remoteSiteActivation = operation(
+            "00000000-0000-0000-0000-000000000653",
+            base: 0,
+            ["activation": .string("on")],
+            expected: nil,
+            scope: siteScope
+        )
+        let remoteDeviceDelete = operation(
+            "00000000-0000-0000-0000-000000000654",
+            base: 0,
+            [:],
+            expected: "device",
+            scope: deviceScope,
+            action: .delete
+        )
+        let checkpoint = PreferenceSyncStudyCheckpoint(
+            identity: syncIdentity,
+            engineState: Data("engine-state".utf8),
+            changeToken: Data("remote-token".utf8)
+        )
+
+        XCTAssertThrowsError(try adapter.applyRemote(
+            [remoteSiteActivation, remoteDeviceDelete],
+            checkpoint: checkpoint
+        ))
+
+        XCTAssertEqual(try adapter.read(.global).revision, 0)
+        XCTAssertTrue(try adapter.read(deviceScope).fields.isEmpty)
+        XCTAssertTrue(try adapter.read(siteScope).fields.isEmpty)
+        XCTAssertNil(try adapter.load().metadata.checkpoint)
+        XCTAssertTrue(try adapter.load().outbox.isEmpty)
+
+        _ = try adapter.applyRemote([remoteSiteActivation], checkpoint: checkpoint)
+        let accepted = try adapter.read(siteScope)
+        XCTAssertEqual(accepted.fields["activation"], .string("on"))
+        XCTAssertEqual(try adapter.load().metadata.checkpoint, checkpoint)
+        XCTAssertTrue(try adapter.load().outbox.isEmpty)
     }
 
     func testDisabledLocalEditPersistsWithoutCreatingOutgoingOperation() throws {
@@ -138,7 +372,7 @@ final class PreferenceSyncPersistenceTests: XCTestCase {
         try adapter.recordDeletion(deletion)
 
         let fenced = try adapter.load()
-        XCTAssertEqual(fenced.metadata.participation, participation(.deletionPending, olderIdentity))
+        XCTAssertEqual(fenced.metadata.participation, participation(.deletionPending, activeIdentity))
         XCTAssertEqual(fenced.pendingOutbox(for: activeIdentity).map(\.operation), [existingEdit])
 
         let afterDeletionEdit = operation(
@@ -152,6 +386,260 @@ final class PreferenceSyncPersistenceTests: XCTestCase {
         XCTAssertEqual(try adapter.read(.global).fields["contrast"], .number(1.1))
         XCTAssertEqual(afterLocalEdit.pendingOutbox(for: activeIdentity).map(\.operation), [existingEdit])
         XCTAssertFalse(try adapter.acknowledge(existingEntry))
+    }
+
+    func testLaterGenerationDeletionPersistsAfterEarlierConfirmation() throws {
+        let fixture = try SyncStoreFixture()
+        let olderIdentity = identity("account-a", "cloud-a", 1)
+        let newerIdentity = identity("account-a", "cloud-a", 2)
+        let adapter = try PreferenceSyncPersistenceAdapter(store: PreferenceStore.open(at: fixture.url))
+        try adapter.setParticipation(participation(.enabled, newerIdentity))
+        let olderDeletion = PreferenceSyncStudyDeletionRecord(
+            identity: olderIdentity,
+            operationID: "delete-generation-one",
+            attempt: 1,
+            phase: .confirmed,
+            zoneIDs: ["preferences"],
+            failedZoneIDs: []
+        )
+        let newerDeletion = PreferenceSyncStudyDeletionRecord(
+            identity: newerIdentity,
+            operationID: "delete-generation-two",
+            attempt: 1,
+            phase: .confirmed,
+            zoneIDs: ["preferences"],
+            failedZoneIDs: []
+        )
+
+        try adapter.recordDeletion(olderDeletion)
+        try adapter.recordDeletion(newerDeletion)
+
+        let snapshot = try adapter.load()
+        XCTAssertEqual(snapshot.metadata.deletions, [olderDeletion, newerDeletion])
+        XCTAssertEqual(snapshot.metadata.participation, participation(.deletionConfirmed, newerIdentity))
+    }
+
+    func testOlderDeletionCompletionCannotRegressNewerGenerationState() throws {
+        let fixture = try SyncStoreFixture()
+        let olderIdentity = identity("account-a", "cloud-a", 1)
+        let newerIdentity = identity("account-a", "cloud-a", 2)
+        let adapter = try PreferenceSyncPersistenceAdapter(store: PreferenceStore.open(at: fixture.url))
+        try adapter.setParticipation(participation(.enabled, newerIdentity))
+        let olderPending = PreferenceSyncStudyDeletionRecord(
+            identity: olderIdentity,
+            operationID: "delete-generation-one",
+            attempt: 1,
+            phase: .pending,
+            zoneIDs: ["preferences"],
+            failedZoneIDs: []
+        )
+        let newerConfirmed = PreferenceSyncStudyDeletionRecord(
+            identity: newerIdentity,
+            operationID: "delete-generation-two",
+            attempt: 1,
+            phase: .confirmed,
+            zoneIDs: ["preferences"],
+            failedZoneIDs: []
+        )
+        try adapter.recordDeletion(olderPending)
+        try adapter.recordDeletion(newerConfirmed)
+        let olderConfirmed = PreferenceSyncStudyDeletionRecord(
+            identity: olderIdentity,
+            operationID: olderPending.operationID,
+            attempt: olderPending.attempt,
+            phase: .confirmed,
+            zoneIDs: olderPending.zoneIDs,
+            failedZoneIDs: []
+        )
+
+        try adapter.recordDeletion(olderConfirmed)
+
+        let snapshot = try adapter.load()
+        XCTAssertEqual(snapshot.metadata.deletions, [olderConfirmed, newerConfirmed])
+        XCTAssertEqual(snapshot.metadata.participation, participation(.deletionConfirmed, newerIdentity))
+    }
+
+    func testOlderConfirmedDeletionDominatesNewerFailedAttempt() throws {
+        let fixture = try SyncStoreFixture()
+        let olderIdentity = identity("account-a", "cloud-a", 1)
+        let newerIdentity = identity("account-a", "cloud-a", 2)
+        let postDeletionIdentity = identity("account-a", "cloud-a", 3)
+        let adapter = try PreferenceSyncPersistenceAdapter(store: PreferenceStore.open(at: fixture.url))
+        try adapter.setParticipation(participation(.enabled, newerIdentity))
+        let olderPending = PreferenceSyncStudyDeletionRecord(
+            identity: olderIdentity,
+            operationID: "delete-generation-one",
+            attempt: 1,
+            phase: .pending,
+            zoneIDs: ["preferences"],
+            failedZoneIDs: []
+        )
+        let newerPending = PreferenceSyncStudyDeletionRecord(
+            identity: newerIdentity,
+            operationID: "delete-generation-two",
+            attempt: 1,
+            phase: .pending,
+            zoneIDs: ["preferences"],
+            failedZoneIDs: []
+        )
+        try adapter.recordDeletion(olderPending)
+        try adapter.recordDeletion(newerPending)
+
+        let olderConfirmed = PreferenceSyncStudyDeletionRecord(
+            identity: olderIdentity,
+            operationID: olderPending.operationID,
+            attempt: olderPending.attempt,
+            phase: .confirmed,
+            zoneIDs: olderPending.zoneIDs,
+            failedZoneIDs: []
+        )
+        try adapter.recordDeletion(olderConfirmed)
+        let newerFailed = PreferenceSyncStudyDeletionRecord(
+            identity: newerIdentity,
+            operationID: newerPending.operationID,
+            attempt: newerPending.attempt,
+            phase: .failed,
+            zoneIDs: newerPending.zoneIDs,
+            failedZoneIDs: []
+        )
+        try adapter.recordDeletion(newerFailed)
+
+        let snapshot = try adapter.load()
+        XCTAssertEqual(snapshot.metadata.deletions, [olderConfirmed, newerFailed])
+        XCTAssertEqual(snapshot.metadata.participation, participation(.deletionConfirmed, newerIdentity))
+        XCTAssertThrowsError(try adapter.setParticipation(participation(.enabled, newerIdentity)))
+
+        try adapter.recordDeletion(PreferenceSyncStudyDeletionRecord(
+            identity: postDeletionIdentity,
+            operationID: "new-operation-after-confirmation",
+            attempt: 1,
+            phase: .pending,
+            zoneIDs: ["different-target"],
+            failedZoneIDs: []
+        ))
+        let terminalSnapshot = try adapter.load()
+        XCTAssertEqual(terminalSnapshot.metadata.deletions, [olderConfirmed, newerFailed])
+        XCTAssertEqual(
+            terminalSnapshot.metadata.participation,
+            participation(.deletionConfirmed, newerIdentity)
+        )
+    }
+
+    func testEarlierGenerationDeletionRejectsStaleCallbacksAndAllowsNewConfigurationIdentity() throws {
+        let fixture = try SyncStoreFixture()
+        let olderIdentity = identity("account-a", "cloud-a", 1)
+        let activeIdentity = identity("account-a", "cloud-a", 2)
+        let recreatedIdentity = identity("account-a", "cloud-b", 3)
+        let adapter = try PreferenceSyncPersistenceAdapter(store: PreferenceStore.open(at: fixture.url))
+        try adapter.setParticipation(participation(.enabled, activeIdentity))
+        let existingEdit = operation("00000000-0000-0000-0000-000000000905", base: 0, ["brightness": .number(0.6)])
+        _ = try adapter.applyLocal(existingEdit)
+        let existingEntry = try XCTUnwrap(try adapter.load().pendingOutbox(for: activeIdentity).first)
+        let deletion = PreferenceSyncStudyDeletionRecord(
+            identity: olderIdentity,
+            operationID: "delete-original-target",
+            attempt: 1,
+            phase: .pending,
+            zoneIDs: ["preferences"],
+            failedZoneIDs: []
+        )
+        try adapter.recordDeletion(deletion)
+
+        try adapter.recordDeletion(PreferenceSyncStudyDeletionRecord(
+            identity: olderIdentity,
+            operationID: "stale-different-target",
+            attempt: 9,
+            phase: .confirmed,
+            zoneIDs: ["preferences"],
+            failedZoneIDs: []
+        ))
+
+        let fenced = try adapter.load()
+        XCTAssertEqual(fenced.metadata.deletions, [deletion])
+        XCTAssertEqual(fenced.metadata.participation, participation(.deletionPending, activeIdentity))
+        XCTAssertEqual(try adapter.read(.global).fields["brightness"], .number(0.6))
+        XCTAssertEqual(fenced.pendingOutbox(for: activeIdentity).map(\.operation), [existingEdit])
+        XCTAssertFalse(try adapter.acknowledge(existingEntry))
+
+        let staleRemoteEdit = operation(
+            "00000000-0000-0000-0000-000000000906",
+            base: 1,
+            ["contrast": .number(1.2)]
+        )
+        XCTAssertThrowsError(try adapter.applyRemote(
+            [staleRemoteEdit],
+            checkpoint: PreferenceSyncStudyCheckpoint(
+                identity: activeIdentity,
+                engineState: Data(),
+                changeToken: nil
+            )
+        ))
+
+        XCTAssertThrowsError(try adapter.setParticipation(participation(
+            .enabled,
+            identity("account-a", "cloud-a", 3)
+        )))
+        try adapter.setParticipation(participation(.enabled, recreatedIdentity))
+        let recreatedEdit = operation(
+            "00000000-0000-0000-0000-000000000907",
+            base: 1,
+            ["contrast": .number(1.2)]
+        )
+        _ = try adapter.applyLocal(recreatedEdit)
+        let recreated = try adapter.load()
+        XCTAssertEqual(recreated.pendingOutbox(for: activeIdentity).map(\.operation), [existingEdit])
+        XCTAssertEqual(recreated.pendingOutbox(for: recreatedIdentity).map(\.operation), [recreatedEdit])
+    }
+
+    func testConfigurationIDIsAccountScopedAndOutboxDoesNotCrossAccounts() throws {
+        let fixture = try SyncStoreFixture()
+        let deletedIdentity = identity("account-a", "cloud-a", 1)
+        let replacementIdentity = identity("account-b", "cloud-a", 2)
+        let adapter = try PreferenceSyncPersistenceAdapter(store: PreferenceStore.open(at: fixture.url))
+        try adapter.setParticipation(participation(.enabled, deletedIdentity))
+        let originalEdit = operation("00000000-0000-0000-0000-000000000908", base: 0, ["brightness": .number(0.6)])
+        _ = try adapter.applyLocal(originalEdit)
+        let originalEntry = try XCTUnwrap(try adapter.load().pendingOutbox(for: deletedIdentity).first)
+        try adapter.recordDeletion(PreferenceSyncStudyDeletionRecord(
+            identity: deletedIdentity,
+            operationID: "delete-account-a-cloud-a",
+            attempt: 1,
+            phase: .confirmed,
+            zoneIDs: ["preferences"],
+            failedZoneIDs: []
+        ))
+
+        try adapter.setParticipation(participation(.enabled, replacementIdentity))
+        let replacementEdit = operation(
+            "00000000-0000-0000-0000-000000000909",
+            base: 1,
+            ["contrast": .number(1.2)]
+        )
+        _ = try adapter.applyLocal(replacementEdit)
+        XCTAssertFalse(try adapter.acknowledge(originalEntry))
+
+        let snapshot = try adapter.load()
+        XCTAssertEqual(snapshot.pendingOutbox(for: deletedIdentity).map(\.operation), [originalEdit])
+        XCTAssertEqual(snapshot.pendingOutbox(for: replacementIdentity).map(\.operation), [replacementEdit])
+    }
+
+    func testOrdinaryApplyRejectsMixedSharedAndDeviceOnlyFieldsWithoutWritingEither() throws {
+        let fixture = try SyncStoreFixture()
+        let identity = identity("account-a", "cloud-a", 1)
+        let store = try PreferenceStore.open(at: fixture.url)
+        let adapter = try PreferenceSyncPersistenceAdapter(store: store)
+        try adapter.setParticipation(participation(.enabled, identity))
+        let mixedOperation = operation(
+            "00000000-0000-0000-0000-000000000910",
+            base: 0,
+            ["link": .string("https://example.test"), "paused": .bool(true)]
+        )
+
+        XCTAssertThrowsError(try store.apply(mixedOperation))
+
+        XCTAssertNil(try adapter.read(.global).fields["link"])
+        XCTAssertNil(try adapter.read(.global).fields["paused"])
+        XCTAssertTrue(try adapter.load().pendingOutbox(for: identity).isEmpty)
     }
 
     func testRemoteChangesAndEngineCheckpointPersistTogetherWithoutEcho() throws {
@@ -281,6 +769,76 @@ final class PreferenceSyncPersistenceTests: XCTestCase {
         let reopened = try PreferenceSyncPersistenceAdapter(store: PreferenceStore.open(at: fixture.url)).load()
         XCTAssertEqual(reopened.metadata.deletions, [confirmed])
         XCTAssertEqual(reopened.metadata.participation, participation(.deletionConfirmed, identity))
+    }
+
+    func testConfirmedDeletionIsTerminalForItsIdentityAndRequiresNewConfiguration() throws {
+        let fixture = try SyncStoreFixture()
+        let deletedIdentity = identity("account-a", "cloud-a", 1)
+        let recreatedIdentity = identity("account-a", "cloud-b", 2)
+        let adapter = try PreferenceSyncPersistenceAdapter(store: PreferenceStore.open(at: fixture.url))
+        try adapter.setParticipation(participation(.enabled, deletedIdentity))
+        let confirmed = PreferenceSyncStudyDeletionRecord(
+            identity: deletedIdentity,
+            operationID: "delete-terminal-identity",
+            attempt: 2,
+            phase: .confirmed,
+            zoneIDs: ["metadata", "preferences"],
+            failedZoneIDs: []
+        )
+        try adapter.recordDeletion(confirmed)
+        try adapter.recordDeletion(PreferenceSyncStudyDeletionRecord(
+            identity: deletedIdentity,
+            operationID: "new-operation-same-identity",
+            attempt: 1,
+            phase: .pending,
+            zoneIDs: ["replacement-zone"],
+            failedZoneIDs: []
+        ))
+
+        let snapshot = try adapter.load()
+        XCTAssertEqual(snapshot.metadata.deletions, [confirmed])
+        XCTAssertEqual(snapshot.metadata.participation, participation(.deletionConfirmed, deletedIdentity))
+        XCTAssertThrowsError(try adapter.setParticipation(participation(.enabled, deletedIdentity)))
+
+        try adapter.setParticipation(participation(.enabled, recreatedIdentity))
+        XCTAssertEqual(try adapter.load().metadata.participation, participation(.enabled, recreatedIdentity))
+    }
+
+    func testDuplicateConfirmedDeletionCannotChangeItsOriginalTargetOrZones() throws {
+        let fixture = try SyncStoreFixture()
+        let identity = identity("account-a", "cloud-a", 1)
+        let adapter = try PreferenceSyncPersistenceAdapter(store: PreferenceStore.open(at: fixture.url))
+        try adapter.setParticipation(participation(.enabled, identity))
+        let pending = PreferenceSyncStudyDeletionRecord(
+            identity: identity,
+            operationID: "delete-fixed-target",
+            attempt: 1,
+            phase: .pending,
+            zoneIDs: ["preferences", "metadata"],
+            failedZoneIDs: []
+        )
+        try adapter.recordDeletion(pending)
+        let confirmed = PreferenceSyncStudyDeletionRecord(
+            identity: identity,
+            operationID: pending.operationID,
+            attempt: 2,
+            phase: .confirmed,
+            zoneIDs: pending.zoneIDs,
+            failedZoneIDs: []
+        )
+        try adapter.recordDeletion(confirmed)
+        try adapter.recordDeletion(PreferenceSyncStudyDeletionRecord(
+            identity: identity,
+            operationID: pending.operationID,
+            attempt: 3,
+            phase: .confirmed,
+            zoneIDs: ["preferences"],
+            failedZoneIDs: []
+        ))
+
+        let snapshot = try adapter.load()
+        XCTAssertEqual(snapshot.metadata.deletions, [confirmed])
+        XCTAssertEqual(snapshot.metadata.participation, participation(.deletionConfirmed, identity))
     }
 
     func testDelayedPendingStateCannotRegressAnUncertainDeletionAttempt() throws {
@@ -445,16 +1003,22 @@ final class PreferenceSyncPersistenceTests: XCTestCase {
         _ id: String,
         base: Int,
         _ edits: [String: PreferenceValue],
-        expected: String? = "global"
+        expected: String? = "global",
+        scope: PreferenceScope = .global,
+        action: PreferenceAction = .edit
     ) -> PreferenceOperation {
         PreferenceOperation(
             operationID: id,
             baseRevision: base,
-            target: PreferenceTarget(scope: .global, expected: expected),
-            action: .edit,
+            target: PreferenceTarget(scope: scope, expected: expected),
+            action: action,
             edits: edits
         )
     }
+}
+
+private final class SQLStatementTrace {
+    var statements: [String] = []
 }
 
 private final class SyncStoreFixture {

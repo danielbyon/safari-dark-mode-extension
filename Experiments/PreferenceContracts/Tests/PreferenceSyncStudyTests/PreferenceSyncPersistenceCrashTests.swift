@@ -4,7 +4,7 @@ import PreferenceStore
 import XCTest
 
 final class PreferenceSyncPersistenceCrashTests: XCTestCase {
-    func testLocalEditAndOutboxRollbackTogetherWhenProcessDiesBeforeCommit() throws {
+    func testOrdinaryStoreApplyAndOutboxRollbackTogetherWhenProcessDiesBeforeCommit() throws {
         let fixture = try SyncCrashFixture()
         let identity = syncIdentity()
         let edit = operation("00000000-0000-0000-0000-000000000601", base: 0, ["brightness": .number(0.7)])
@@ -23,12 +23,12 @@ final class PreferenceSyncPersistenceCrashTests: XCTestCase {
         XCTAssertNil(try adapter.read(.global).fields["brightness"])
         XCTAssertTrue(try adapter.load().outbox.isEmpty)
 
-        let retry = try adapter.applyLocal(edit)
+        let retry = try reopened.apply(edit)
         XCTAssertEqual(retry.revision, 1)
         XCTAssertEqual(try adapter.load().pendingOutbox(for: identity).map(\.operation), [edit])
     }
 
-    func testLocalEditAndOutboxSurviveProcessDeathAfterCommitBeforeAcknowledgement() throws {
+    func testOrdinaryStoreApplyAndOutboxSurviveProcessDeathAfterCommitBeforeAcknowledgement() throws {
         let fixture = try SyncCrashFixture()
         let identity = syncIdentity()
         let edit = operation("00000000-0000-0000-0000-000000000602", base: 0, ["brightness": .number(0.8)])
@@ -45,7 +45,8 @@ final class PreferenceSyncPersistenceCrashTests: XCTestCase {
         XCTAssertEqual(try adapter.read(.global).revision, 1)
         XCTAssertEqual(try adapter.read(.global).fields["brightness"], .number(0.8))
         XCTAssertEqual(try adapter.load().pendingOutbox(for: identity).map(\.operation), [edit])
-        _ = try adapter.applyLocal(edit)
+        let retry = try PreferenceStore.open(at: fixture.database).apply(edit)
+        XCTAssertEqual(retry.revision, 1)
         XCTAssertEqual(try adapter.load().pendingOutbox(for: identity).map(\.operation), [edit])
     }
 
@@ -104,6 +105,12 @@ final class PreferenceSyncPersistenceCrashTests: XCTestCase {
         XCTAssertEqual(try adapter.load().metadata.checkpoint, checkpoint)
         XCTAssertTrue(try adapter.load().outbox.isEmpty)
         _ = try adapter.applyLocal(remoteEdit)
+        XCTAssertTrue(try adapter.load().outbox.isEmpty)
+
+        let replay = try adapter.applyRemote([remoteEdit], checkpoint: checkpoint)
+        XCTAssertEqual(replay.first?.revision, 1)
+        XCTAssertEqual(try adapter.read(.global).revision, 1)
+        XCTAssertEqual(try adapter.load().metadata.checkpoint, checkpoint)
         XCTAssertTrue(try adapter.load().outbox.isEmpty)
     }
 

@@ -27,7 +27,7 @@ private func execute(_ request: SyncWriterRequest, using store: PreferenceStore,
                 throw PreferenceStoreError.invalidOperation
             }
 
-            _ = try adapter.applyLocal(request.operations[0])
+            _ = try store.apply(request.operations[0])
         case "--sync-remote-exit-before-commit",
              "--sync-remote-exit-after-commit":
             guard let checkpoint = request.checkpoint, request.deletion == nil else {

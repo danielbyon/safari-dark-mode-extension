@@ -1,9 +1,20 @@
 import PreferenceStore
 
-/// Names one remote configuration instance and its local participation generation.
+/// Names an account-scoped remote configuration and its local participation generation.
 struct CloudConfigurationIdentity: Equatable, Hashable, Codable, Sendable {
+    let accountID: String
     let id: String
     let generation: UInt64
+}
+
+private struct CloudConfigurationScope: Hashable {
+    let accountID: String
+    let configurationID: String
+
+    init(_ identity: CloudConfigurationIdentity) {
+        accountID = identity.accountID
+        configurationID = identity.id
+    }
 }
 
 /// One request to remove a specific configuration and its listed remote zones.
@@ -61,13 +72,13 @@ struct CloudConfigurationDeletionStudy: Sendable {
     private var pendingUploads: [String: CloudSyncOperation] = [:]
     private var inFlightUploads: Set<CloudUploadAttempt> = []
     private var nextUploadSerial: UInt64 = 0
-    private var usedConfigurationIDs: Set<String>
+    private var usedConfigurations: Set<CloudConfigurationScope>
 
     init(configuration: CloudConfigurationIdentity, localPreferences: [String: PreferenceValue]) {
         currentConfiguration = configuration
         self.localPreferences = localPreferences
         statuses[configuration] = .active
-        usedConfigurationIDs = [configuration.id]
+        usedConfigurations = [CloudConfigurationScope(configuration)]
     }
 
     func status(for identity: CloudConfigurationIdentity) -> CloudDeletionStatus? {
@@ -138,12 +149,13 @@ struct CloudConfigurationDeletionStudy: Sendable {
     /// Creates a new configuration only after an explicit caller choice.
     mutating func createConfiguration(_ identity: CloudConfigurationIdentity) throws {
         guard currentConfiguration == nil,
+              !identity.accountID.isEmpty,
               !identity.id.isEmpty,
-              !usedConfigurationIDs.contains(identity.id) else {
+              !usedConfigurations.contains(CloudConfigurationScope(identity)) else {
             throw CloudConfigurationStudyError.configurationIDReused
         }
 
-        usedConfigurationIDs.insert(identity.id)
+        usedConfigurations.insert(CloudConfigurationScope(identity))
         currentConfiguration = identity
         statuses[identity] = .active
     }
@@ -227,25 +239,42 @@ struct CloudConfigurationDeletionStudy: Sendable {
         return true
     }
 
-    /// Records a deletion learned after a replica has been offline.
+    /// Applies a confirmed deletion to one account/configuration across generations.
     mutating func observeRemoteDeletion(
         _ identity: CloudConfigurationIdentity,
         operationID: String
     ) -> Bool {
-        if case .confirmed? = statuses[identity] {
+        let hasNewerConfirmedDeletion = statuses.contains { entry in
+            let (existingIdentity, status) = entry
+            guard existingIdentity.accountID == identity.accountID,
+                  existingIdentity.id == identity.id,
+                  existingIdentity.generation >= identity.generation else {
+                return false
+            }
+
+            if case .confirmed = status {
+                return true
+            }
             return false
         }
-        guard !operationID.isEmpty else {
+        guard !operationID.isEmpty, !hasNewerConfirmedDeletion else {
             return false
         }
 
-        let request = syntheticRequest(identity, operationID)
+        let request = deletionRequests[identity] ?? syntheticRequest(identity, operationID)
+        let scope = CloudConfigurationScope(identity)
         statuses[identity] = .confirmed(request)
         deletionRequests[identity] = request
-        if currentConfiguration == identity {
+        usedConfigurations.insert(scope)
+        if currentConfiguration.map(CloudConfigurationScope.init) == scope {
             currentConfiguration = nil
         }
-        inFlightUploads = inFlightUploads.filter { $0.configuration != identity }
+        pendingUploads = pendingUploads.filter {
+            CloudConfigurationScope($0.value.configuration) != scope
+        }
+        inFlightUploads = inFlightUploads.filter {
+            CloudConfigurationScope($0.configuration) != scope
+        }
         return true
     }
 
