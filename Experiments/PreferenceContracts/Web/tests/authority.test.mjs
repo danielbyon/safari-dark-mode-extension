@@ -7,7 +7,7 @@ import { deliverCommittedPreferences, DocumentReceiver } from "../src/receiver.t
 const active = { active: true, preview: false, useMyTheme: false };
 const authority = {
     grant: "granted",
-    access: { status: "valid", evidence: { validUntil: 1000 } },
+    access: { status: "valid", evidence: { validity: { kind: "finite", validUntil: 1000 } } },
     paused: false,
     nativeDark: false,
     topDocument: "top",
@@ -35,8 +35,203 @@ test("a delayed usable entitlement cannot overtake a newer recognized revision w
             documentEligibility(active, { ...authority, access: access.result }, 1),
             "access-unknown",
         );
-        assert.equal(access.observe(grant(6)), true);
+        assert.equal(access.observe(grant(6)), false);
+        assert.equal(access.observe(grant(7)), true);
     }
+});
+
+test("native access preserves version one expiry and accepts version two finite or non-expiring evidence", () => {
+    const cache = new NativeAccess();
+    assert.equal(cache.observe({
+        version: 1,
+        revision: 1,
+        status: "valid",
+        evidence: { validUntil: 1000 },
+    }), true);
+    assert.deepEqual(cache.result, {
+        status: "valid",
+        evidence: { validity: { kind: "finite", validUntil: 1000 } },
+    });
+    assert.equal(documentEligibility(active, { ...authority, access: cache.result }, 999), "active");
+    assert.equal(documentEligibility(active, { ...authority, access: cache.result }, 1000), "access-unknown");
+
+    assert.equal(cache.observe({
+        version: 2,
+        revision: 2,
+        status: "valid",
+        evidence: { validity: { kind: "finite", validUntil: 2000 } },
+    }), true);
+    assert.equal(cache.observe({
+        version: 2,
+        revision: 3,
+        status: "valid",
+        evidence: { validity: { kind: "nonExpiring" } },
+    }), true);
+    assert.equal(
+        documentEligibility(active, { ...authority, access: cache.result }, Number.MAX_VALUE),
+        "active",
+    );
+    cache.bridgeFailed();
+    assert.equal(
+        documentEligibility(active, { ...authority, access: cache.result }, Number.MAX_VALUE),
+        "active",
+    );
+
+    const restarted = new NativeAccess();
+    assert.equal(documentEligibility(active, { ...authority, access: restarted.result }, 1), "access-unknown");
+});
+
+test("unsupported revisions fence older and same-revision grants until a newer valid result", () => {
+    const cache = new NativeAccess();
+    const grant = (revision) => ({
+        version: 1,
+        revision,
+        status: "valid",
+        evidence: { validUntil: 1000 },
+    });
+    assert.equal(cache.observe(grant(4)), true);
+    assert.equal(cache.observe({ version: 3, revision: 6, status: "valid" }), false);
+    assert.equal(documentEligibility(active, { ...authority, access: cache.result }, 1), "access-unknown");
+    cache.bridgeFailed();
+    assert.equal(documentEligibility(active, { ...authority, access: cache.result }, 1), "access-unknown");
+    assert.equal(cache.observe(grant(5)), false);
+    assert.equal(cache.observe(grant(6)), false);
+    assert.equal(cache.observe(grant(7)), true);
+    assert.equal(documentEligibility(active, { ...authority, access: cache.result }, 1), "active");
+});
+
+test("malformed version two evidence is rejected and poisons its revision", () => {
+    const malformed = [
+        undefined,
+        null,
+        {},
+        { validity: null },
+        { validity: { kind: "future" } },
+        { validity: { kind: "finite" } },
+        { validity: { kind: "finite", validUntil: Number.POSITIVE_INFINITY } },
+        { validity: { kind: "nonExpiring", validUntil: 1000 } },
+        { validity: { kind: "nonExpiring" }, validUntil: 1000 },
+    ];
+    for (const evidence of malformed) {
+        const cache = new NativeAccess();
+        const reply = {
+            version: 2,
+            revision: 2,
+            status: "valid",
+            ...(evidence === undefined ? {} : { evidence }),
+        };
+        assert.equal(cache.observe(reply), false);
+        assert.equal(documentEligibility(active, { ...authority, access: cache.result }, 1), "access-unknown");
+        assert.equal(cache.observe({
+            version: 2,
+            revision: 2,
+            status: "valid",
+            evidence: { validity: { kind: "nonExpiring" } },
+        }), false);
+        assert.equal(cache.observe({
+            version: 2,
+            revision: 3,
+            status: "valid",
+            evidence: { validity: { kind: "nonExpiring" } },
+        }), true);
+    }
+});
+
+test("conflicting validity at one revision fails closed and cannot be repeated to restore access", () => {
+    const cache = new NativeAccess();
+    assert.equal(cache.observe({
+        version: 2,
+        revision: 8,
+        status: "valid",
+        evidence: { validity: { kind: "finite", validUntil: 1000 } },
+    }), true);
+    const permanent = {
+        version: 2,
+        revision: 8,
+        status: "valid",
+        evidence: { validity: { kind: "nonExpiring" } },
+    };
+    assert.equal(cache.observe(permanent), false);
+    assert.equal(documentEligibility(active, { ...authority, access: cache.result }, 1), "access-unknown");
+    assert.equal(cache.observe(permanent), false);
+    assert.equal(cache.observe({ ...permanent, revision: 9 }), true);
+});
+
+test("non-expiring access schedules no expiry and native invalidation releases effects and pending work", async () => {
+    const cache = new NativeAccess();
+    assert.equal(cache.observe({
+        version: 2,
+        revision: 1,
+        status: "valid",
+        evidence: { validity: { kind: "nonExpiring" } },
+    }), true);
+    const id = {
+        profile: "normal",
+        privateBrowsing: false,
+        tab: 1,
+        frame: 0,
+        document: "top",
+        connection: "access-lifecycle",
+    };
+    let activeEffect = false;
+    let releases = 0;
+    let deadlines = 0;
+    const receiver = new DocumentReceiver(
+        id,
+        () => ({ ...authority, access: cache.result }),
+        () => 100,
+        () => {
+            activeEffect = true;
+            return () => {
+                activeEffect = false;
+                releases += 1;
+            };
+        },
+        () => { deadlines += 1; },
+    );
+    const message = (revision) => ({
+        recipient: id,
+        revision,
+        policy: active,
+        topDocument: "top",
+        navigation: 0,
+    });
+    assert.equal(receiver.deliver(message(1)), true);
+    assert.equal(activeEffect, true);
+    assert.equal(deadlines, 0);
+
+    cache.bridgeFailed();
+    receiver.refresh();
+    assert.equal(activeEffect, true);
+    assert.equal(deadlines, 0);
+
+    assert.equal(cache.observe({
+        version: 2,
+        revision: 2,
+        status: "valid",
+        evidence: { validity: { kind: "finite", validUntil: 200 } },
+    }), true);
+    receiver.refresh();
+    assert.equal(activeEffect, true);
+    assert.equal(deadlines, 1);
+
+    let pendingSignal;
+    const pendingRead = receiver.readResource(
+        "https://books.example/image.png",
+        () => true,
+        (_url, signal) => {
+            pendingSignal = signal;
+            return new Promise((resolve) => signal.addEventListener("abort", () => resolve({ value: "late" }), {
+                once: true,
+            }));
+        },
+    );
+    assert.equal(cache.observe({ version: 2, revision: 3, status: "inactive" }), true);
+    receiver.refresh();
+    assert.equal(activeEffect, false);
+    assert.equal(releases, 3);
+    assert.equal(pendingSignal.aborted, true);
+    assert.equal(await pendingRead, undefined);
 });
 
 test("permission withdrawal retires the old connection, and regrant needs a fresh policy read", () => {
@@ -378,7 +573,7 @@ test("committed preference eligibility rejects unusable authority", async (t) =>
         let now = 1;
         const expiringAuthority = {
             ...authority,
-            access: { status: "valid", evidence: { validUntil: 10 } },
+            access: { status: "valid", evidence: { validity: { kind: "finite", validUntil: 10 } } },
         };
         const valid = {
             revision: 1,

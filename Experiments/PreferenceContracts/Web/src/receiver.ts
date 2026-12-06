@@ -256,10 +256,10 @@ export class DocumentReceiver {
                 }
                 return;
             }
-            const end = this.#authority().access.evidence?.validUntil;
-            if (end !== undefined)
+            const validity = this.#authority().access.evidence?.validity;
+            if (validity?.kind === "finite" && Number.isFinite(validity.validUntil))
                 this.#deadline(
-                    end - this.#now(),
+                    validity.validUntil - this.#now(),
                     () => {
                         if (!current.signal.aborted) this.refresh();
                     },

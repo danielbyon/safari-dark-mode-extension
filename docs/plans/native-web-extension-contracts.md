@@ -73,7 +73,7 @@ The shared fixtures contain the full input, expected key or error, and positive 
 
 ## 5. Rendering decisions and restoration
 
-Resolve the top-level website's appearance, Use My Theme policy and activation from a valid committed snapshot. Temporary tab activation precedes saved scoped activation, which precedes the device default. Then decide separately for each document. Current Safari permission, native access within its validity and Pause Everywhere off are prerequisites. Explicit preview may bypass ordinary activation and native-dark preservation. A bundled fix receives the completed eligibility result.
+Resolve the top-level website's appearance, Use My Theme policy and activation from a valid committed snapshot. Temporary tab activation precedes saved scoped activation, which precedes the device default. Then decide separately for each document. Current Safari permission, native access within its finite validity or accepted non-expiring state, and Pause Everywhere off are prerequisites. Explicit preview may bypass ordinary activation and native-dark preservation. A bundled fix receives the completed eligibility result.
 
 | Inputs | Result |
 | --- | --- |
@@ -86,13 +86,27 @@ Resolve the top-level website's appearance, Use My Theme policy and activation f
 
 An embedded host's saved rules apply when the host is visited at top level. The document's own transformed output is insufficient evidence of a website-controlled dark appearance. Use My Theme alone never activates a page. [Website rendering scope](../adr/0006-website-rendering-scope.md) · [Bundled compatibility fixes](../adr/0009-bundled-compatibility-configuration.md)
 
-Website permission withdrawal retires that receiver connection and cancels pending work. Regrant requires a new verified connection and a fresh policy read. For a recognized access-wire version, remember the highest observed revision even when its payload is unusable. A delayed older grant cannot restore rendering. Each eligible document schedules a check at the native validity deadline and checks again on resume.
+Website permission withdrawal retires that receiver connection and cancels pending work. Regrant requires a new verified connection and a fresh policy read. Each eligible document schedules a check at a finite native validity deadline and checks again on resume.
 
 Bind decisions to browser-provided tab/frame identity and the current top document, receiver, connection and navigation generation. Prefer browser-provided document identity wherever supported. An isolated-world identifier requires a verified sender binding. On disconnect, revocation, replacement or superseding state, cancel pending work. Recheck document eligibility and the current resource grant at the loader, including every import and redirect, before reading and before using the result. A loader must be able to check the destination before following a redirect. Where a transport cannot expose or constrain a hop, decline that read.
 
 Keep a handle for each owned effect. Reentrant disable, unsubscribe or late completion must preserve the site's latest inline writes, stylesheets, input, focus and state. Never delete an unknown sheet by its text or its computed colors. If Safari prevents immediate restoration, mark recovery pending and explain reload or reopen. On regrant, evaluate current state afresh.
 
-Native code supplies a versioned access result and validity boundary. A bridge failure or refresh may use previously verified evidence only while valid and until a later authoritative expiry or revocation. An uncertain state without usable evidence blocks live rendering and preview. A failed authoritative preference read or activation evaluation cannot create rendering authority; close the receiver, release its owned effects and cancel pending reads. Keep settings repair and recovery available. A confirmed inactive result has its own status. The extension neither verifies StoreKit transactions nor assigns its own offline grace period. Configuration, the native sample, support and restoration remain available without rendering access. [Product-access contract](../adr/0005-commercial-feature-access.md)
+Native code supplies the versioned access result and remains the only purchase authority. The extension does not verify StoreKit transactions or assign an offline grace period.
+
+### Access evidence wire
+
+| Version | Evidence | Browser meaning |
+| --- | --- | --- |
+| 1 | `evidence.validUntil` is a finite epoch-millisecond value. | Preserve the existing bounded-access behavior. |
+| 2 | `evidence.validity = { kind: "finite", validUntil: <epoch milliseconds> }` | Use the verified subscription or grace-period boundary. |
+| 2 | `evidence.validity = { kind: "nonExpiring" }` | Treat the eligible verified permanent purchase as having no scheduled expiry. |
+
+An unknown or refreshing result without usable verified evidence, a malformed validity value, or an unsupported wire version grants no rendering authority. A bridge failure may retain previously verified finite evidence only through its original expiry. Previously verified non-expiring evidence may remain usable after an unavailable or incomplete refresh while the account context is unchanged. A complete StoreKit read, verified revocation, loss of Family Sharing eligibility, or established context change retires the affected evidence. If another verified route remains active, the native result continues to grant access. Permanent access has no browser expiry timer and remains revocable.
+
+The browser reads a safe non-negative revision before checking the wire version or payload. It ignores a lower revision and reserves a current or higher revision even when the version or payload is unusable. An unsupported or malformed result clears usable evidence and poisons that revision. Repeated conflicting status or validity at the same revision also fails closed. Only a newer recognized result can restore authority. A worker starts without access until it obtains a current native result.
+
+A failed authoritative preference read or activation evaluation cannot create rendering authority; close the receiver, release its owned effects and cancel pending reads. Keep settings repair and recovery available. A confirmed inactive result has its own status. Configuration, the native sample, support and restoration remain available without rendering access. A successful native message does not prove that Safari restored an already-transformed page; test effect restoration separately. [Product-access contract](../adr/0005-commercial-feature-access.md)
 
 A temporary tab override survives same-host reload, navigation, Back/Forward and ordinary suspension. Cross-host navigation, closure or explicit Restore clears it. New, duplicated and restored tabs start without an override. Partition temporary state by browser session, profile, private context and tab. Durable Pause Everywhere ends only on explicit resume. Evaluate Schedule in current local wall time, using the selected start weekday for overnight windows and inclusive start/exclusive end. Prevent equal endpoints, reject malformed stored intervals, and recompute after clock, zone, system appearance or resume events. Each evaluation carries a receiver-local generation so a fresh environmental decision can keep the committed preference revision and an older result cannot replace it. Mac shortcuts are Safari-scoped. Add to Dock support depends on its own capabilities. [Platform and scheduling policy](../adr/0004-capability-based-os-support.md)
 
