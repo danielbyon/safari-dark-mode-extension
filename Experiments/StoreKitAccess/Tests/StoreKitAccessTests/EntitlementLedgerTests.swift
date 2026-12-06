@@ -114,6 +114,420 @@ final class EntitlementLedgerTests: XCTestCase {
         XCTAssertEqual(state.status, .unknown)
     }
 
+    func testFailedRevocationPublicationStaysFailClosedAfterUnchangedReload() async throws {
+        let store = MemorySnapshotStore()
+        let ledger = try EntitlementLedger(store: store)
+        let ticket = try await ledger.beginRefresh()
+        let evidence = entitlement("unpublished-revocation")
+        try await ledger.apply(.complete([evidence]), for: ticket, observedAt: now)
+        store.failBeforeNextCommit()
+
+        do {
+            try await ledger.recordVerifiedRevocation(
+                transactionID: evidence.transactionID,
+                contextGeneration: ticket.contextGeneration,
+                observedAt: now
+            )
+            XCTFail("The simulated pre-commit failure should prevent revocation publication.")
+        } catch {
+            XCTAssertEqual(error as? MemorySnapshotStore.Failure, .beforeCommit)
+        }
+
+        let unchanged = try XCTUnwrap(store.rawSnapshotForTesting())
+        XCTAssertEqual(unchanged.entitlements.map { $0.transaction.transactionID }, [evidence.transactionID])
+        let afterUnchangedReload = await ledger.state(at: now)
+        XCTAssertEqual(afterUnchangedReload.status, .inactive)
+        XCTAssertTrue(afterUnchangedReload.activeTransactionIDs.isEmpty)
+
+        let snapshotBeforeDelayedUpdate = try XCTUnwrap(store.load())
+        _ = try await ledger.applyVerifiedUpdate(
+            evidence,
+            contextGeneration: ticket.contextGeneration,
+            observedAt: now
+        )
+        XCTAssertEqual(try XCTUnwrap(store.load()).revision, snapshotBeforeDelayedUpdate.revision)
+
+        let omission = try await ledger.beginRefresh()
+        store.failBeforeNextCommit()
+        do {
+            try await ledger.apply(.complete([]), for: omission, observedAt: now)
+            XCTFail("A failed omission publication must not resolve revocation uncertainty.")
+        } catch {
+            XCTAssertEqual(error as? MemorySnapshotStore.Failure, .beforeCommit)
+        }
+        let afterFailedOmissionReload = await ledger.state(at: now)
+        XCTAssertEqual(afterFailedOmissionReload.status, .inactive)
+        XCTAssertTrue(afterFailedOmissionReload.activeTransactionIDs.isEmpty)
+
+        let stillPresent = try await ledger.beginRefresh()
+        try await ledger.apply(.incomplete([evidence]), for: stillPresent, observedAt: now)
+        let afterStillPresentRead = await ledger.state(at: now)
+        XCTAssertEqual(afterStillPresentRead.status, .unknown)
+        XCTAssertTrue(afterStillPresentRead.activeTransactionIDs.isEmpty)
+        XCTAssertEqual(try XCTUnwrap(store.load()).retirements.map(\.reason), [.verifiedRevocation])
+
+        let completeOmission = try await ledger.beginRefresh()
+        try await ledger.apply(.complete([]), for: completeOmission, observedAt: now)
+        let afterCompleteOmission = await ledger.state(at: now)
+        XCTAssertEqual(afterCompleteOmission.status, .inactive)
+        XCTAssertTrue(afterCompleteOmission.activeTransactionIDs.isEmpty)
+
+        try await ledger.recordVerifiedRevocation(
+            transactionID: evidence.transactionID,
+            contextGeneration: ticket.contextGeneration,
+            observedAt: now
+        )
+        let afterRetry = await ledger.state(at: now)
+        XCTAssertEqual(afterRetry.status, .inactive)
+        XCTAssertTrue(afterRetry.activeTransactionIDs.isEmpty)
+    }
+
+    func testFailedRevocationIsPersistedByUnrelatedVerifiedUpdate() async throws {
+        let store = MemorySnapshotStore()
+        let ledger = try EntitlementLedger(store: store)
+        let ticket = try await ledger.beginRefresh()
+        let revoked = entitlement("pending-revocation")
+        let unrelated = entitlement("unrelated-positive-update")
+        try await ledger.apply(.complete([revoked]), for: ticket, observedAt: now)
+        store.failBeforeNextCommit()
+
+        do {
+            try await ledger.recordVerifiedRevocation(
+                transactionID: revoked.transactionID,
+                contextGeneration: ticket.contextGeneration,
+                observedAt: now
+            )
+            XCTFail("The simulated pre-commit failure should preserve revocation uncertainty.")
+        } catch {
+            XCTAssertEqual(error as? MemorySnapshotStore.Failure, .beforeCommit)
+        }
+
+        try await ledger.applyVerifiedUpdate(
+            unrelated,
+            contextGeneration: ticket.contextGeneration,
+            observedAt: now
+        )
+        let snapshot = try XCTUnwrap(store.load())
+        let state = await ledger.state(at: now)
+
+        XCTAssertEqual(snapshot.retirements.map(\.transactionID), [revoked.transactionID])
+        XCTAssertEqual(snapshot.retirements.map(\.reason), [.verifiedRevocation])
+        XCTAssertEqual(snapshot.entitlements.map { $0.transaction.transactionID }, [unrelated.transactionID])
+        XCTAssertEqual(state.status, .valid)
+        XCTAssertEqual(state.activeTransactionIDs, [unrelated.transactionID])
+    }
+
+    func testFailedRevocationIsPersistedBeforeAccountContextRetirement() async throws {
+        let store = MemorySnapshotStore()
+        let ledger = try EntitlementLedger(store: store)
+        let ticket = try await ledger.beginRefresh()
+        let evidence = entitlement("retired-pending-revocation")
+        try await ledger.apply(.complete([evidence]), for: ticket, observedAt: now)
+        store.failBeforeNextCommit()
+
+        do {
+            try await ledger.recordVerifiedRevocation(
+                transactionID: evidence.transactionID,
+                contextGeneration: ticket.contextGeneration,
+                observedAt: now
+            )
+            XCTFail("The simulated pre-commit failure should preserve revocation uncertainty.")
+        } catch {
+            XCTAssertEqual(error as? MemorySnapshotStore.Failure, .beforeCommit)
+        }
+
+        let nextGeneration = try await ledger.advanceAccountContext()
+        let snapshot = try XCTUnwrap(store.load())
+        let state = await ledger.state(at: now)
+
+        XCTAssertEqual(snapshot.contextGeneration, nextGeneration)
+        XCTAssertTrue(snapshot.entitlements.isEmpty)
+        XCTAssertEqual(snapshot.retirements.map(\.contextGeneration), [ticket.contextGeneration])
+        XCTAssertEqual(snapshot.retirements.map(\.transactionID), [evidence.transactionID])
+        XCTAssertEqual(snapshot.retirements.map(\.reason), [.verifiedRevocation])
+        XCTAssertEqual(state.status, .unknown)
+        XCTAssertTrue(state.activeTransactionIDs.isEmpty)
+    }
+
+    func testFailedRevocationIsVisibleToIndependentLedgers() async throws {
+        let store = MemorySnapshotStore()
+        let revokingLedger = try EntitlementLedger(store: store)
+        let peerLedger = try EntitlementLedger(store: store)
+        let evidence = entitlement("shared-pending-revocation")
+        let revokingTicket = try await revokingLedger.beginRefresh()
+        try await revokingLedger.apply(.complete([evidence]), for: revokingTicket, observedAt: now)
+        let peerTicket = try await peerLedger.beginRefresh()
+        try await peerLedger.apply(.complete([evidence]), for: peerTicket, observedAt: now)
+        let revokingState = await revokingLedger.state(at: now)
+        let peerStateBeforeRevocation = await peerLedger.state(at: now)
+        XCTAssertEqual(revokingState.status, .valid)
+        XCTAssertEqual(peerStateBeforeRevocation.status, .valid)
+        store.failBeforeNextCommit()
+
+        do {
+            try await revokingLedger.recordVerifiedRevocation(
+                transactionID: evidence.transactionID,
+                contextGeneration: revokingTicket.contextGeneration,
+                observedAt: now
+            )
+            XCTFail("The simulated pre-commit failure should prevent revocation publication.")
+        } catch {
+            XCTAssertEqual(error as? MemorySnapshotStore.Failure, .beforeCommit)
+        }
+        XCTAssertEqual(store.pendingRevocationIntentCount(), 1)
+
+        _ = try await peerLedger.applyVerifiedUpdate(
+            evidence,
+            contextGeneration: peerTicket.contextGeneration,
+            observedAt: now
+        )
+        let peerState = await peerLedger.state(at: now)
+
+        XCTAssertEqual(peerState.status, .inactive)
+        XCTAssertTrue(peerState.activeTransactionIDs.isEmpty)
+        XCTAssertEqual(store.pendingRevocationIntentCount(), 0)
+    }
+
+    func testCompleteReadAfterFailedRevocationPreservesRevocationHistory() async throws {
+        let store = MemorySnapshotStore()
+        let ledger = try EntitlementLedger(store: store)
+        let ticket = try await ledger.beginRefresh()
+        let evidence = entitlement("revocation-history-recovery")
+        try await ledger.apply(.complete([evidence]), for: ticket, observedAt: now)
+        store.failBeforeNextCommit()
+
+        do {
+            try await ledger.recordVerifiedRevocation(
+                transactionID: evidence.transactionID,
+                contextGeneration: ticket.contextGeneration,
+                observedAt: now
+            )
+            XCTFail("The simulated pre-commit failure should preserve unresolved revocation evidence.")
+        } catch {
+            XCTAssertEqual(error as? MemorySnapshotStore.Failure, .beforeCommit)
+        }
+
+        let reconciliation = try await ledger.beginRefresh()
+        try await ledger.apply(.complete([]), for: reconciliation, observedAt: now)
+
+        let persisted = try XCTUnwrap(store.load())
+        XCTAssertEqual(
+            persisted.retirements.map(\.reason),
+            [.verifiedRevocation]
+        )
+        let state = await ledger.state(at: now)
+        XCTAssertEqual(state.status, .inactive)
+        XCTAssertTrue(state.activeTransactionIDs.isEmpty)
+    }
+
+    func testFailedRevocationAfterPriorOmissionRetainsAuthority() async throws {
+        let store = MemorySnapshotStore()
+        let ledger = try EntitlementLedger(store: store)
+        let initial = try await ledger.beginRefresh()
+        let evidence = entitlement("omitted-before-revocation")
+        try await ledger.apply(.complete([evidence]), for: initial, observedAt: now)
+
+        let omission = try await ledger.beginRefresh()
+        try await ledger.apply(.complete([]), for: omission, observedAt: now)
+        XCTAssertEqual(try XCTUnwrap(store.load()).retirements.map(\.reason), [.completeReadOmission])
+
+        store.failBeforeNextCommit()
+        do {
+            try await ledger.recordVerifiedRevocation(
+                transactionID: evidence.transactionID,
+                contextGeneration: initial.contextGeneration,
+                observedAt: now
+            )
+            XCTFail("The simulated pre-commit failure should preserve the prior omission.")
+        } catch {
+            XCTAssertEqual(error as? MemorySnapshotStore.Failure, .beforeCommit)
+        }
+
+        let reconciliation = try await ledger.beginRefresh()
+        try await ledger.apply(.complete([]), for: reconciliation, observedAt: now)
+        XCTAssertEqual(try XCTUnwrap(store.load()).retirements.map(\.reason), [.verifiedRevocation])
+
+        let delayedConfirmation = try await ledger.beginRefresh()
+        try await ledger.apply(.complete([evidence]), for: delayedConfirmation, observedAt: now)
+        let state = await ledger.state(at: now)
+        XCTAssertEqual(state.status, .inactive)
+        XCTAssertTrue(state.activeTransactionIDs.isEmpty)
+        XCTAssertEqual(try XCTUnwrap(store.load()).retirements.map(\.reason), [.verifiedRevocation])
+    }
+
+    func testRefreshAppliesCurrentReadAfterRevocationPublicationFailure() async throws {
+        let store = MemorySnapshotStore()
+        let ledger = try EntitlementLedger(store: store)
+        let initial = try await ledger.beginRefresh()
+        let evidence = entitlement("refresh-revocation-publication", route: .permanent)
+        try await ledger.apply(.complete([evidence]), for: initial, observedAt: now)
+        let service = StoreKitAccessService(
+            ledger: ledger,
+            adapter: testAdapter(currentEntitlementsAction: { _ in
+                store.failBeforeNextCommit()
+                return CurrentEntitlementsRead(
+                    entitlements: [],
+                    revokedTransactionIDs: [evidence.transactionID],
+                    isComplete: true
+                )
+            })
+        )
+        addTeardownBlock {
+            await service.stopTransactionUpdates()
+        }
+
+        let state = await service.refresh()
+
+        XCTAssertEqual(state.status, .inactive)
+        XCTAssertTrue(state.activeTransactionIDs.isEmpty)
+        XCTAssertEqual(try XCTUnwrap(store.load()).retirements.map(\.reason), [.verifiedRevocation])
+    }
+
+    func testCancellationBeforeLedgerCommitCannotAuthorizeCompleteRead() async throws {
+        let store = MemorySnapshotStore()
+        let ledger = try EntitlementLedger(store: store)
+        let service = StoreKitAccessService(
+            ledger: ledger,
+            adapter: testAdapter(currentEntitlementsAction: { _ in
+                store.cancelCurrentTaskBeforeNextUpdate()
+                return CurrentEntitlementsRead(entitlements: [], revokedTransactionIDs: [], isComplete: true)
+            })
+        )
+        addTeardownBlock {
+            await service.stopTransactionUpdates()
+        }
+
+        let state = await service.refresh()
+        let snapshot = try XCTUnwrap(store.load())
+
+        XCTAssertEqual(state.status, .unknown)
+        XCTAssertFalse(snapshot.lastReadWasComplete)
+        XCTAssertTrue(snapshot.retirements.isEmpty)
+    }
+
+    func testJournalPublicationFailureFinishesOnlyAfterDurableRefreshRetry() async throws {
+        let store = MemorySnapshotStore()
+        let ledger = try EntitlementLedger(store: store)
+        let peerLedger = try EntitlementLedger(store: store)
+        let ticket = try await ledger.beginRefresh()
+        let evidence = entitlement("journal-publication-failure", route: .permanent)
+        try await ledger.apply(.complete([evidence]), for: ticket, observedAt: now)
+        let peerTicket = try await peerLedger.beginRefresh()
+        try await peerLedger.apply(.complete([evidence]), for: peerTicket, observedAt: now)
+        let finished = PurchaseFinishCounter()
+        let service = StoreKitAccessService(
+            ledger: ledger,
+            adapter: testAdapter(currentEntitlementsAction: { _ in
+                CurrentEntitlementsRead(entitlements: [evidence], revokedTransactionIDs: [], isComplete: true)
+            })
+        )
+        store.failBeforeNextIntentPublication()
+
+        await service.process(
+            .verified(StoreKitPurchaseTransaction(
+                disposition: .revocation(transactionID: evidence.transactionID),
+                finishAction: { await finished.record() }
+            )),
+            contextGeneration: ticket.contextGeneration
+        )
+        let stateAfterPublicationFailure = await service.accessState(at: now)
+        let peerStateAfterPublicationFailure = await peerLedger.state(at: now)
+        let finishCountAfterPublicationFailure = await finished.value()
+
+        XCTAssertEqual(store.pendingRevocationIntentCount(), 0)
+        XCTAssertEqual(stateAfterPublicationFailure.status, .unknown)
+        XCTAssertTrue(stateAfterPublicationFailure.activeTransactionIDs.isEmpty)
+        XCTAssertEqual(peerStateAfterPublicationFailure.status, .valid)
+        XCTAssertEqual(peerStateAfterPublicationFailure.activeTransactionIDs, [evidence.transactionID])
+        XCTAssertEqual(finishCountAfterPublicationFailure, 0)
+
+        let refreshedState = await service.refresh()
+        let peerStateAfterRetry = await peerLedger.state(at: now)
+        let finishCountAfterRetry = await finished.value()
+
+        XCTAssertEqual(refreshedState.status, .inactive)
+        XCTAssertEqual(peerStateAfterRetry.status, .inactive)
+        XCTAssertTrue(peerStateAfterRetry.activeTransactionIDs.isEmpty)
+        XCTAssertEqual(try XCTUnwrap(store.load()).retirements.map(\.reason), [.verifiedRevocation])
+        XCTAssertEqual(store.pendingRevocationIntentCount(), 0)
+        XCTAssertEqual(finishCountAfterRetry, 1)
+    }
+
+    func testDurableRevocationFinishSurvivesRefreshCommitInterruption() async throws {
+        let store = MemorySnapshotStore()
+        let ledger = try EntitlementLedger(store: store)
+        let ticket = try await ledger.beginRefresh()
+        let evidence = entitlement("refresh-commit-interruption", route: .permanent)
+        try await ledger.apply(.complete([evidence]), for: ticket, observedAt: now)
+        let finished = PurchaseFinishCounter()
+        let service = StoreKitAccessService(
+            ledger: ledger,
+            adapter: testAdapter(currentEntitlementsAction: { _ in
+                CurrentEntitlementsRead(entitlements: [evidence], revokedTransactionIDs: [], isComplete: true)
+            })
+        )
+        addTeardownBlock {
+            await service.stopTransactionUpdates()
+        }
+        let initialState = await service.refresh()
+        XCTAssertEqual(initialState.status, .valid)
+        store.failBeforeNextIntentPublication()
+
+        await service.process(
+            .verified(StoreKitPurchaseTransaction(
+                disposition: .revocation(transactionID: evidence.transactionID),
+                finishAction: { await finished.record() }
+            )),
+            contextGeneration: ticket.contextGeneration
+        )
+        store.failAfterNextCommit()
+
+        let state = await service.refresh()
+        let finishCount = await finished.value()
+        let snapshot = try XCTUnwrap(store.load())
+
+        XCTAssertEqual(state.status, .inactive)
+        XCTAssertEqual(snapshot.retirements.map(\.reason), [.verifiedRevocation])
+        XCTAssertEqual(store.pendingRevocationIntentCount(), 0)
+        XCTAssertEqual(finishCount, 1)
+    }
+
+    func testUnpublishedRevocationIntentSurvivesPeerContextRetirement() async throws {
+        let store = MemorySnapshotStore()
+        let ledger = try EntitlementLedger(store: store)
+        let peerLedger = try EntitlementLedger(store: store)
+        let ticket = try await ledger.beginRefresh()
+        let evidence = entitlement("retired-context-pending-revocation", route: .permanent)
+        try await ledger.apply(.complete([evidence]), for: ticket, observedAt: now)
+        let peerTicket = try await peerLedger.beginRefresh()
+        try await peerLedger.apply(.complete([evidence]), for: peerTicket, observedAt: now)
+        store.failBeforeNextIntentPublication()
+
+        do {
+            try await ledger.recordVerifiedRevocation(
+                transactionID: evidence.transactionID,
+                contextGeneration: ticket.contextGeneration,
+                observedAt: now
+            )
+            XCTFail("An unpublished revocation intent must remain unresolved.")
+        } catch {
+            XCTAssertEqual(error as? MemorySnapshotStore.Failure, .intentPublication)
+        }
+
+        try await peerLedger.advanceAccountContext()
+        let currentGeneration = await ledger.currentContextGeneration()
+        XCTAssertEqual(currentGeneration, ticket.contextGeneration + 1)
+        _ = try await ledger.beginRefresh()
+
+        let snapshot = try XCTUnwrap(store.load())
+        XCTAssertTrue(snapshot.retirements.contains {
+            $0.contextGeneration == ticket.contextGeneration &&
+                $0.transactionID == evidence.transactionID &&
+                $0.reason == .verifiedRevocation
+        })
+        XCTAssertEqual(store.pendingRevocationIntentCount(), 0)
+    }
+
     func testCommittedRevocationIsReloadedAfterInProcessPublicationInterruption() async throws {
         let store = MemorySnapshotStore()
         let ledger = try EntitlementLedger(store: store)
@@ -568,6 +982,97 @@ final class EntitlementLedgerTests: XCTestCase {
         XCTAssertTrue(state.activeRoutes.isEmpty)
     }
 
+    func testCancelledCurrentEntitlementsEnumerationCannotConfirmAccess() async throws {
+        let ledger = try EntitlementLedger(store: MemorySnapshotStore())
+        let gate = PreflightGate()
+        let evidence = entitlement("cancelled-enumeration", route: .permanent)
+        let service = StoreKitAccessService(
+            ledger: ledger,
+            adapter: testAdapter(currentEntitlementsAction: { _ in
+                await gate.pause()
+                return CurrentEntitlementsRead(
+                    entitlements: [evidence],
+                    revokedTransactionIDs: [],
+                    isComplete: true
+                )
+            })
+        )
+        addTeardownBlock {
+            await gate.release()
+            await service.stopTransactionUpdates()
+        }
+
+        let refresh = Task { await service.refresh() }
+        let enumerationStarted = await gate.waitForEntry(timeout: 10)
+        XCTAssertTrue(enumerationStarted)
+        refresh.cancel()
+
+        let result = await refresh.value
+        XCTAssertEqual(result.status, .unknown)
+        let state = await service.accessState(at: now)
+        XCTAssertEqual(state.status, .unknown)
+        XCTAssertTrue(state.activeRoutes.isEmpty)
+    }
+
+    func testIndependentServicesRequireConfirmationForTheSharedAccountContext() async throws {
+        let directory = FileManager.default
+            .temporaryDirectory
+            .appendingPathComponent("StoreKitAccess-shared-context-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let ledgerURL = directory.appendingPathComponent("ledger.json")
+
+        let firstLedger = try EntitlementLedger(store: FileLedgerSnapshotStore(url: ledgerURL))
+        let secondLedger = try EntitlementLedger(store: FileLedgerSnapshotStore(url: ledgerURL))
+        let firstReads = CurrentEntitlementsReadSequence([
+            CurrentEntitlementsRead(
+                entitlements: [entitlement("first-account", route: .permanent)],
+                revokedTransactionIDs: [],
+                isComplete: true
+            ),
+            CurrentEntitlementsRead(
+                entitlements: [],
+                revokedTransactionIDs: [],
+                isComplete: false,
+                isAvailable: false
+            ),
+        ])
+        let purchaseCalls = PurchaseInvocationCounter()
+        let purchasableProduct = product(.individualAnnual, purchaseAction: {
+            await purchaseCalls.record()
+            return .cancelled
+        })
+        let firstService = StoreKitAccessService(
+            ledger: firstLedger,
+            adapter: testAdapter(
+                productLookupAction: { _ in [purchasableProduct] },
+                currentEntitlementsAction: { _ in await firstReads.next() }
+            )
+        )
+        let secondService = StoreKitAccessService(
+            ledger: secondLedger,
+            adapter: testAdapter(currentEntitlementsAction: { _ in
+                CurrentEntitlementsRead(entitlements: [], revokedTransactionIDs: [], isComplete: true)
+            })
+        )
+        addTeardownBlock {
+            await firstService.stopTransactionUpdates()
+            await secondService.stopTransactionUpdates()
+        }
+
+        let initialState = await firstService.refresh()
+        XCTAssertEqual(initialState.status, .valid)
+        _ = try await secondService.accountContextDidChange()
+
+        let offers = try await firstService.productOffers()
+        XCTAssertEqual(offers.count, 1)
+        XCTAssertFalse(offers[0].isAvailableForPurchase)
+
+        let outcome = try await firstService.purchase(.individualAnnual)
+        XCTAssertEqual(outcome, .accessUnknown)
+        let purchaseCount = await purchaseCalls.value()
+        XCTAssertEqual(purchaseCount, 0)
+    }
+
     func testPurchasePreflightRejectsEvidenceReadBeforeAccountContextChange() async throws {
         let directory = FileManager.default
             .temporaryDirectory
@@ -612,6 +1117,36 @@ final class EntitlementLedgerTests: XCTestCase {
 
         let outcome = try await purchase.value
         XCTAssertEqual(outcome, .accessUnknown)
+    }
+
+    func testPurchasePreflightFailsClosedWhenLedgerReloadFails() async throws {
+        let store = MemorySnapshotStore()
+        let ledger = try EntitlementLedger(store: store)
+        let purchaseCounter = PurchaseInvocationCounter()
+        let offeredProduct = product(.permanent, purchaseAction: {
+            await purchaseCounter.record()
+            return .cancelled
+        })
+        let service = StoreKitAccessService(
+            ledger: ledger,
+            adapter: testAdapter(
+                productLookupAction: { _ in [offeredProduct] },
+                currentEntitlementsAction: { _ in
+                    CurrentEntitlementsRead(entitlements: [], revokedTransactionIDs: [], isComplete: true)
+                }
+            )
+        )
+        addTeardownBlock {
+            await service.stopTransactionUpdates()
+        }
+
+        let outcome = try await service.purchase(.permanent, afterPreflightStateRead: { _ in
+            store.failBeforeNextLoad()
+        })
+
+        XCTAssertEqual(outcome, .accessUnknown)
+        let purchaseCount = await purchaseCounter.value()
+        XCTAssertEqual(purchaseCount, 0)
     }
 
     func testPurchasePreflightRejectsSameContextEntitlementArrivingDuringProductLookup() async throws {
@@ -681,6 +1216,47 @@ final class EntitlementLedgerTests: XCTestCase {
         XCTAssertEqual(outcome, .verificationFailed)
         let state = await service.accessState(at: now)
         XCTAssertFalse(state.activeRoutes.contains(.permanent))
+    }
+
+    func testPurchaseResultRevocationFinishesAfterDurableRefreshRetry() async throws {
+        let store = MemorySnapshotStore()
+        let ledger = try EntitlementLedger(store: store)
+        let finished = PurchaseFinishCounter()
+        let offeredProduct = product(.permanent, purchaseAction: {
+            store.failBeforeNextIntentPublication()
+            return .verified(StoreKitPurchaseTransaction(
+                disposition: .revocation(transactionID: "purchase-result-revocation"),
+                finishAction: { await finished.record() }
+            ))
+        })
+        let service = StoreKitAccessService(
+            ledger: ledger,
+            adapter: testAdapter(productLookupAction: { _ in [offeredProduct] })
+        )
+        addTeardownBlock {
+            await service.stopTransactionUpdates()
+        }
+
+        let purchaseOutcome: StoreKitPurchaseOutcome
+        do {
+            purchaseOutcome = try await service.purchase(.permanent)
+        } catch {
+            XCTFail("A failed revocation publication must leave access unknown without losing the finish action.")
+            return
+        }
+        let finishCountAfterPublicationFailure = await finished.value()
+
+        XCTAssertEqual(purchaseOutcome, .accessUnknown)
+        XCTAssertEqual(finishCountAfterPublicationFailure, 0)
+
+        let refreshedState = await service.refresh()
+        let finishCountAfterRetry = await finished.value()
+        let snapshot = try XCTUnwrap(store.load())
+
+        XCTAssertEqual(refreshedState.status, .inactive)
+        XCTAssertEqual(snapshot.retirements.map(\.reason), [.verifiedRevocation])
+        XCTAssertEqual(store.pendingRevocationIntentCount(), 0)
+        XCTAssertEqual(finishCountAfterRetry, 1)
     }
 
     func testPurchaseOutcomesAreInterpretedAtTheStoreKitAdapterBoundary() async throws {
@@ -926,7 +1502,7 @@ final class EntitlementLedgerTests: XCTestCase {
         XCTAssertEqual(state.status, .inactive)
     }
 
-    func testVerifiedTransactionUpdateCanRestoreEvidenceAfterReadOmission() async throws {
+    func testCompleteReadOmissionBlocksDelayedUpdateUntilFreshAuthoritativeConfirmation() async throws {
         let store = MemorySnapshotStore()
         let ledger = try EntitlementLedger(store: store)
         let evidence = entitlement("omitted-then-updated")
@@ -942,8 +1518,24 @@ final class EntitlementLedgerTests: XCTestCase {
         )
 
         XCTAssertEqual(update, .applied)
-        let state = await ledger.state(at: now)
-        XCTAssertEqual(state.status, .valid)
+        let afterDelayedUpdate = await ledger.state(at: now)
+        XCTAssertEqual(afterDelayedUpdate.status, .inactive)
+        XCTAssertTrue(afterDelayedUpdate.activeTransactionIDs.isEmpty)
+        XCTAssertEqual(try XCTUnwrap(store.load()).retirements.map(\.reason), [.completeReadOmission])
+
+        let incompleteRead = try await ledger.beginRefresh()
+        try await ledger.apply(.incomplete([evidence]), for: incompleteRead, observedAt: now)
+        let afterIncompleteRead = await ledger.state(at: now)
+        XCTAssertEqual(afterIncompleteRead.status, .unknown)
+        XCTAssertTrue(afterIncompleteRead.activeTransactionIDs.isEmpty)
+        XCTAssertEqual(try XCTUnwrap(store.load()).retirements.map(\.reason), [.completeReadOmission])
+
+        let confirmation = try await ledger.beginRefresh()
+        try await ledger.apply(.complete([evidence]), for: confirmation, observedAt: now)
+
+        let afterConfirmation = await ledger.state(at: now)
+        XCTAssertEqual(afterConfirmation.status, .valid)
+        XCTAssertEqual(afterConfirmation.activeTransactionIDs, [evidence.transactionID])
         XCTAssertTrue(try XCTUnwrap(store.load()).retirements.isEmpty)
     }
 
@@ -1075,6 +1667,87 @@ final class EntitlementLedgerTests: XCTestCase {
         )
         let state = await ledger.state(at: now)
         XCTAssertEqual(state.activeTransactionIDs, ["child-process", "parent-process"])
+    }
+
+    func testCrossProcessFileLedgerReconcilesRevocationJournal() async throws {
+        let childEnvironment = ProcessInfo.processInfo.environment
+        if childEnvironment["STOREKIT_LEDGER_REVOCATION_MODE"] == "reader" {
+            let path = try XCTUnwrap(childEnvironment["STOREKIT_LEDGER_REVOCATION_URL"])
+            let transactionID = try XCTUnwrap(childEnvironment["STOREKIT_LEDGER_REVOCATION_ID"])
+            let ledger = try EntitlementLedger(
+                store: FileLedgerSnapshotStore(url: URL(fileURLWithPath: path))
+            )
+
+            let stateBeforeUpdate = await ledger.state(at: now)
+            XCTAssertEqual(stateBeforeUpdate.status, .inactive)
+            let contextGeneration = await ledger.currentContextGeneration()
+            _ = try await ledger.applyVerifiedUpdate(
+                entitlement(transactionID, route: .permanent),
+                contextGeneration: contextGeneration,
+                observedAt: now
+            )
+            let stateAfterUpdate = await ledger.state(at: now)
+            XCTAssertEqual(stateAfterUpdate.status, .inactive)
+            XCTAssertTrue(stateAfterUpdate.activeTransactionIDs.isEmpty)
+            return
+        }
+
+        let directory = FileManager.default
+            .temporaryDirectory
+            .appendingPathComponent("StoreKitAccess-RevocationJournal-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("ledger.json")
+        let store = try FileLedgerSnapshotStore(url: url)
+        let ledger = try EntitlementLedger(store: store)
+        let ticket = try await ledger.beginRefresh()
+        let evidence = entitlement("journal-child-process", route: .permanent)
+        try await ledger.apply(.complete([evidence]), for: ticket, observedAt: now)
+        try store.publishRevocationIntent(RevocationIntent(
+            contextGeneration: ticket.contextGeneration,
+            transactionID: evidence.transactionID
+        ))
+
+        let testBundle = Bundle(for: Self.self)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+        process.arguments = [
+            "xctest",
+            "-XCTest",
+            "EntitlementLedgerTests/testCrossProcessFileLedgerReconcilesRevocationJournal",
+            testBundle.bundleURL.path,
+        ]
+        var environment = childEnvironment
+        environment["STOREKIT_LEDGER_REVOCATION_MODE"] = "reader"
+        environment["STOREKIT_LEDGER_REVOCATION_URL"] = url.path
+        environment["STOREKIT_LEDGER_REVOCATION_ID"] = evidence.transactionID
+        process.environment = environment
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        let processStatus = await withCheckedContinuation { continuation in
+            process.terminationHandler = { child in
+                continuation.resume(returning: child.terminationStatus)
+            }
+            DispatchQueue.global().asyncAfter(deadline: .now() + .seconds(20)) {
+                if process.isRunning {
+                    process.terminate()
+                }
+            }
+            do {
+                try process.run()
+            } catch {
+                continuation.resume(returning: -1)
+            }
+        }
+        XCTAssertEqual(processStatus, 0, "The journal reader child process failed or exceeded 20 seconds.")
+
+        let state = await ledger.state(at: now)
+        let snapshot = try XCTUnwrap(store.load())
+        XCTAssertEqual(state.status, .inactive)
+        XCTAssertTrue(state.activeTransactionIDs.isEmpty)
+        XCTAssertTrue(snapshot.entitlements.isEmpty)
+        XCTAssertEqual(snapshot.retirements.map(\.transactionID), [evidence.transactionID])
+        XCTAssertEqual(snapshot.retirements.map(\.reason), [.verifiedRevocation])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.appendingPathExtension("revocations").path))
     }
 
     func testCrossProcessPositiveEvidenceRequiresCurrentReadAndContextRetirementPropagates() async throws {
@@ -1253,12 +1926,32 @@ private actor CurrentEntitlementsReadSequence {
 
 private final class MemorySnapshotStore: LedgerSnapshotStore, @unchecked Sendable {
     enum Failure: Error, Equatable {
+        case load
+        case beforeCommit
         case afterCommit
+        case intentPublication
     }
 
     private let lock = NSLock()
     private var snapshot: PersistedLedgerSnapshot?
+    private var revocationIntents = Set<RevocationIntent>()
+    private var shouldThrowBeforeNextCommit = false
     private var shouldThrowAfterNextCommit = false
+    private var shouldThrowBeforeNextIntentPublication = false
+    private var shouldThrowBeforeNextLoad = false
+    private var shouldCancelCurrentTaskBeforeNextUpdate = false
+
+    func failBeforeNextLoad() {
+        lock.lock()
+        defer { lock.unlock() }
+        shouldThrowBeforeNextLoad = true
+    }
+
+    func failBeforeNextCommit() {
+        lock.lock()
+        defer { lock.unlock() }
+        shouldThrowBeforeNextCommit = true
+    }
 
     func failAfterNextCommit() {
         lock.lock()
@@ -1266,10 +1959,55 @@ private final class MemorySnapshotStore: LedgerSnapshotStore, @unchecked Sendabl
         shouldThrowAfterNextCommit = true
     }
 
-    func load() throws -> PersistedLedgerSnapshot? {
+    func failBeforeNextIntentPublication() {
+        lock.lock()
+        defer { lock.unlock() }
+        shouldThrowBeforeNextIntentPublication = true
+    }
+
+    func cancelCurrentTaskBeforeNextUpdate() {
+        lock.lock()
+        defer { lock.unlock() }
+        shouldCancelCurrentTaskBeforeNextUpdate = true
+    }
+
+    func pendingRevocationIntentCount() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return revocationIntents.count
+    }
+
+    func rawSnapshotForTesting() -> PersistedLedgerSnapshot? {
         lock.lock()
         defer { lock.unlock() }
         return snapshot
+    }
+
+    func load() throws -> PersistedLedgerSnapshot? {
+        lock.lock()
+        defer { lock.unlock() }
+        if shouldThrowBeforeNextLoad {
+            shouldThrowBeforeNextLoad = false
+            throw Failure.load
+        }
+
+        return try applyingRevocationIntents(Array(revocationIntents), to: snapshot)
+    }
+
+    func publishRevocationIntent(_ intent: RevocationIntent) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        if shouldThrowBeforeNextIntentPublication {
+            shouldThrowBeforeNextIntentPublication = false
+            throw Failure.intentPublication
+        }
+
+        let currentGeneration = snapshot?.contextGeneration ?? 0
+        guard intent.contextGeneration <= currentGeneration else {
+            throw LedgerError.invalidSnapshot
+        }
+
+        revocationIntents.insert(intent)
     }
 
     func updateAtomically<Result>(
@@ -1277,9 +2015,26 @@ private final class MemorySnapshotStore: LedgerSnapshotStore, @unchecked Sendabl
     ) throws -> (previous: PersistedLedgerSnapshot?, next: PersistedLedgerSnapshot, result: Result) {
         lock.lock()
         defer { lock.unlock() }
-        let previous = snapshot
+        if shouldCancelCurrentTaskBeforeNextUpdate {
+            shouldCancelCurrentTaskBeforeNextUpdate = false
+            withUnsafeCurrentTask { $0?.cancel() }
+        }
+
+        let previous = try applyingRevocationIntents(Array(revocationIntents), to: snapshot)
         let (next, result) = try update(previous)
+        if shouldThrowBeforeNextCommit {
+            shouldThrowBeforeNextCommit = false
+            throw Failure.beforeCommit
+        }
         snapshot = next
+        let committedIntents = Set(revocationIntents.filter { intent in
+            next.retirements.contains {
+                $0.contextGeneration == intent.contextGeneration &&
+                    $0.transactionID == intent.transactionID &&
+                    $0.reason == .verifiedRevocation
+            }
+        })
+        revocationIntents.subtract(committedIntents)
         if shouldThrowAfterNextCommit {
             shouldThrowAfterNextCommit = false
             throw Failure.afterCommit

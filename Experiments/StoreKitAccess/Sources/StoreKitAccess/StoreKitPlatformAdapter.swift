@@ -133,6 +133,11 @@ enum StoreKitPlatformAdapter {
         var isComplete = true
 
         for await result in Transaction.currentEntitlements {
+            guard !Task.isCancelled else {
+                isComplete = false
+                break
+            }
+
             switch result {
             case let .verified(transaction):
                 if transaction.revocationDate != nil {
@@ -162,6 +167,10 @@ enum StoreKitPlatformAdapter {
             case .unverified:
                 isComplete = false
             }
+        }
+
+        if Task.isCancelled {
+            isComplete = false
         }
 
         return CurrentEntitlementsRead(

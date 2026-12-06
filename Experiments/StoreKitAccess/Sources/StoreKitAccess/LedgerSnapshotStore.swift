@@ -7,6 +7,12 @@ struct RevocationTombstone: Codable, Equatable, Sendable {
     let transactionID: String
 }
 
+/// Records a verified revocation before the ledger snapshot can be updated.
+struct RevocationIntent: Codable, Equatable, Hashable, Sendable {
+    let contextGeneration: UInt64
+    let transactionID: String
+}
+
 enum EntitlementRetirementReason: String, Codable, Equatable, Sendable {
     /// A complete current-entitlement read omitted this transaction.
     case completeReadOmission
@@ -113,13 +119,16 @@ struct PersistedLedgerSnapshot: Codable, Equatable, Sendable {
 protocol LedgerSnapshotStore: Sendable {
     func load() throws -> PersistedLedgerSnapshot?
 
+    /// Publishes an intent under the shared store lock, including for a retired generation.
+    func publishRevocationIntent(_ intent: RevocationIntent) throws
+
     /// Returns the stored snapshot before and after one atomic mutation.
     func updateAtomically<Result>(
         _ update: (PersistedLedgerSnapshot?) throws -> (PersistedLedgerSnapshot, Result)
     ) throws -> (previous: PersistedLedgerSnapshot?, next: PersistedLedgerSnapshot, result: Result)
 }
 
-/// Persists snapshots with atomic replacement and a shared lock for app and extension writers.
+/// Persists snapshots and revocation intents under one lock for app and extension writers.
 struct FileLedgerSnapshotStore: LedgerSnapshotStore {
     let url: URL
 
@@ -133,7 +142,29 @@ struct FileLedgerSnapshotStore: LedgerSnapshotStore {
 
     func load() throws -> PersistedLedgerSnapshot? {
         try withFileLock(operation: LOCK_SH) {
-            try loadUnlocked()
+            try applyingRevocationIntents(loadRevocationIntentsUnlocked(), to: loadUnlocked())
+        }
+    }
+
+    func publishRevocationIntent(_ intent: RevocationIntent) throws {
+        guard !intent.transactionID.isEmpty else {
+            throw LedgerError.malformedEntitlement
+        }
+
+        try withFileLock(operation: LOCK_EX) {
+            let current = try loadUnlocked()
+            var intents = try loadRevocationIntentsUnlocked()
+            _ = try applyingRevocationIntents(intents, to: current)
+            let currentGeneration = current?.contextGeneration ?? 0
+            guard intent.contextGeneration <= currentGeneration else {
+                throw LedgerError.invalidSnapshot
+            }
+            guard !intents.contains(intent) else {
+                return
+            }
+
+            intents.append(intent)
+            try saveRevocationIntentsUnlocked(intents)
         }
     }
 
@@ -141,13 +172,71 @@ struct FileLedgerSnapshotStore: LedgerSnapshotStore {
         _ update: (PersistedLedgerSnapshot?) throws -> (PersistedLedgerSnapshot, Result)
     ) throws -> (previous: PersistedLedgerSnapshot?, next: PersistedLedgerSnapshot, result: Result) {
         try withFileLock(operation: LOCK_EX) {
-            let current = try loadUnlocked()
+            let stored = try loadUnlocked()
+            let intents = try loadRevocationIntentsUnlocked()
+            let current = try applyingRevocationIntents(intents, to: stored)
+            if let current, stored != current {
+                try saveUnlocked(current)
+            }
+            if !intents.isEmpty {
+                let durable = try loadUnlocked() ?? PersistedLedgerSnapshot()
+                try clearCommittedRevocationIntents(intents, from: durable)
+            }
+
             let (next, result) = try update(current)
             if current != next {
                 try saveUnlocked(next)
             }
             return (previous: current, next: next, result: result)
         }
+    }
+
+    private func loadRevocationIntentsUnlocked() throws -> [RevocationIntent] {
+        let journalURL = url.appendingPathExtension("revocations")
+        guard FileManager.default.fileExists(atPath: journalURL.path) else {
+            return []
+        }
+
+        let data = try Data(contentsOf: journalURL)
+        let intents = try JSONDecoder().decode([RevocationIntent].self, from: data)
+        guard intents.allSatisfy({ !$0.transactionID.isEmpty }) else {
+            throw LedgerError.invalidSnapshot
+        }
+
+        return Array(Set(intents)).sorted(by: revocationIntentOrder)
+    }
+
+    private func saveRevocationIntentsUnlocked(_ intents: [RevocationIntent]) throws {
+        let journalURL = url.appendingPathExtension("revocations")
+        let orderedIntents = Array(Set(intents)).sorted(by: revocationIntentOrder)
+        guard !orderedIntents.isEmpty else {
+            if FileManager.default.fileExists(atPath: journalURL.path) {
+                try FileManager.default.removeItem(at: journalURL)
+            }
+            return
+        }
+
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        try encoder.encode(orderedIntents).write(to: journalURL, options: .atomic)
+    }
+
+    private func clearCommittedRevocationIntents(
+        _ intents: [RevocationIntent],
+        from snapshot: PersistedLedgerSnapshot
+    ) throws {
+        let committed = Set(intents.filter { intent in
+            snapshot.retirements.contains {
+                $0.contextGeneration == intent.contextGeneration &&
+                    $0.transactionID == intent.transactionID &&
+                    $0.reason == .verifiedRevocation
+            }
+        })
+        guard !committed.isEmpty else {
+            return
+        }
+
+        try saveRevocationIntentsUnlocked(Set(intents).subtracting(committed).map { $0 })
     }
 
     private func loadUnlocked() throws -> PersistedLedgerSnapshot? {
@@ -219,4 +308,72 @@ struct FileLedgerSnapshotStore: LedgerSnapshotStore {
             throw LedgerError.invalidSnapshot
         }
     }
+
+    private func revocationIntentOrder(_ lhs: RevocationIntent, _ rhs: RevocationIntent) -> Bool {
+        if lhs.contextGeneration != rhs.contextGeneration {
+            return lhs.contextGeneration < rhs.contextGeneration
+        }
+        return lhs.transactionID < rhs.transactionID
+    }
+}
+
+/// Applies journaled revocations to an in-memory snapshot before a reader can trust its rows.
+func applyingRevocationIntents(
+    _ intents: [RevocationIntent],
+    to stored: PersistedLedgerSnapshot?
+) throws -> PersistedLedgerSnapshot? {
+    guard !intents.isEmpty else {
+        return stored
+    }
+
+    var snapshot = stored ?? PersistedLedgerSnapshot()
+    var changed = false
+    let orderedIntents = Set(intents).sorted { lhs, rhs in
+        if lhs.contextGeneration != rhs.contextGeneration {
+            return lhs.contextGeneration < rhs.contextGeneration
+        }
+        return lhs.transactionID < rhs.transactionID
+    }
+
+    for intent in orderedIntents {
+        guard !intent.transactionID.isEmpty,
+              intent.contextGeneration <= snapshot.contextGeneration else {
+            throw LedgerError.invalidSnapshot
+        }
+
+        let hadEntitlement = snapshot.entitlements.contains {
+            $0.contextGeneration == intent.contextGeneration &&
+                $0.transaction.transactionID == intent.transactionID
+        }
+        let retirement = snapshot.retirements.first {
+            $0.contextGeneration == intent.contextGeneration && $0.transactionID == intent.transactionID
+        }
+        guard hadEntitlement || retirement?.reason != .verifiedRevocation else {
+            continue
+        }
+
+        snapshot.entitlements.removeAll {
+            $0.contextGeneration == intent.contextGeneration &&
+                $0.transaction.transactionID == intent.transactionID
+        }
+        snapshot.retirements.removeAll {
+            $0.contextGeneration == intent.contextGeneration && $0.transactionID == intent.transactionID
+        }
+        snapshot.retirements.append(EntitlementRetirement(
+            contextGeneration: intent.contextGeneration,
+            transactionID: intent.transactionID,
+            reason: .verifiedRevocation
+        ))
+        changed = true
+    }
+
+    guard changed else {
+        return stored
+    }
+    guard snapshot.revision < UInt64.max else {
+        throw LedgerError.revisionExhausted
+    }
+
+    snapshot.revision += 1
+    return snapshot
 }

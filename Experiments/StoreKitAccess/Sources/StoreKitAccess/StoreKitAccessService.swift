@@ -68,10 +68,18 @@ struct PurchaseContext: Equatable, Sendable {
 
 /// Reads verified StoreKit state and publishes it to a durable, ordered entitlement ledger.
 public actor StoreKitAccessService {
+    private struct CurrentEntitlementConfirmation: Equatable {
+        let accountContextToken: UUID
+        let ledgerContextGeneration: UInt64
+    }
+
     private let ledger: EntitlementLedger
     private let adapter: StoreKitAccessAdapter
     private var updatesTask: Task<Void, Never>?
-    private var confirmedCurrentEntitlementsToken: UUID?
+    /// Retains StoreKit finish actions until the ledger confirms their durable tombstones.
+    /// The ledger remains the sole owner of shared invalidation and retry state.
+    private var pendingRevocationFinishes: [TransactionKey: StoreKitPurchaseTransaction] = [:]
+    private var currentEntitlementConfirmation: CurrentEntitlementConfirmation?
     /// Changes before an account-context transition suspends.
     private var accountContextToken = UUID()
 
@@ -107,8 +115,13 @@ public actor StoreKitAccessService {
         }
 
         let access = await accessForOperation(contextToken: offerContextToken)
+        let confirmation = currentEntitlementConfirmation
+        let currentContextGeneration = await ledger.currentContextGeneration()
         let accessIsCurrent = offerContextToken == accountContextToken &&
-            confirmedCurrentEntitlementsToken == offerContextToken
+            confirmation?.accountContextToken == offerContextToken &&
+            confirmation?.ledgerContextGeneration == access?.contextGeneration &&
+            currentEntitlementConfirmation == confirmation &&
+            access?.contextGeneration == currentContextGeneration
         let state = access?.state ?? unknownAccessState()
         return offerDetails.map { offer in
             StoreKitProductOffer(
@@ -129,17 +142,19 @@ public actor StoreKitAccessService {
     /// Returns the latest locally published access state without extending its boundary.
     public func accessState(at date: Date = Date()) async -> AccessState {
         let contextToken = accountContextToken
-        guard confirmedCurrentEntitlementsToken == contextToken else {
+        guard let confirmation = currentEntitlementConfirmation,
+              confirmation.accountContextToken == contextToken else {
             return unknownAccessState()
         }
 
-        let state = await ledger.state(at: date)
+        let access = await ledger.accessSnapshot(at: date)
         guard accountContextToken == contextToken,
-              confirmedCurrentEntitlementsToken == contextToken else {
+              currentEntitlementConfirmation == confirmation,
+              confirmation.ledgerContextGeneration == access.contextGeneration else {
             return unknownAccessState()
         }
 
-        return state
+        return access.state
     }
 
     /// Refreshes from StoreKit's current entitlements and verified subscription status.
@@ -149,22 +164,29 @@ public actor StoreKitAccessService {
         do {
             ticket = try await ledger.beginRefresh()
         } catch {
+            await finishPendingRevocationTransactions()
             return await accessState(at: Date())
         }
+        await finishPendingRevocationTransactions()
         let observedAt = Date()
         let read = await adapter.currentEntitlementsAction(observedAt)
         let transactionIDs = Set(read.entitlements.map(\.transactionID))
-        let readIsComplete = read.isAvailable && read.isComplete &&
+        let revokedTransactionIDsAreWellFormed = read.revokedTransactionIDs.allSatisfy { !$0.isEmpty }
+        let readIsComplete = !Task.isCancelled && read.isAvailable && read.isComplete &&
             transactionIDs.count == read.entitlements.count &&
-            read.entitlements.allSatisfy(\.isWellFormed)
+            read.entitlements.allSatisfy(\.isWellFormed) && revokedTransactionIDsAreWellFormed
         do {
             if read.isAvailable {
-                for transactionID in read.revokedTransactionIDs {
-                    try await ledger.recordVerifiedRevocation(
-                        transactionID: transactionID,
-                        contextGeneration: ticket.contextGeneration,
-                        observedAt: observedAt
-                    )
+                for transactionID in read.revokedTransactionIDs where !transactionID.isEmpty {
+                    do {
+                        try await ledger.recordVerifiedRevocation(
+                            transactionID: transactionID,
+                            contextGeneration: ticket.contextGeneration,
+                            observedAt: observedAt
+                        )
+                    } catch {
+                        // The ledger retains failed revocations and retries their tombstones below.
+                    }
                 }
             }
             let observation: RefreshObservation
@@ -178,14 +200,20 @@ public actor StoreKitAccessService {
             let disposition = try await ledger.apply(observation, for: ticket, observedAt: observedAt)
             let currentGeneration = await ledger.currentContextGeneration()
             if disposition == .applied,
+               !Task.isCancelled,
                readIsComplete,
                accountContextToken == readContextToken,
                ticket.contextGeneration == currentGeneration {
-                confirmedCurrentEntitlementsToken = readContextToken
+                currentEntitlementConfirmation = CurrentEntitlementConfirmation(
+                    accountContextToken: readContextToken,
+                    ledgerContextGeneration: ticket.contextGeneration
+                )
             }
         } catch {
+            await finishPendingRevocationTransactions()
             return await accessState(at: Date())
         }
+        await finishPendingRevocationTransactions()
         return await accessState(at: Date())
     }
 
@@ -216,11 +244,11 @@ public actor StoreKitAccessService {
     /// Records a known account-context change, retires prior evidence, and refreshes StoreKit.
     public func accountContextDidChange() async throws -> AccessState {
         accountContextToken = UUID()
-        confirmedCurrentEntitlementsToken = nil
+        currentEntitlementConfirmation = nil
         updatesTask?.cancel()
         updatesTask = nil
         _ = try await ledger.advanceAccountContext()
-        confirmedCurrentEntitlementsToken = nil
+        currentEntitlementConfirmation = nil
         await startTransactionUpdates()
         return await refresh()
     }
@@ -298,11 +326,37 @@ public actor StoreKitAccessService {
     ) async throws -> StoreKitPurchaseOutcome {
         switch result {
         case let .verified(transaction):
-            let outcome = try await applyPurchaseTransaction(
-                transaction,
-                expectedRoute: expectedRoute,
-                context: context
-            )
+            let outcome: StoreKitPurchaseOutcome
+            do {
+                outcome = try await applyPurchaseTransaction(
+                    transaction,
+                    expectedRoute: expectedRoute,
+                    context: context
+                )
+            } catch {
+                if case let .revocation(transactionID) = transaction.disposition,
+                   !transactionID.isEmpty {
+                    retainPendingRevocationFinish(transaction, contextGeneration: context.ledgerContextGeneration)
+                    return .accessUnknown
+                }
+                throw error
+            }
+
+            if case let .revocation(transactionID) = transaction.disposition {
+                do {
+                    guard try await ledger.hasDurableVerifiedRevocation(
+                        transactionID: transactionID,
+                        contextGeneration: context.ledgerContextGeneration
+                    ) else {
+                        retainPendingRevocationFinish(transaction, contextGeneration: context.ledgerContextGeneration)
+                        return .accessUnknown
+                    }
+                } catch {
+                    retainPendingRevocationFinish(transaction, contextGeneration: context.ledgerContextGeneration)
+                    return .accessUnknown
+                }
+            }
+
             await transaction.finishAction()
             return outcome
         case .pending:
@@ -408,7 +462,44 @@ public actor StoreKitAccessService {
             }
             await transaction.finishAction()
         } catch {
-            // StoreKit can deliver the transaction again after a failed local commit.
+            retainPendingRevocationFinish(transaction, contextGeneration: contextGeneration)
+        }
+    }
+
+    private func retainPendingRevocationFinish(
+        _ transaction: StoreKitPurchaseTransaction,
+        contextGeneration: UInt64
+    ) {
+        guard case let .revocation(transactionID) = transaction.disposition,
+              !transactionID.isEmpty else {
+            return
+        }
+
+        pendingRevocationFinishes[TransactionKey(
+            contextGeneration: contextGeneration,
+            transactionID: transactionID
+        )] = transaction
+    }
+
+    /// Finishes revocation deliveries only after a successful store update confirms each tombstone.
+    private func finishPendingRevocationTransactions() async {
+        for key in Array(pendingRevocationFinishes.keys) {
+            do {
+                guard try await ledger.hasDurableVerifiedRevocation(
+                    transactionID: key.transactionID,
+                    contextGeneration: key.contextGeneration
+                ) else {
+                    continue
+                }
+            } catch {
+                continue
+            }
+
+            guard let transaction = pendingRevocationFinishes.removeValue(forKey: key) else {
+                continue
+            }
+
+            await transaction.finishAction()
         }
     }
 
@@ -422,11 +513,11 @@ public actor StoreKitAccessService {
                 return
             }
 
-            confirmedCurrentEntitlementsToken = nil
+            currentEntitlementConfirmation = nil
             _ = await refresh()
         case let .unsupported(finishAction):
             if await ledger.currentContextGeneration() == contextGeneration {
-                confirmedCurrentEntitlementsToken = nil
+                currentEntitlementConfirmation = nil
                 _ = await refresh()
             }
             await finishAction()
@@ -439,17 +530,26 @@ public actor StoreKitAccessService {
             return nil
         }
 
-        if confirmedCurrentEntitlementsToken != contextToken {
+        let currentContextGeneration = await ledger.currentContextGeneration()
+        guard accountContextToken == contextToken else {
+            return nil
+        }
+
+        if currentEntitlementConfirmation?.accountContextToken != contextToken ||
+            currentEntitlementConfirmation?.ledgerContextGeneration != currentContextGeneration {
+            currentEntitlementConfirmation = nil
             _ = await refresh()
         }
         guard accountContextToken == contextToken,
-              confirmedCurrentEntitlementsToken == contextToken else {
+              let confirmation = currentEntitlementConfirmation,
+              confirmation.accountContextToken == contextToken else {
             return nil
         }
 
         let snapshot = await ledger.accessSnapshot(at: Date())
         guard accountContextToken == contextToken,
-              confirmedCurrentEntitlementsToken == contextToken else {
+              currentEntitlementConfirmation == confirmation,
+              snapshot.contextGeneration == confirmation.ledgerContextGeneration else {
             return nil
         }
 

@@ -4,6 +4,7 @@ import Foundation
 struct LedgerAccessSnapshot: Sendable {
     let state: AccessState
     let revision: UInt64
+    let contextGeneration: UInt64
 }
 
 /// Keeps verified entitlements, revocations, context changes, and read status in one snapshot.
@@ -13,6 +14,9 @@ actor EntitlementLedger {
     private var inFlightAttempts: [UInt64: UInt64] = [:]
     /// Disk-loaded transactions stay inactive until StoreKit confirms them in this process.
     private var unconfirmedTransactionKeys: Set<TransactionKey>
+    /// Holds verified revocations until their tombstones are persisted.
+    /// Keeps the observing process fail-closed until the shared journal accepts an intent.
+    private var pendingRevocationKeys: Set<TransactionKey> = []
     private var storageIsUncertain = false
 
     init(store: any LedgerSnapshotStore) throws {
@@ -51,7 +55,9 @@ actor EntitlementLedger {
     /// Checks whether asynchronous work still matches this context and revision.
     func matches(contextGeneration: UInt64, revision: UInt64?) -> Bool {
         reloadFromStore()
-        guard contextGeneration == snapshot.contextGeneration else {
+        guard !storageIsUncertain,
+              contextGeneration == snapshot.contextGeneration,
+              !pendingRevocationKeys.contains(where: { $0.contextGeneration == contextGeneration }) else {
             return false
         }
 
@@ -60,10 +66,14 @@ actor EntitlementLedger {
 
     /// Reads access state and its revision together without an actor suspension.
     func accessSnapshot(at date: Date) -> LedgerAccessSnapshot {
-        LedgerAccessSnapshot(state: state(at: date), revision: snapshot.revision)
+        LedgerAccessSnapshot(
+            state: state(at: date),
+            revision: snapshot.revision,
+            contextGeneration: snapshot.contextGeneration
+        )
     }
 
-    /// Publishes verified rows and records complete-read omissions separately from revocations.
+    /// Publishes verified rows and records omissions only for a complete, uncancelled read.
     @discardableResult
     func apply(
         _ observation: RefreshObservation,
@@ -95,7 +105,7 @@ actor EntitlementLedger {
             return values[0]
         }
         let allRowsUsable = validEntitlements.count == rawEntitlements.count
-        let complete = requestedComplete && allRowsUsable
+        let incomingIDs = Set(validEntitlements.map(\.transactionID))
 
         let disposition = try updateSnapshot { current -> (PersistedLedgerSnapshot, ApplyDisposition) in
             guard ticket.contextGeneration == current.contextGeneration else {
@@ -105,8 +115,8 @@ actor EntitlementLedger {
                 return (current, .ignoredSupersededAttempt)
             }
 
+            let complete = requestedComplete && allRowsUsable && !Task.isCancelled
             var next = try incremented(current)
-            let incomingIDs = Set(validEntitlements.map(\.transactionID))
 
             for entitlement in validEntitlements {
                 let key = TransactionKey(
@@ -116,7 +126,11 @@ actor EntitlementLedger {
                 let retirement = next.retirements.first {
                     $0.contextGeneration == key.contextGeneration && $0.transactionID == key.transactionID
                 }
-                guard retirement?.reason != .verifiedRevocation else {
+                guard !blocksPositiveEvidence(
+                    for: key,
+                    retirement: retirement?.reason,
+                    readIsComplete: complete
+                ) else {
                     continue
                 }
 
@@ -171,7 +185,6 @@ actor EntitlementLedger {
                     ))
                 }
             }
-
             next.latestCompletedAttemptGeneration = ticket.attemptGeneration
             next.lastReadWasComplete = complete
             return (next, .applied)
@@ -199,6 +212,7 @@ actor EntitlementLedger {
         }
 
         let key = TransactionKey(contextGeneration: contextGeneration, transactionID: transactionID)
+        pendingRevocationKeys.insert(key)
         let disposition = try updateSnapshot { current -> (PersistedLedgerSnapshot, ApplyDisposition) in
             guard contextGeneration == current.contextGeneration else {
                 return (current, .ignoredRetiredContext)
@@ -228,10 +242,30 @@ actor EntitlementLedger {
             ))
             return (next, .applied)
         }
+        pendingRevocationKeys.remove(key)
         if disposition == .applied {
             unconfirmedTransactionKeys.remove(key)
         }
         return disposition
+    }
+
+    /// Confirms a revocation through the store's atomic update before a transaction is finished.
+    func hasDurableVerifiedRevocation(
+        transactionID: String,
+        contextGeneration: UInt64
+    ) throws -> Bool {
+        guard !transactionID.isEmpty else {
+            return false
+        }
+
+        return try updateSnapshot { current in
+            let isDurable = current.retirements.contains {
+                $0.contextGeneration == contextGeneration &&
+                    $0.transactionID == transactionID &&
+                    $0.reason == .verifiedRevocation
+            }
+            return (current, isDurable)
+        }
     }
 
     /// Adds a verified transaction update unless that exact transaction was already retired.
@@ -254,7 +288,9 @@ actor EntitlementLedger {
             let retirement = current.retirements.first {
                 $0.contextGeneration == key.contextGeneration && $0.transactionID == key.transactionID
             }
-            guard retirement?.reason != .verifiedRevocation,
+            guard !pendingRevocationKeys.contains(key),
+                  retirement?.reason != .verifiedRevocation,
+                  retirement?.reason != .completeReadOmission,
                   retirement?.reason != .legacyUnknown else {
                 return (current, .applied)
             }
@@ -297,7 +333,8 @@ actor EntitlementLedger {
     /// Resolves the current context without extending a stored transaction boundary.
     func state(at date: Date) -> AccessState {
         reloadFromStore()
-        guard !storageIsUncertain else {
+        guard !storageIsUncertain,
+              !pendingRevocationKeys.contains(where: { $0.contextGeneration == snapshot.contextGeneration }) else {
             return AccessState(
                 status: .unknown,
                 activeTransactionIDs: [],
@@ -385,10 +422,25 @@ actor EntitlementLedger {
         return next
     }
 
+    /// Rejects current rows that conflict with verified revocation evidence.
+    private func blocksPositiveEvidence(
+        for key: TransactionKey,
+        retirement: EntitlementRetirementReason?,
+        readIsComplete: Bool
+    ) -> Bool {
+        let incompleteReadCannotClearRetirement = !readIsComplete &&
+            (retirement == .completeReadOmission || retirement == .legacyUnknown)
+        return retirement == .verifiedRevocation ||
+            pendingRevocationKeys.contains(key) ||
+            incompleteReadCannotClearRetirement
+    }
+
+    /// Carries verified revocations into the next snapshot after an earlier write failed.
     private func updateSnapshot<Result>(
         _ update: (PersistedLedgerSnapshot) throws -> (PersistedLedgerSnapshot, Result)
     ) throws -> Result {
         do {
+            try publishPendingRevocationIntents()
             let transaction = try store.updateAtomically { current in
                 guard current.map(\.revision).map({ $0 >= snapshot.revision }) ?? (snapshot.revision == 0) else {
                     throw LedgerError.invalidSnapshot
@@ -402,6 +454,23 @@ actor EntitlementLedger {
         } catch {
             storageIsUncertain = true
             throw error
+        }
+    }
+
+    /// Retries shared publication before any local snapshot mutation can proceed.
+    private func publishPendingRevocationIntents() throws {
+        let keys = pendingRevocationKeys.sorted {
+            if $0.contextGeneration != $1.contextGeneration {
+                return $0.contextGeneration < $1.contextGeneration
+            }
+            return $0.transactionID < $1.transactionID
+        }
+        for key in keys {
+            let intent = RevocationIntent(
+                contextGeneration: key.contextGeneration,
+                transactionID: key.transactionID
+            )
+            try store.publishRevocationIntent(intent)
         }
     }
 
@@ -441,6 +510,7 @@ actor EntitlementLedger {
         })
         unconfirmedTransactionKeys.formUnion(latestKeys.subtracting(previouslyKnown))
         unconfirmedTransactionKeys.formIntersection(latestKeys)
+        reconcilePendingRevocations(with: latest)
         snapshot = latest
     }
 
@@ -449,7 +519,19 @@ actor EntitlementLedger {
             TransactionKey(contextGeneration: $0.contextGeneration, transactionID: $0.transaction.transactionID)
         })
         unconfirmedTransactionKeys.formIntersection(latestKeys)
+        reconcilePendingRevocations(with: latest)
         snapshot = latest
+    }
+
+    /// Clears the local latch only after the shared store exposes the verified tombstone.
+    private func reconcilePendingRevocations(with latest: PersistedLedgerSnapshot) {
+        pendingRevocationKeys = Set(pendingRevocationKeys.filter { key in
+            !latest.retirements.contains {
+                $0.contextGeneration == key.contextGeneration &&
+                    $0.transactionID == key.transactionID &&
+                    $0.reason == .verifiedRevocation
+            }
+        })
     }
 }
 
