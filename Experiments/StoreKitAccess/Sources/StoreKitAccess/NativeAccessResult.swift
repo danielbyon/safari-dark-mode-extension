@@ -52,10 +52,13 @@ public struct NativeAccessEvidence: Equatable, Sendable, Encodable {
 /// Encodes the current native access state for the browser boundary.
 public struct NativeAccessResult: Equatable, Sendable, Encodable {
     /// The current version of the native access wire format.
-    public static let currentWireVersion = 2
+    public static let currentWireVersion = 3
 
     /// The wire format version used by this reply.
     public let version: Int
+
+    /// The identifier of the StoreKit read that produced this reply.
+    public let requestID: String
 
     /// The monotonically increasing revision assigned to this reply.
     public let revision: UInt64
@@ -69,7 +72,7 @@ public struct NativeAccessResult: Equatable, Sendable, Encodable {
     /// Creates a reply from the current StoreKit-derived access state.
     ///
     /// Returns nil when a valid state lacks a usable boundary or active transaction.
-    public init?(revision: UInt64, state: AccessState) {
+    public init?(requestID: UUID, revision: UInt64, state: AccessState) {
         let wireEvidence: NativeAccessEvidence?
         if state.status == .valid {
             guard let boundary = state.boundary else {
@@ -97,6 +100,7 @@ public struct NativeAccessResult: Equatable, Sendable, Encodable {
         }
 
         version = Self.currentWireVersion
+        self.requestID = requestID.uuidString.lowercased()
         self.revision = revision
         status = state.status
         evidence = wireEvidence

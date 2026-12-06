@@ -98,13 +98,14 @@ Native code supplies the versioned access result and remains the only purchase a
 
 | Version | Evidence | Browser meaning |
 | --- | --- | --- |
-| 1 | `evidence.validUntil` is a finite epoch-millisecond value. | Preserve the existing bounded-access behavior. |
-| 2 | `evidence.validity = { kind: "finite", validUntil: <epoch milliseconds> }` | Use the verified subscription or grace-period boundary. |
-| 2 | `evidence.validity = { kind: "nonExpiring" }` | Treat the eligible verified permanent purchase as having no scheduled expiry. |
+| 1 | `evidence.validUntil` is finite epoch-millisecond evidence. | Preserve the bounded-access behavior inside a correlated request. |
+| 2 | `evidence.validity = { kind: "finite", validUntil: <epoch milliseconds> }` | Use the verified subscription or grace-period boundary inside a correlated request. |
+| 2 | `evidence.validity = { kind: "nonExpiring" }` | Treat the eligible verified permanent purchase as having no scheduled expiry inside a correlated request. |
+| 3 | `requestID` UUID plus the version 2 validity payload. | Accept only when the ID matches the latest outstanding native read. The current native producer emits this version. |
 
 An unknown or refreshing result without usable verified evidence, a malformed validity value, or an unsupported wire version grants no rendering authority. A bridge failure may retain previously verified finite evidence only through its original expiry. Previously verified non-expiring evidence may remain usable after an unavailable or incomplete refresh while the account context is unchanged. A complete StoreKit read, verified revocation, loss of Family Sharing eligibility, or established context change retires the affected evidence. If another verified route remains active, the native result continues to grant access. Permanent access has no browser expiry timer and remains revocable.
 
-The browser reads a safe non-negative revision before checking the wire version or payload. It ignores a lower revision and reserves a current or higher revision even when the version or payload is unusable. An unsupported or malformed result clears usable evidence and poisons that revision. Repeated conflicting status or validity at the same revision also fails closed. Only a newer recognized result can restore authority. A worker starts without access until it obtains a current native result.
+Each native read uses a unique request UUID. The browser accepts a reply only when its ID matches the latest outstanding request, then applies revision and evidence checks. A bridge failure clears the pending ID and preserves only recognized finite evidence through its original expiry. Replies from earlier requests are ignored even when their revisions are higher; a fresh matching request is required to restore access. The native encoder emits version 3 with the request ID, while the browser keeps the version 1 finite and version 2 validity shapes inside that correlated envelope. The repository has no native message handler yet, so the request echo remains an integration requirement. A worker starts without access until it obtains a current native result.
 
 A failed authoritative preference read or activation evaluation cannot create rendering authority; close the receiver, release its owned effects and cancel pending reads. Keep settings repair and recovery available. A confirmed inactive result has its own status. Configuration, the native sample, support and restoration remain available without rendering access. A successful native message does not prove that Safari restored an already-transformed page; test effect restoration separately. [Product-access contract](../adr/0005-commercial-feature-access.md)
 

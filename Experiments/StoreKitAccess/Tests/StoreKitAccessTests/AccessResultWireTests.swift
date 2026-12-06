@@ -2,6 +2,8 @@ import Foundation
 import XCTest
 @testable import StoreKitAccess
 
+private let wireRequestID = UUID(uuid: (0, 0, 0, 0, 0, 0, 64, 0, 128, 0, 0, 0, 0, 0, 0, 1))
+
 final class AccessResultWireTests: XCTestCase {
     func testPermanentAccessEncodesVersionedNonExpiringEvidenceWithoutTransactionIDs() throws {
         let transactionID = "private-transaction-id"
@@ -12,13 +14,14 @@ final class AccessResultWireTests: XCTestCase {
             activeRoutes: [.permanent],
             boundary: .nonExpiring
         )
-        let message = try XCTUnwrap(NativeAccessResult(revision: 12, state: state))
+        let message = try XCTUnwrap(NativeAccessResult(requestID: wireRequestID, revision: 12, state: state))
         let data = try JSONEncoder().encode(message)
         let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         let evidence = try XCTUnwrap(payload["evidence"] as? [String: Any])
         let validity = try XCTUnwrap(evidence["validity"] as? [String: Any])
 
-        XCTAssertEqual(payload["version"] as? Int, 2)
+        XCTAssertEqual(payload["version"] as? Int, 3)
+        XCTAssertEqual(payload["requestID"] as? String, wireRequestID.uuidString.lowercased())
         XCTAssertEqual(payload["revision"] as? Int, 12)
         XCTAssertEqual(payload["status"] as? String, "valid")
         XCTAssertEqual(validity["kind"] as? String, "nonExpiring")
@@ -35,13 +38,14 @@ final class AccessResultWireTests: XCTestCase {
             activeRoutes: [.individualAnnual],
             boundary: .finite(boundary)
         )
-        let message = try XCTUnwrap(NativeAccessResult(revision: 3, state: state))
+        let message = try XCTUnwrap(NativeAccessResult(requestID: wireRequestID, revision: 3, state: state))
         let data = try JSONEncoder().encode(message)
         let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         let evidence = try XCTUnwrap(payload["evidence"] as? [String: Any])
         let validity = try XCTUnwrap(evidence["validity"] as? [String: Any])
 
-        XCTAssertEqual(payload["version"] as? Int, 2)
+        XCTAssertEqual(payload["version"] as? Int, 3)
+        XCTAssertEqual(payload["requestID"] as? String, wireRequestID.uuidString.lowercased())
         XCTAssertEqual(validity["kind"] as? String, "finite")
         XCTAssertEqual(validity["validUntil"] as? Double, boundary.timeIntervalSince1970 * 1_000)
     }
@@ -55,7 +59,7 @@ final class AccessResultWireTests: XCTestCase {
             boundary: nil
         )
 
-        XCTAssertNil(NativeAccessResult(revision: 1, state: state))
+        XCTAssertNil(NativeAccessResult(requestID: wireRequestID, revision: 1, state: state))
     }
 
     func testNonExpiringEvidenceRequiresAnActivePermanentRoute() {
@@ -67,7 +71,7 @@ final class AccessResultWireTests: XCTestCase {
             boundary: .nonExpiring
         )
 
-        XCTAssertNil(NativeAccessResult(revision: 2, state: state))
+        XCTAssertNil(NativeAccessResult(requestID: wireRequestID, revision: 2, state: state))
     }
 
     func testNonExpiringEvidenceRequiresAnActiveTransaction() {
@@ -79,7 +83,7 @@ final class AccessResultWireTests: XCTestCase {
             boundary: .nonExpiring
         )
 
-        XCTAssertNil(NativeAccessResult(revision: 3, state: state))
+        XCTAssertNil(NativeAccessResult(requestID: wireRequestID, revision: 3, state: state))
     }
 
     func testNonValidAccessDoesNotPublishEvidence() throws {
@@ -90,7 +94,7 @@ final class AccessResultWireTests: XCTestCase {
             activeRoutes: [],
             boundary: nil
         )
-        let message = try XCTUnwrap(NativeAccessResult(revision: 7, state: state))
+        let message = try XCTUnwrap(NativeAccessResult(requestID: wireRequestID, revision: 7, state: state))
         let data = try JSONEncoder().encode(message)
         let payload = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
 

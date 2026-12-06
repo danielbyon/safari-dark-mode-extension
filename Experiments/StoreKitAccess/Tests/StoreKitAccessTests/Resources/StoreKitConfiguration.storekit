@@ -30,7 +30,7 @@
           "codeOffers" : [],
           "displayPrice" : "1.99",
           "familyShareable" : false,
-          "groupNumber" : 1,
+          "groupNumber" : 2,
           "internalID" : "A77D6002",
           "introductoryOffer" : {
             "displayPrice" : "0.00",
@@ -58,7 +58,7 @@
           "codeOffers" : [],
           "displayPrice" : "3.99",
           "familyShareable" : true,
-          "groupNumber" : 2,
+          "groupNumber" : 1,
           "internalID" : "A77D6004",
           "introductoryOffer" : {
             "displayPrice" : "0.00",

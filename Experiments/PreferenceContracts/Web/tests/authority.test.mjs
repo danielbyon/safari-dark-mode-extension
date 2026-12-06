@@ -13,6 +13,17 @@ const authority = {
     topDocument: "top",
     navigation: 0,
 };
+let requestSequence = 0;
+
+function observeAccess(access, reply, requestID = nextRequestID()) {
+    assert.equal(access.beginRequest(requestID), true);
+    return access.observe({ ...reply, requestID });
+}
+
+function nextRequestID() {
+    requestSequence += 1;
+    return `00000000-0000-4000-8000-${String(requestSequence).padStart(12, "0")}`;
+}
 
 test("a delayed usable entitlement cannot overtake a newer recognized revision with malformed evidence", () => {
     for (const malformed of [
@@ -27,22 +38,22 @@ test("a delayed usable entitlement cannot overtake a newer recognized revision w
             status: "valid",
             evidence: { validUntil: 1000 },
         });
-        assert.equal(access.observe(grant(4)), true);
-        assert.equal(access.observe({ version: 1, revision: 6, ...malformed }), false);
-        assert.equal(access.observe(grant(5)), false);
+        assert.equal(observeAccess(access, grant(4)), true);
+        assert.equal(observeAccess(access, { version: 1, revision: 6, ...malformed }), false);
+        assert.equal(observeAccess(access, grant(5)), false);
         access.bridgeFailed();
         assert.equal(
             documentEligibility(active, { ...authority, access: access.result }, 1),
             "access-unknown",
         );
-        assert.equal(access.observe(grant(6)), false);
-        assert.equal(access.observe(grant(7)), true);
+        assert.equal(observeAccess(access, grant(6)), false);
+        assert.equal(observeAccess(access, grant(7)), true);
     }
 });
 
-test("native access preserves version one expiry and accepts version two finite or non-expiring evidence", () => {
+test("bridge failure bounds finite evidence and rejects a stale same-revision replay", () => {
     const cache = new NativeAccess();
-    assert.equal(cache.observe({
+    assert.equal(observeAccess(cache, {
         version: 1,
         revision: 1,
         status: "valid",
@@ -55,18 +66,19 @@ test("native access preserves version one expiry and accepts version two finite 
     assert.equal(documentEligibility(active, { ...authority, access: cache.result }, 999), "active");
     assert.equal(documentEligibility(active, { ...authority, access: cache.result }, 1000), "access-unknown");
 
-    assert.equal(cache.observe({
+    assert.equal(observeAccess(cache, {
         version: 2,
         revision: 2,
         status: "valid",
         evidence: { validity: { kind: "finite", validUntil: 2000 } },
     }), true);
-    assert.equal(cache.observe({
+    const acceptedRequestID = "00000000-0000-4000-8000-000000000101";
+    assert.equal(observeAccess(cache, {
         version: 2,
         revision: 3,
         status: "valid",
         evidence: { validity: { kind: "nonExpiring" } },
-    }), true);
+    }, acceptedRequestID), true);
     assert.equal(
         documentEligibility(active, { ...authority, access: cache.result }, Number.MAX_VALUE),
         "active",
@@ -74,11 +86,60 @@ test("native access preserves version one expiry and accepts version two finite 
     cache.bridgeFailed();
     assert.equal(
         documentEligibility(active, { ...authority, access: cache.result }, Number.MAX_VALUE),
-        "active",
+        "access-unknown",
     );
+    const replay = {
+        version: 2,
+        revision: 3,
+        status: "valid",
+        evidence: { validity: { kind: "nonExpiring" } },
+    };
+    assert.equal(cache.observe({ ...replay, requestID: acceptedRequestID }), false);
+    assert.equal(observeAccess(cache, replay, "00000000-0000-4000-8000-000000000102"), false);
+    assert.equal(documentEligibility(active, { ...authority, access: cache.result }, Number.MAX_VALUE), "access-unknown");
+    assert.equal(observeAccess(cache, { ...replay, revision: 4 }, "00000000-0000-4000-8000-000000000103"), true);
+    assert.equal(documentEligibility(active, { ...authority, access: cache.result }, Number.MAX_VALUE), "active");
+
+    const finite = new NativeAccess();
+    assert.equal(observeAccess(finite, {
+        version: 2,
+        revision: 1,
+        status: "valid",
+        evidence: { validity: { kind: "finite", validUntil: 2000 } },
+    }), true);
+    finite.bridgeFailed();
+    assert.equal(documentEligibility(active, { ...authority, access: finite.result }, 1999), "active");
+    assert.equal(documentEligibility(active, { ...authority, access: finite.result }, 2000), "access-unknown");
 
     const restarted = new NativeAccess();
     assert.equal(documentEligibility(active, { ...authority, access: restarted.result }, 1), "access-unknown");
+});
+
+test("bridge failure rejects an unseen delayed higher-revision reply", () => {
+    const cache = new NativeAccess();
+    assert.equal(cache.observe({
+        version: 2,
+        revision: 1,
+        status: "valid",
+        evidence: { validity: { kind: "nonExpiring" } },
+    }), false);
+    const delayedRequestID = "00000000-0000-4000-8000-000000000002";
+    const freshRequestID = "00000000-0000-4000-8000-000000000003";
+    const grant = (revision) => ({
+        version: 2,
+        revision,
+        status: "valid",
+        evidence: { validity: { kind: "nonExpiring" } },
+    });
+
+    assert.equal(observeAccess(cache, grant(1)), true);
+    assert.equal(cache.beginRequest(delayedRequestID), true);
+    cache.bridgeFailed();
+    assert.equal(cache.beginRequest(freshRequestID), true);
+
+    assert.equal(cache.observe({ ...grant(100), requestID: delayedRequestID }), false);
+    assert.equal(cache.result.status, "bridge-failure");
+    assert.equal(cache.observe({ ...grant(2), requestID: freshRequestID }), true);
 });
 
 test("unsupported revisions fence older and same-revision grants until a newer valid result", () => {
@@ -89,14 +150,14 @@ test("unsupported revisions fence older and same-revision grants until a newer v
         status: "valid",
         evidence: { validUntil: 1000 },
     });
-    assert.equal(cache.observe(grant(4)), true);
-    assert.equal(cache.observe({ version: 3, revision: 6, status: "valid" }), false);
+    assert.equal(observeAccess(cache, grant(4)), true);
+    assert.equal(observeAccess(cache, { version: 4, revision: 6, status: "valid" }), false);
     assert.equal(documentEligibility(active, { ...authority, access: cache.result }, 1), "access-unknown");
     cache.bridgeFailed();
     assert.equal(documentEligibility(active, { ...authority, access: cache.result }, 1), "access-unknown");
-    assert.equal(cache.observe(grant(5)), false);
-    assert.equal(cache.observe(grant(6)), false);
-    assert.equal(cache.observe(grant(7)), true);
+    assert.equal(observeAccess(cache, grant(5)), false);
+    assert.equal(observeAccess(cache, grant(6)), false);
+    assert.equal(observeAccess(cache, grant(7)), true);
     assert.equal(documentEligibility(active, { ...authority, access: cache.result }, 1), "active");
 });
 
@@ -120,15 +181,15 @@ test("malformed version two evidence is rejected and poisons its revision", () =
             status: "valid",
             ...(evidence === undefined ? {} : { evidence }),
         };
-        assert.equal(cache.observe(reply), false);
+        assert.equal(observeAccess(cache, reply), false);
         assert.equal(documentEligibility(active, { ...authority, access: cache.result }, 1), "access-unknown");
-        assert.equal(cache.observe({
+        assert.equal(observeAccess(cache, {
             version: 2,
             revision: 2,
             status: "valid",
             evidence: { validity: { kind: "nonExpiring" } },
         }), false);
-        assert.equal(cache.observe({
+        assert.equal(observeAccess(cache, {
             version: 2,
             revision: 3,
             status: "valid",
@@ -139,7 +200,7 @@ test("malformed version two evidence is rejected and poisons its revision", () =
 
 test("conflicting validity at one revision fails closed and cannot be repeated to restore access", () => {
     const cache = new NativeAccess();
-    assert.equal(cache.observe({
+    assert.equal(observeAccess(cache, {
         version: 2,
         revision: 8,
         status: "valid",
@@ -151,15 +212,15 @@ test("conflicting validity at one revision fails closed and cannot be repeated t
         status: "valid",
         evidence: { validity: { kind: "nonExpiring" } },
     };
-    assert.equal(cache.observe(permanent), false);
+    assert.equal(observeAccess(cache, permanent), false);
     assert.equal(documentEligibility(active, { ...authority, access: cache.result }, 1), "access-unknown");
-    assert.equal(cache.observe(permanent), false);
-    assert.equal(cache.observe({ ...permanent, revision: 9 }), true);
+    assert.equal(observeAccess(cache, permanent), false);
+    assert.equal(observeAccess(cache, { ...permanent, revision: 9 }), true);
 });
 
-test("non-expiring access schedules no expiry and native invalidation releases effects and pending work", async () => {
+test("bridge failure releases non-expiring effects until a fresh grant, then invalidation cancels work", async () => {
     const cache = new NativeAccess();
-    assert.equal(cache.observe({
+    assert.equal(observeAccess(cache, {
         version: 2,
         revision: 1,
         status: "valid",
@@ -202,16 +263,16 @@ test("non-expiring access schedules no expiry and native invalidation releases e
 
     cache.bridgeFailed();
     receiver.refresh();
-    assert.equal(activeEffect, true);
+    assert.equal(activeEffect, false);
     assert.equal(deadlines, 0);
 
-    assert.equal(cache.observe({
+    assert.equal(observeAccess(cache, {
         version: 2,
         revision: 2,
         status: "valid",
         evidence: { validity: { kind: "finite", validUntil: 200 } },
     }), true);
-    receiver.refresh();
+    assert.equal(receiver.deliver(message(2)), true);
     assert.equal(activeEffect, true);
     assert.equal(deadlines, 1);
 
@@ -226,10 +287,10 @@ test("non-expiring access schedules no expiry and native invalidation releases e
             }));
         },
     );
-    assert.equal(cache.observe({ version: 2, revision: 3, status: "inactive" }), true);
+    assert.equal(observeAccess(cache, { version: 2, revision: 3, status: "inactive" }), true);
     receiver.refresh();
     assert.equal(activeEffect, false);
-    assert.equal(releases, 3);
+    assert.equal(releases, 2);
     assert.equal(pendingSignal.aborted, true);
     assert.equal(await pendingRead, undefined);
 });

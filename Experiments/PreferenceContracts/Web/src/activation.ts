@@ -143,6 +143,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
     return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+const requestIDPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 function hasExactKeys(value: Record<string, unknown>, keys: string[]): boolean {
     const actual = Object.keys(value);
     return actual.length === keys.length && keys.every((key) => Object.hasOwn(value, key));
@@ -154,7 +156,7 @@ function hasRecognizedAccessEvidence(value: AccessEvidence | undefined): value i
     return value.validity.kind === "nonExpiring";
 }
 
-function parseEvidence(version: 1 | 2, value: unknown): AccessEvidence | undefined | null {
+function parseEvidence(version: 1 | 2 | 3, value: unknown): AccessEvidence | undefined | null {
     if (value === undefined) return undefined;
     if (!isRecord(value)) return null;
 
@@ -193,24 +195,49 @@ export class NativeAccess {
     #revision = -1;
     #highestObserved = -1;
     #conflict = -1;
+    #pendingRequestID?: string;
+    #lastRequestID?: string;
     #native: AccessResult = { status: "unknown" };
     #current: AccessResult = this.#native;
     #recognized = true;
     get result(): AccessResult {
         return this.#current;
     }
-    /** Preserves only evidence from a recognized result when the native bridge fails. */
+    /** Marks the StoreKit read whose reply may update access. */
+    beginRequest(requestID: string): boolean {
+        const normalized = typeof requestID === "string" ? requestID.toLowerCase() : "";
+        if (!requestIDPattern.test(normalized) || normalized === this.#lastRequestID) {
+            this.#pendingRequestID = undefined;
+            return false;
+        }
+        this.#lastRequestID = normalized;
+        this.#pendingRequestID = normalized;
+        return true;
+    }
+    /** Retains finite evidence for downstream expiry checks and fences the latest observed revision. */
     bridgeFailed(): void {
+        this.#pendingRequestID = undefined;
+        const evidence = this.#native.evidence;
+        this.#conflict = Math.max(this.#conflict, this.#highestObserved);
         this.#current = {
             status: "bridge-failure",
-            evidence: this.#recognized ? this.#native.evidence : undefined,
+            evidence: this.#recognized && evidence?.validity.kind === "finite" ? evidence : undefined,
         };
     }
-    /** Accepts bounded v1 and discriminated v2 results while fencing stale or unusable revisions. */
+    /** Accepts a reply only for the latest request, then checks its revision and evidence. */
     observe(input: unknown): boolean {
         let revision: number | undefined;
         try {
-            if (!isRecord(input)) return this.#unusable();
+            if (!isRecord(input)) return false;
+            const requestID = input.requestID;
+            if (
+                typeof requestID !== "string" ||
+                !requestIDPattern.test(requestID) ||
+                requestID.toLowerCase() !== this.#pendingRequestID
+            )
+                return false;
+            this.#pendingRequestID = undefined;
+
             const candidate = input.revision;
             if (typeof candidate !== "number" || !Number.isSafeInteger(candidate) || candidate < 0)
                 return this.#unusable();
@@ -222,7 +249,7 @@ export class NativeAccess {
             }
 
             const version = input.version;
-            if (version !== 1 && version !== 2) return this.#unusable(revision);
+            if (version !== 1 && version !== 2 && version !== 3) return this.#unusable(revision);
             const status = input.status;
             if (status !== "valid" && status !== "inactive" && status !== "unknown" && status !== "refreshing")
                 return this.#unusable(revision);

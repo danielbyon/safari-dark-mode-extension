@@ -32,6 +32,8 @@ jobs:
       - name: Test StoreKit access package
         run: swift test --disable-automatic-resolution --enable-code-coverage
       - name: Run app-hosted StoreKit transactions serially
+        env:
+          STOREKIT_RESULT_BUNDLE: ${{ runner.temp }}/StoreKitAccessHost-${{ github.run_id }}-${{ github.run_attempt }}.xcresult
         run: >-
           xcodebuild test
           -project XcodeHost/StoreKitAccessHost.xcodeproj
@@ -39,10 +41,19 @@ jobs:
           -destination 'platform=macOS,arch=arm64'
           -disableAutomaticPackageResolution
           -parallel-testing-enabled NO
+          -resultBundlePath "$STOREKIT_RESULT_BUNDLE"
           ARCHS=arm64
           ONLY_ACTIVE_ARCH=YES
           CODE_SIGNING_ALLOWED=YES
           CODE_SIGN_IDENTITY=-
+      - name: Upload StoreKit test result bundle
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: storekit-access-xcresult-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/StoreKitAccessHost-${{ github.run_id }}-${{ github.run_attempt }}.xcresult
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Test the existing browser access boundary
         run: node --test Integration/permanent-access.test.mjs
       - name: Report first-party Swift coverage

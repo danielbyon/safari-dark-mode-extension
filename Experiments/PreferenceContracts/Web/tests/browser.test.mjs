@@ -4,6 +4,18 @@ import { activationAt, documentEligibility, NativeAccess, TabOverrides } from ".
 import { openPopup, UncertainDelivery } from "../src/popup.ts";
 import { DocumentReceiver } from "../src/receiver.ts";
 
+let requestSequence = 0;
+
+function observeAccess(access, reply, requestID = nextRequestID()) {
+    assert.equal(access.beginRequest(requestID), true);
+    return access.observe({ ...reply, requestID });
+}
+
+function nextRequestID() {
+    requestSequence += 1;
+    return `00000000-0000-4000-8000-${String(requestSequence).padStart(12, "0")}`;
+}
+
 const shared = { active: true, useMyTheme: false, preview: false };
 const valid = { status: "valid", evidence: { validity: { kind: "finite", validUntil: 200 } } };
 const validV1 = { status: "valid", evidence: { validUntil: 200 } };
@@ -641,16 +653,16 @@ test("every hop and resource requires fresh permission; delayed work is cancelle
 
 test("access refresh cannot resurrect a superseded native grant or invent a validity period", () => {
     const cache = new NativeAccess();
-    assert.equal(cache.observe({ version: 1, revision: 4, ...validV1 }), true);
+    assert.equal(observeAccess(cache, { version: 1, revision: 4, ...validV1 }), true);
     cache.bridgeFailed();
     assert.equal(documentEligibility(shared, { ...local, access: cache.result }, 199), "active");
     assert.equal(documentEligibility(shared, { ...local, access: cache.result }, 200), "access-unknown");
-    assert.equal(cache.observe({ version: 1, revision: 5, status: "inactive" }), true);
-    assert.equal(cache.observe({ version: 1, revision: 4, ...valid }), false);
-    assert.equal(cache.observe({ version: 1, revision: 5, ...valid }), false);
+    assert.equal(observeAccess(cache, { version: 1, revision: 5, status: "inactive" }), true);
+    assert.equal(observeAccess(cache, { version: 1, revision: 4, ...valid }), false);
+    assert.equal(observeAccess(cache, { version: 1, revision: 5, ...valid }), false);
     assert.equal(documentEligibility(shared, { ...local, access: cache.result }, 100), "access-unknown");
-    assert.equal(cache.observe({ version: 3, revision: 99, ...validV1 }), false);
-    assert.equal(cache.observe({ version: 1, revision: 100, status: "refreshing" }), true);
+    assert.equal(observeAccess(cache, { version: 4, revision: 99, ...validV1 }), false);
+    assert.equal(observeAccess(cache, { version: 1, revision: 100, status: "refreshing" }), true);
     assert.equal(documentEligibility(shared, { ...local, access: cache.result }, 100), "access-unknown");
 });
 
@@ -779,13 +791,13 @@ test("a second click shares the outstanding save identity and an unverified repl
 test("a fresh identical native read can recover from an unsupported reply but bridge failure cannot revive it", () => {
     const cache = new NativeAccess();
     const established = { version: 1, revision: 3, ...validV1 };
-    cache.observe(established);
-    cache.observe({ ...established, version: 3, revision: 4 });
+    observeAccess(cache, established);
+    observeAccess(cache, { ...established, version: 4, revision: 4 });
     cache.bridgeFailed();
     assert.equal(documentEligibility(shared, { ...local, access: cache.result }, 100), "access-unknown");
-    assert.equal(cache.observe(established), false);
-    assert.equal(cache.observe({ ...established, revision: 4 }), false);
-    assert.equal(cache.observe({ ...established, revision: 5 }), true);
+    assert.equal(observeAccess(cache, established), false);
+    assert.equal(observeAccess(cache, { ...established, revision: 4 }), false);
+    assert.equal(observeAccess(cache, { ...established, revision: 5 }), true);
     assert.equal(documentEligibility(shared, { ...local, access: cache.result }, 100), "active");
 });
 
@@ -822,12 +834,12 @@ test("a delayed navigation decision cannot replace current work or consume its r
 test("conflicting native evidence at the same revision blocks use until a newer result arrives", () => {
     const cache = new NativeAccess();
     const grant = { version: 1, revision: 8, ...validV1 };
-    cache.observe(grant);
-    cache.observe({ version: 1, revision: 8, status: "inactive" });
+    observeAccess(cache, grant);
+    observeAccess(cache, { version: 1, revision: 8, status: "inactive" });
     cache.bridgeFailed();
     assert.notEqual(documentEligibility(shared, { ...local, access: cache.result }, 100), "active");
-    assert.equal(cache.observe(grant), false);
-    assert.equal(cache.observe({ ...grant, revision: 9 }), true);
+    assert.equal(observeAccess(cache, grant), false);
+    assert.equal(observeAccess(cache, { ...grant, revision: 9 }), true);
 });
 
 test("invalid schedule input leaves scheduled rendering off", () => {

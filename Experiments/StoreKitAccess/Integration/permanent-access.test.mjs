@@ -12,11 +12,22 @@ const receiverID = {
     document: "top-document",
     connection: "storekit-access-test",
 };
+let requestSequence = 0;
+
+function observeAccess(access, reply, requestID = nextRequestID()) {
+    assert.equal(access.beginRequest(requestID), true);
+    return access.observe({ ...reply, requestID });
+}
+
+function nextRequestID() {
+    requestSequence += 1;
+    return `00000000-0000-4000-8000-${String(requestSequence).padStart(12, "0")}`;
+}
 
 test("permanent evidence without the approved validity discriminator fails closed", () => {
     const now = 100;
     const native = new NativeAccess();
-    assert.equal(native.observe({
+    assert.equal(observeAccess(native, {
         version: 2,
         revision: 1,
         status: "valid",
@@ -64,7 +75,7 @@ test("permanent evidence without the approved validity discriminator fails close
 test("version two non-expiring evidence enables rendering without an expiry timer", () => {
     const now = Number.MAX_VALUE;
     const native = new NativeAccess();
-    assert.equal(native.observe({
+    assert.equal(observeAccess(native, {
         version: 2,
         revision: 1,
         status: "valid",

@@ -140,6 +140,7 @@ final class StoreKitSessionTests: XCTestCase {
         let purchaseEvidence = XCTAttachment(string: """
         configuration=\(configurationURL.path)
         hostBeforePurchase=\(purchaseHostContext)
+        purchaseAPI=Product.purchase()
         productID=\(productID)
         stateAfterDirectTransactionClear=\(clearedState.status)
         noStoredDirectTransactions=\(noStoredDirectTransactions)
@@ -275,7 +276,7 @@ final class StoreKitSessionTests: XCTestCase {
         )
         let gate = PurchaseGate()
         let service = StoreKitAccessService(ledger: ledger, purchaseAction: { product in
-            let result = try await product.purchase()
+            let result = try await Self.purchaseUsingAppKitConfirmation(product)
             await gate.waitUntilReleased()
             return result
         })
@@ -350,8 +351,14 @@ final class StoreKitSessionTests: XCTestCase {
             .temporaryDirectory
             .appendingPathComponent("StoreKitSession-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: temporaryDirectory) }
-        let service = try StoreKitAccessService(
-            snapshotURL: temporaryDirectory.appendingPathComponent("ledger.json")
+        let ledger = try EntitlementLedger(
+            store: FileLedgerSnapshotStore(url: temporaryDirectory.appendingPathComponent("ledger.json"))
+        )
+        let service = StoreKitAccessService(
+            ledger: ledger,
+            purchaseAction: { product in
+                try await Self.purchaseUsingAppKitConfirmation(product)
+            }
         )
         await service.startTransactionUpdates()
         addTeardownBlock {
@@ -466,14 +473,76 @@ final class StoreKitSessionTests: XCTestCase {
         }
     }
 
-    private func activateTestHostAndDescribe() async -> String {
-        await MainActor.run {
-            NSApp.activate(ignoringOtherApps: true)
-            NSApp.windows.first?.makeKeyAndOrderFront(nil)
-            return "bundle=\(Bundle.main.bundleIdentifier ?? "<missing>"); active=\(NSApp.isActive); " +
-                "keyWindow=\(NSApp.keyWindow?.title ?? "<none>"); windows=\(NSApp.windows.count)"
+    /// Requests app activation and records whether the host has a key window.
+    private func activateTestHostAndDescribe() async -> TestHostContext {
+        for _ in 0 ..< 40 {
+            let context = await MainActor.run {
+                NSApp.activate(ignoringOtherApps: true)
+                NSApp.windows.first?.makeKeyAndOrderFront(nil)
+                return TestHostContext(
+                    isActive: NSApp.isActive,
+                    keyWindowTitle: NSApp.keyWindow?.title,
+                    windowCount: NSApp.windows.count
+                )
+            }
+            if context.isReady {
+                return context
+            }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        return await MainActor.run {
+            TestHostContext(
+                isActive: NSApp.isActive,
+                keyWindowTitle: NSApp.keyWindow?.title,
+                windowCount: NSApp.windows.count
+            )
         }
     }
+
+    private static func purchaseUsingAppKitConfirmation(
+        _ product: Product
+    ) async throws -> Product.PurchaseResult {
+        if #available(macOS 15.2, *) {
+            let purchaseTask = await MainActor.run { () -> Task<Product.PurchaseResult, Error>? in
+                NSApp.activate(ignoringOtherApps: true)
+                guard let window = NSApp.keyWindow ?? NSApp.windows.first else {
+                    return nil
+                }
+
+                window.makeKeyAndOrderFront(nil)
+                return Task { @MainActor in
+                    try await product.purchase(confirmIn: window)
+                }
+            }
+            guard let purchaseTask else {
+                throw TestHostPurchaseError.missingWindow
+            }
+
+            return try await purchaseTask.value
+        }
+
+        return try await product.purchase()
+    }
+}
+
+/// Records AppKit activation and window state around a purchase test.
+private struct TestHostContext: Sendable, CustomStringConvertible {
+    let isActive: Bool
+    let keyWindowTitle: String?
+    let windowCount: Int
+
+    var isReady: Bool {
+        isActive && keyWindowTitle != nil
+    }
+
+    var description: String {
+        "active=\(isActive); keyWindow=\(keyWindowTitle ?? "<none>"); " +
+            "windows=\(windowCount); ready=\(isReady)"
+    }
+}
+
+private enum TestHostPurchaseError: Error {
+    case missingWindow
 }
 
 /// Records whether the real Product.purchase call starts and returns.
