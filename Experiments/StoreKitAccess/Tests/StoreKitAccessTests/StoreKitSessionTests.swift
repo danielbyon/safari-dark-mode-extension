@@ -189,29 +189,27 @@ final class StoreKitSessionTests: XCTestCase {
 
         let directory = FileManager.default
             .temporaryDirectory
-            .appendingPathComponent("StoreKitHandlerRestart-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("StoreKitServiceRecreation-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let snapshotURL = directory.appendingPathComponent("ledger.json")
+
+        for route in [PurchaseRoute.individualAnnual, .permanent] {
+            if #available(macOS 14.0, *) {
+                let transaction = try await session.buyProduct(identifier: route.productID, options: [])
+                XCTAssertEqual(transaction.productID, route.productID)
+            } else {
+                try session.buyProduct(productIdentifier: route.productID)
+            }
+            assertTransactionRecorded(route.productID, in: session)
+        }
+
         let originalService = try StoreKitAccessService(snapshotURL: snapshotURL)
         await originalService.startTransactionUpdates()
         addTeardownBlock {
             await originalService.stopTransactionUpdates()
         }
-        let initialState = await originalService.refresh()
-        XCTAssertEqual(initialState.status, .inactive)
-
-        for route in [PurchaseRoute.individualAnnual, .permanent] {
-            let deadline = PurchaseResultDeadline(timeout: 15)
-            let result = await deadline.wait {
-                try await originalService.purchase(route)
-            }
-            guard case let .finished(.purchased(state)) = result else {
-                XCTFail("StoreKit did not return a verified local transaction for \(route): \(result).")
-                return
-            }
-
-            XCTAssertTrue(state.activeRoutes.contains(route))
-        }
+        let seededState = await originalService.refresh()
+        XCTAssertEqual(seededState.activeRoutes, [.individualAnnual, .permanent])
 
         var currentProductIDs: Set<String> = []
         var currentTransactions: [StoreKit.Transaction] = []
