@@ -317,7 +317,8 @@ struct FileLedgerSnapshotStore: LedgerSnapshotStore {
     }
 }
 
-/// Applies journaled revocations to an in-memory snapshot before a reader can trust its rows.
+/// Applies each new journaled revocation before a reader trusts the snapshot.
+/// Each new tombstone advances the effective revision; replaying the same journal leaves it stable.
 func applyingRevocationIntents(
     _ intents: [RevocationIntent],
     to stored: PersistedLedgerSnapshot?
@@ -327,7 +328,6 @@ func applyingRevocationIntents(
     }
 
     var snapshot = stored ?? PersistedLedgerSnapshot()
-    var changed = false
     let orderedIntents = Set(intents).sorted { lhs, rhs in
         if lhs.contextGeneration != rhs.contextGeneration {
             return lhs.contextGeneration < rhs.contextGeneration
@@ -351,6 +351,9 @@ func applyingRevocationIntents(
         guard hadEntitlement || retirement?.reason != .verifiedRevocation else {
             continue
         }
+        guard snapshot.revision < UInt64.max else {
+            throw LedgerError.revisionExhausted
+        }
 
         snapshot.entitlements.removeAll {
             $0.contextGeneration == intent.contextGeneration &&
@@ -364,16 +367,7 @@ func applyingRevocationIntents(
             transactionID: intent.transactionID,
             reason: .verifiedRevocation
         ))
-        changed = true
+        snapshot.revision += 1
     }
-
-    guard changed else {
-        return stored
-    }
-    guard snapshot.revision < UInt64.max else {
-        throw LedgerError.revisionExhausted
-    }
-
-    snapshot.revision += 1
     return snapshot
 }

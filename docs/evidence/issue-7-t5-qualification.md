@@ -44,11 +44,11 @@ The latest coverage report includes the existing three gated files plus `StoreKi
 | TAC-2 native messages | NOT_RUN | A production handler and message transport are absent. |
 | TAC-3 activation and resolution | OBSERVED | Correlated finite and non-expiring evidence passes deterministic parser and receiver tests. |
 | TAC-4 URL matrix | UNCHANGED | Issue #7 changes no URL matching behavior. |
-| TAC-5 lifecycle and stale work | PARTIAL | First-party refresh, purchase, shared account-context generation, expiry, grace, revocation, browser effect restoration, and pending-work cancellation checks pass. Offline StoreKit evidence after native process recreation and actual Safari handler recreation remain integrated obligations; the proposed receiving issue is #12, pending owner approval. |
+| TAC-5 lifecycle and stale work | PARTIAL | First-party refresh, purchase, shared account-context generation, expiry, grace, revocation, browser effect restoration, and pending-work cancellation checks pass. Offline StoreKit evidence after native process recreation and actual Safari handler recreation remain integrated obligations assigned to #12 by the owner-approved transfer. |
 | TAC-6 native access | PARTIAL | The adapter and wire producer are tested; a production app and handler are not present. |
 | TAC-7 technologies | DOCUMENTED | StoreKit 2, a file-backed experimental ledger, and the existing browser receiver are identified. App Group integration remains open. |
 | TAC-8 tests and platform controls | PASS for mandatory deterministic checks; PARTIAL overall | The first-party Swift and browser checks are required CI gates. App-hosted StoreKit tests are separate manual probes. Prior failures are preserved and are not reported as passing. |
-| TAC-9 downstream qualification | NOT_RUN | Proposed receiving issue: #12 for integrated app, native handler, Safari lifecycle, device, and full-system qualification. The transfer is pending owner approval. |
+| TAC-9 downstream qualification | NOT_RUN | Receiving issue: #12 for integrated app, native handler, Safari lifecycle, device, and full-system qualification. The transfer is owner-approved; no integrated result is claimed. |
 
 ## CI and StoreKit observations
 
@@ -60,20 +60,39 @@ Historical hosted StoreKit runs `47632403768` and `47636588671` also failed. The
 
 The app-hosted suite is compile-checked on the candidate. The historical runtime failures remain failures, not passes or proof of a StoreKit limitation. No StoreKitTest runtime investigation is part of this candidate. Actual Apple-service execution is supplemental feasibility evidence and does not establish deterministic first-party state-machine correctness.
 
-## Proposed T5 transfer to Issue #12 — owner approval pending
+## Effective-revision collision correction
 
-The following integrated qualification is proposed for [Issue #12](https://github.com/danielbyon/safari-dark-mode-extension/issues/12). The transfer is not yet approved, and none of these checks is reported as passed:
+The correction started from PR #23 candidate `cd2db989dcebcdb3778ae1a7ad879e135ed044fb`. When two distinct intents were overlaid on the same unchanged snapshot, the old code advanced the effective revision only once. A preflight captured after the first intent could therefore pass validation after the second. The fix advances the revision for each newly materialized revocation tombstone. Duplicate intents and repeated reads retain the same effective revision, and unrelated active routes remain available.
 
-1. Recreate the native app process and Safari extension handler offline. For permanent and subscription access, require StoreKit's own verified current-entitlements evidence, including locally cached evidence; do not require network connectivity or routine `AppStore.sync()`. If the accepted offline contract cannot be met, return the observed limitation for owner adjudication before considering option B.
-2. Exercise the production App Group ledger and native/browser wire contract across process recreation, with authoritative ordering, account-context retirement, revocation history, and recovery behavior (PAC-1, PAC-6, TAC-2, TAC-6, TAC-7).
-3. Exercise expiry, billing grace, observed revocation, overlapping access, and purchase admission through the integrated native handler and browser receiver (TAC-5).
-4. Confirm settings retention and access-independent sample preview, support, restore, and recovery behavior when access expires or becomes unavailable (PAC-2, PAC-4, PAC-5).
-5. Confirm refresh while the containing app is absent or suspended without routine app launches, and invalidate already-open pages at the earliest supported opportunity (TAC-5).
-6. Verify actual Safari rendering authorization, restoration of extension-owned effects, and cancellation of pending work after entitlement or account-context changes on the supported platform floor (PAC-4, TAC-5, TAC-9).
+Three deterministic regressions cover stable, idempotent revision identity; stale preflight returning `alreadyEntitled`; and stale preflight reaching product lookup and purchase admission. Both purchase races keep a separate valid route active. The pre-fix regressions reproduced the collision: revision `3` remained `3` instead of becoming `4`, one result was stale `alreadyEntitled`, and the other reached the purchase action. After the fix, the StoreKit package suite passes 63 tests. The unchanged three-file coverage gate is 759/830 executable lines (91.45%) against 90%; total coverage across the five reported files is 90.58%. Swift lint reports zero violations in 47 files, and the app-hosted target compiles. Exact final candidate identity and hosted mandatory-check links are recorded in the owner-approved [Issue #12 transfer note](https://github.com/danielbyon/safari-dark-mode-extension/issues/12) and [PR #23](https://github.com/danielbyon/safari-dark-mode-extension/pull/23). No StoreKitTest runtime result is claimed.
 
-The proposed deferral keeps environment-dependent Apple-service execution separate from mandatory deterministic engineering CI. Its rationale is the trusted platform boundary: deterministic adapter inputs establish first-party behavior, while Apple's purchase presentation, verification implementation, billing, cache internals, and service availability are trusted platform responsibilities. The residual risk is that this package does not demonstrate offline StoreKit evidence after real process or native-handler recreation, or delivery through the production App Group and Safari handler. Issue #12 is the proposed receiving obligation; owner approval is still required. This deferral does not authorize option B, create a release qualification pass, or waive an accepted PAC/TAC criterion.
+## Approved T5 transfer to Issue #12
 
-The deterministic matrix above remains the Issue #7 evidence for first-party behavior. The proposed transfer covers only the integrated controls unavailable in this package. If an accepted offline-access requirement cannot be demonstrated in the receiving qualification, the observed limitation must return for owner adjudication before any access-policy change.
+The owner approved this transfer on 2026-12-06 under §9 of the pinned policy. The approved baseline is [Issue #7 T5](https://github.com/danielbyon/safari-dark-mode-extension/issues/7), plan revision `278158ff451193486e2a11925083d65952ab0478`. The receiving obligation is [Issue #12](https://github.com/danielbyon/safari-dark-mode-extension/issues/12). This moves integrated qualification work; it does not pass or waive a criterion, close either issue, or qualify a release.
+
+### Original acceptance criteria carried forward
+
+T5 requires the native access state to represent the supported purchase routes and their lifecycle, including permanent and subscription access, overlapping routes, expiration, grace, observed revocation, and account-context changes. It also requires access decisions to gate website rendering while settings and sample preview, support, and restore remain available. Refresh and invalidation must reach already-open pages at the earliest supported opportunity, including when the containing app is absent or suspended. Option C remains the rule after process recreation: use StoreKit's verified current-entitlements evidence, including locally cached evidence, without requiring network connectivity or routine `AppStore.sync()`. If that offline contract cannot be met, return the observed limitation for owner adjudication before considering option B.
+
+The receiving qualification will use deterministic controls for first-party behavior and actual integrated app, native Safari handler, App Group, wire, and Safari execution for the integration boundary. It will not qualify Apple's verification implementation, purchase presentation, billing, Family Sharing internals, account infrastructure, entitlement cache internals, or service availability.
+
+### Receiving work and prerequisites
+
+1. Recreate the containing app process and native Safari handler offline for permanent and subscription access. Confirm current-entitlements recovery, expiration, grace, observed revocation, overlapping valid routes, authoritative ordering, account-context retirement, and purchase admission.
+2. Exercise the production App Group ledger and native/browser wire contract through process recreation (PAC-1, PAC-6, TAC-2, TAC-6, TAC-7).
+3. Verify rendering authorization, restoration of extension-owned effects, and cancellation of pending work after access or account-context changes on the supported platform floor (PAC-4, TAC-5, TAC-9).
+4. Confirm settings retention and access-independent sample preview, support, restore, and recovery when access expires or becomes unavailable (PAC-2, PAC-4, PAC-5).
+5. Confirm refresh while the app is absent or suspended without routine app launches, and invalidate already-open pages at the earliest supported opportunity (TAC-5).
+
+Issue #12 retains its existing prerequisites: the applicable #4 renderer decision, #5 native/extension contract, #6 persistence decisions, this #7 entitlement contract, #8 qualification protocol, #9 platform-floor decision, and the integrated implementation slices needed by each control. Qualification records must bind expected and actual results, exact candidate, OS and Safari builds, controls, artifacts, severity, and remaining limits. Use `SUPPORTED`, `LIMITED`, `UNAVAILABLE`, `NOT_RUN`, and `INCONCLUSIVE` where applicable. Candidate identity and engineering evidence are linked from the [Issue #12 transfer record](https://github.com/danielbyon/safari-dark-mode-extension/issues/12) and [PR #23](https://github.com/danielbyon/safari-dark-mode-extension/pull/23).
+
+### Dispositions, rationale, and residual risk
+
+The table above retains the existing dispositions: PAC-5, TAC-2, and TAC-9 remain `NOT_RUN`; PAC-1, PAC-4, PAC-6, TAC-5, and TAC-6 remain `PARTIAL`; TAC-8 passes mandatory deterministic checks but remains `PARTIAL` overall. No integrated check becomes a pass through this transfer.
+
+Deterministic adapter inputs qualify our route handling, ordering, persistence, purchase races, and browser authorization. Documented StoreKit contracts and verified results are trusted platform inputs. The integrated checks belong in #12 because this candidate does not connect the production App Group store or native Safari handler. Residual risks include offline recovery after real process and handler recreation, app-absent refresh, production message delivery, and Safari rendering cleanup across supported builds. Historical StoreKit host failures remain failures and supplemental feasibility evidence. StoreKitTest runtime investigation is not part of this transfer.
+
+The transfer preserves every acceptance criterion and the offline-access contract. It adds no option B path, no Apple-internal qualification, and no release qualification result. If the accepted offline contract cannot be demonstrated, return the observed limitation for owner adjudication before any access-policy change.
 
 ## Independent review
 
@@ -103,6 +122,8 @@ An intermediate local Cubic pass found one P2 about the journal reconciliation s
 
 The independent Spec review returned CLEAR. It found no missing approved requirement, unrequested scope, or first-party defect. The independent Standards review found no hard violation of `AGENTS.md`. It reported possible duplicated ordering comparisons and a possible data clump between `RevocationIntent` and `TransactionKey`. The two types represent persisted and in-memory keys, so they remain separate. The duplicated comparison is short and follows the same ordering rule in both locations. Both reviews examined the working-tree correction delta from `4ab323e7607879eb4df33ba0b2cbd64f6d0c5702` and were read-only.
 
+Bulbasaur's independent read-only review of the correction delta from `cd2db989dcebcdb3778ae1a7ad879e135ed044fb` returned CLEAR. It covered per-intent revision advancement and overflow, duplicate and replay stability, both purchase-preflight interleavings, independent routes, and the approved T5 transfer matrix.
+
 ## Deferred integrated qualification
 
-The integrated checks above remain `NOT_RUN`, and their transfer to Issue #12 is pending owner approval. If the accepted offline-access contract cannot be demonstrated in the approved receiving qualification, return the observed limitation for owner adjudication before considering option B. Option B and production licensing infrastructure are not implemented.
+The integrated checks above remain `NOT_RUN`; their transfer to Issue #12 is approved, not their completion. If the accepted offline-access contract cannot be demonstrated in the receiving qualification, return the observed limitation for owner adjudication before considering option B. Option B and production licensing infrastructure are not implemented.

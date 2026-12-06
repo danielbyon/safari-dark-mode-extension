@@ -63,6 +63,43 @@ final class EntitlementLedgerTests: XCTestCase {
         XCTAssertEqual(state.activeRoutes, [.familyAnnual])
     }
 
+    func testEachPendingRevocationAdvancesEffectiveRevisionOnce() async throws {
+        let store = MemorySnapshotStore()
+        let ledger = try EntitlementLedger(store: store)
+        let ticket = try await ledger.beginRefresh()
+        try await ledger.apply(
+            .complete([
+                entitlement("permanent", route: .permanent),
+                entitlement("individual"),
+                entitlement("family", route: .familyAnnual),
+            ]),
+            for: ticket,
+            observedAt: now
+        )
+        let durable = try XCTUnwrap(store.rawSnapshotForTesting())
+        let first = RevocationIntent(contextGeneration: ticket.contextGeneration, transactionID: "permanent")
+
+        try store.publishRevocationIntent(first)
+        let afterFirst = try XCTUnwrap(store.load())
+        try store.publishRevocationIntent(first)
+        let repeatedFirst = try XCTUnwrap(store.load())
+
+        XCTAssertEqual(afterFirst.revision, durable.revision + 1)
+        XCTAssertEqual(repeatedFirst.revision, afterFirst.revision)
+        XCTAssertEqual(store.pendingRevocationIntentCount(), 1)
+
+        try store.publishRevocationIntent(
+            RevocationIntent(contextGeneration: ticket.contextGeneration, transactionID: "individual")
+        )
+        let afterSecond = try XCTUnwrap(store.load())
+        let repeatedSecond = try XCTUnwrap(store.load())
+
+        XCTAssertEqual(afterSecond.revision, afterFirst.revision + 1)
+        XCTAssertEqual(repeatedSecond.revision, afterSecond.revision)
+        XCTAssertEqual(afterSecond.entitlements.map { $0.transaction.transactionID }, ["family"])
+        XCTAssertEqual(store.pendingRevocationIntentCount(), 2)
+    }
+
     func testDelayedPositiveCannotRestoreRevokedTransaction() async throws {
         let ledger = try EntitlementLedger(store: MemorySnapshotStore())
         let staleRead = try await ledger.beginRefresh()
@@ -1147,6 +1184,122 @@ final class EntitlementLedgerTests: XCTestCase {
         XCTAssertEqual(outcome, .accessUnknown)
         let purchaseCount = await purchaseCounter.value()
         XCTAssertEqual(purchaseCount, 0)
+    }
+
+    func testPurchasePreflightDoesNotReturnAlreadyEntitledAfterSecondPendingRevocation() async throws {
+        let store = MemorySnapshotStore()
+        let ledger = try EntitlementLedger(store: store)
+        let evidence = [
+            entitlement("permanent", route: .permanent),
+            entitlement("individual"),
+            entitlement("family", route: .familyAnnual),
+        ]
+        let lookupCounter = PurchaseInvocationCounter()
+        let purchaseCounter = PurchaseInvocationCounter()
+        let offeredProduct = product(.individualAnnual, purchaseAction: {
+            await purchaseCounter.record()
+            return .cancelled
+        })
+        let service = StoreKitAccessService(
+            ledger: ledger,
+            adapter: testAdapter(
+                productLookupAction: { _ in
+                    await lookupCounter.record()
+                    return [offeredProduct]
+                },
+                currentEntitlementsAction: { _ in
+                    CurrentEntitlementsRead(entitlements: evidence, revokedTransactionIDs: [], isComplete: true)
+                }
+            )
+        )
+        addTeardownBlock {
+            await service.stopTransactionUpdates()
+        }
+
+        let initial = await service.refresh()
+        XCTAssertEqual(initial.activeRoutes, [.individualAnnual, .familyAnnual, .permanent])
+        let contextGeneration = await ledger.currentContextGeneration()
+        try store.publishRevocationIntent(
+            RevocationIntent(contextGeneration: contextGeneration, transactionID: "permanent")
+        )
+        let afterFirst = await ledger.accessSnapshot(at: now)
+        XCTAssertEqual(afterFirst.state.activeRoutes, [.individualAnnual, .familyAnnual])
+
+        let outcome = try await service.purchase(.individualAnnual, afterPreflightStateRead: { _ in
+            _ = try? store.publishRevocationIntent(
+                RevocationIntent(contextGeneration: contextGeneration, transactionID: "individual")
+            )
+        })
+
+        let afterSecond = try XCTUnwrap(store.load())
+        let state = await service.accessState(at: now)
+        let lookupCount = await lookupCounter.value()
+        let purchaseCount = await purchaseCounter.value()
+        XCTAssertEqual(store.pendingRevocationIntentCount(), 2)
+        XCTAssertEqual(afterSecond.revision, afterFirst.revision + 1)
+        XCTAssertEqual(outcome, .accessUnknown)
+        XCTAssertEqual(lookupCount, 0)
+        XCTAssertEqual(purchaseCount, 0)
+        XCTAssertEqual(state.status, .valid)
+        XCTAssertEqual(state.activeRoutes, [.familyAnnual])
+    }
+
+    func testPurchasePreflightDoesNotAdmitAfterSecondPendingRevocation() async throws {
+        let store = MemorySnapshotStore()
+        let ledger = try EntitlementLedger(store: store)
+        let evidence = [
+            entitlement("permanent", route: .permanent),
+            entitlement("individual"),
+            entitlement("family", route: .familyAnnual),
+        ]
+        let lookupCounter = PurchaseInvocationCounter()
+        let purchaseCounter = PurchaseInvocationCounter()
+        let offeredProduct = product(.permanent, purchaseAction: {
+            await purchaseCounter.record()
+            return .cancelled
+        })
+        let service = StoreKitAccessService(
+            ledger: ledger,
+            adapter: testAdapter(
+                productLookupAction: { _ in
+                    await lookupCounter.record()
+                    return [offeredProduct]
+                },
+                currentEntitlementsAction: { _ in
+                    CurrentEntitlementsRead(entitlements: evidence, revokedTransactionIDs: [], isComplete: true)
+                }
+            )
+        )
+        addTeardownBlock {
+            await service.stopTransactionUpdates()
+        }
+
+        let initial = await service.refresh()
+        XCTAssertEqual(initial.activeRoutes, [.individualAnnual, .familyAnnual, .permanent])
+        let contextGeneration = await ledger.currentContextGeneration()
+        try store.publishRevocationIntent(
+            RevocationIntent(contextGeneration: contextGeneration, transactionID: "permanent")
+        )
+        let afterFirst = await ledger.accessSnapshot(at: now)
+        XCTAssertEqual(afterFirst.state.activeRoutes, [.individualAnnual, .familyAnnual])
+
+        let outcome = try await service.purchase(.permanent, afterPreflightStateRead: { _ in
+            _ = try? store.publishRevocationIntent(
+                RevocationIntent(contextGeneration: contextGeneration, transactionID: "family")
+            )
+        })
+
+        let afterSecond = try XCTUnwrap(store.load())
+        let state = await service.accessState(at: now)
+        let lookupCount = await lookupCounter.value()
+        let purchaseCount = await purchaseCounter.value()
+        XCTAssertEqual(store.pendingRevocationIntentCount(), 2)
+        XCTAssertEqual(afterSecond.revision, afterFirst.revision + 1)
+        XCTAssertEqual(outcome, .accessUnknown)
+        XCTAssertEqual(lookupCount, 0)
+        XCTAssertEqual(purchaseCount, 0)
+        XCTAssertEqual(state.status, .valid)
+        XCTAssertEqual(state.activeRoutes, [.individualAnnual])
     }
 
     func testPurchasePreflightRejectsSameContextEntitlementArrivingDuringProductLookup() async throws {
