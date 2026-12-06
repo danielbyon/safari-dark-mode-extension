@@ -1,6 +1,6 @@
 import PreferenceStore
 
-/// Names an account-scoped remote configuration and its local participation generation.
+/// A cloud configuration identity pairs an account-scoped configuration with its local participation generation.
 struct CloudConfigurationIdentity: Equatable, Hashable, Codable, Sendable {
     let accountID: String
     let id: String
@@ -17,7 +17,7 @@ private struct CloudConfigurationScope: Hashable {
     }
 }
 
-/// One request to remove a specific configuration and its listed remote zones.
+/// A deletion request identifies a configuration and its remote zones for removal.
 struct CloudDeletionRequest: Equatable, Sendable {
     let target: CloudConfigurationIdentity
     let operationID: String
@@ -25,7 +25,7 @@ struct CloudDeletionRequest: Equatable, Sendable {
     let zoneIDs: Set<String>
 }
 
-/// The local view of one configuration's deletion progress.
+/// This status describes the local progress of deleting one configuration.
 enum CloudDeletionStatus: Equatable, Sendable {
     case active
     case pending(CloudDeletionRequest)
@@ -35,7 +35,7 @@ enum CloudDeletionStatus: Equatable, Sendable {
     case confirmed(CloudDeletionRequest)
 }
 
-/// The outcomes a scripted remote service can report.
+/// A scripted remote service can report any of these deletion outcomes.
 enum CloudDeletionOutcome: Equatable, Sendable {
     case confirmed
     case uncertain
@@ -50,7 +50,7 @@ struct CloudSyncOperation: Equatable, Sendable {
     let payload: String
 }
 
-/// Identifies one upload attempt so a late callback cannot settle a newer request.
+/// Each upload attempt has a serial number so a late callback cannot settle a newer request.
 struct CloudUploadAttempt: Equatable, Hashable, Sendable {
     let operationID: String
     let configuration: CloudConfigurationIdentity
@@ -63,7 +63,7 @@ enum CloudConfigurationStudyError: Error, Equatable {
     case configurationIDReused
 }
 
-/// A deterministic model for deletion retries, offline replicas, and upload fencing.
+/// This study deterministically models deletion retries, offline replicas, and upload fencing.
 struct CloudConfigurationDeletionStudy: Sendable {
     private(set) var currentConfiguration: CloudConfigurationIdentity?
     private(set) var localPreferences: [String: PreferenceValue]
@@ -89,12 +89,12 @@ struct CloudConfigurationDeletionStudy: Sendable {
         deletionRequests[identity]
     }
 
-    /// Keeps an offline user's latest local value when a remote deletion is discovered later.
+    /// A user's latest local preference remains available if a remote deletion is discovered later.
     mutating func editLocalPreference(_ key: String, value: PreferenceValue) {
         localPreferences[key] = value
     }
 
-    /// Starts deletion and immediately fences new uploads for the selected configuration.
+    /// Requesting deletion marks the configuration pending and blocks new uploads immediately.
     mutating func requestDeletion(operationID: String, zoneIDs: Set<String>) throws -> CloudDeletionRequest {
         guard let identity = currentConfiguration,
               statuses[identity] == .active,
@@ -110,7 +110,7 @@ struct CloudConfigurationDeletionStudy: Sendable {
         return request
     }
 
-    /// Changes status only when the response belongs to the latest request for its target.
+    /// Only the response for the latest request can change the target's deletion status.
     mutating func recordDeletionOutcome(_ outcome: CloudDeletionOutcome, for request: CloudDeletionRequest) -> Bool {
         guard deletionRequests[request.target] == request else {
             return false
@@ -146,7 +146,7 @@ struct CloudConfigurationDeletionStudy: Sendable {
         return true
     }
 
-    /// Creates a new configuration only after an explicit caller choice.
+    /// Creating a configuration requires an explicit caller choice.
     mutating func createConfiguration(_ identity: CloudConfigurationIdentity) throws {
         guard currentConfiguration == nil,
               !identity.accountID.isEmpty,
@@ -160,7 +160,7 @@ struct CloudConfigurationDeletionStudy: Sendable {
         statuses[identity] = .active
     }
 
-    /// Reuses the old target and operation ID while limiting partial retries to failed zones.
+    /// A retry keeps the original target and operation ID; partial retries include only failed zones.
     mutating func retryDeletion(for identity: CloudConfigurationIdentity) -> CloudDeletionRequest? {
         guard let status = statuses[identity] else {
             return nil
@@ -193,7 +193,7 @@ struct CloudConfigurationDeletionStudy: Sendable {
         return request
     }
 
-    /// Adds a pending operation only while its exact configuration is active.
+    /// The study queues an upload only while its exact configuration remains active.
     mutating func queueUpload(_ operation: CloudSyncOperation) -> Bool {
         guard currentConfiguration == operation.configuration,
               statuses[operation.configuration] == .active,
@@ -208,7 +208,7 @@ struct CloudConfigurationDeletionStudy: Sendable {
         return true
     }
 
-    /// Starts an upload only while the matching configuration still participates.
+    /// An upload can start only while its matching configuration remains active.
     mutating func beginUpload(operationID: String) -> CloudUploadAttempt? {
         guard let operation = pendingUploads[operationID],
               currentConfiguration == operation.configuration,
@@ -226,7 +226,7 @@ struct CloudConfigurationDeletionStudy: Sendable {
         return attempt
     }
 
-    /// Accepts an acknowledgement only while the upload's configuration remains active.
+    /// The study accepts an acknowledgement only while the upload's configuration remains active.
     mutating func completeUpload(_ attempt: CloudUploadAttempt) -> Bool {
         guard inFlightUploads.remove(attempt) != nil,
               currentConfiguration == attempt.configuration,
@@ -239,7 +239,7 @@ struct CloudConfigurationDeletionStudy: Sendable {
         return true
     }
 
-    /// Applies a confirmed deletion to one account/configuration across generations.
+    /// A confirmed deletion fences every generation of the same account and configuration.
     mutating func observeRemoteDeletion(
         _ identity: CloudConfigurationIdentity,
         operationID: String

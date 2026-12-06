@@ -1,7 +1,7 @@
 import Foundation
 import PreferenceStore
 
-/// Identifies a preference record with exact UTF-8 scope and incarnation keys.
+/// A record identity uses exact UTF-8 equality for its scope and incarnation keys.
 struct SyncRecordIdentity: Equatable, Hashable, Codable, Sendable {
     let scope: String
     let incarnation: String
@@ -17,13 +17,13 @@ struct SyncRecordIdentity: Equatable, Hashable, Codable, Sendable {
     }
 }
 
-/// Identifies one explicit preference field in a record incarnation.
+/// A field key identifies one explicit preference field within a record incarnation.
 struct SyncFieldKey: Equatable, Hashable, Codable, Sendable {
     let record: SyncRecordIdentity
     let field: String
 }
 
-/// Limits study documents to saved shared preferences; unknown and device-only state stays local.
+/// This policy admits saved shared preferences and keeps unknown or device-only state local.
 enum SyncFieldPolicy {
     enum DomainAdmission: Sendable {
         case receiverVerified(Set<PreferenceScope>)
@@ -91,7 +91,7 @@ enum SyncFieldPolicy {
     }
 }
 
-/// Orders edits by their wall-clock timestamp, then by stable replica and operation identifiers.
+/// The study orders edits by wall-clock timestamp, then by stable replica and operation identifiers.
 struct EditVersion: Equatable, Hashable, Codable, Comparable, Sendable {
     let timestamp: Int64
     let replicaID: String
@@ -108,13 +108,13 @@ struct EditVersion: Equatable, Hashable, Codable, Comparable, Sendable {
     }
 }
 
-/// A value edit or a durable reset to inherited behavior.
+/// A sync edit either sets a value or records a durable reset to inherited behavior.
 enum SyncEditValue: Equatable, Codable, Sendable {
     case set(PreferenceValue)
     case inherit
 }
 
-/// One immutable, idempotent edit to a preference field.
+/// Each sync edit is an immutable, idempotent operation on one preference field.
 struct SyncEdit: Equatable, Codable, Sendable {
     let operationID: String
     let key: SyncFieldKey
@@ -199,7 +199,7 @@ struct SyncRecordTombstone: Equatable, Codable, Sendable {
     let themeChoice: ThemeDeletionChoice?
 }
 
-/// An in-memory replica of synchronized preferences; the persistence adapter encodes outgoing payloads.
+/// A sync document holds an in-memory replica of synchronized preferences; the persistence adapter encodes outgoing payloads.
 struct SyncDocument: Equatable, Sendable {
     let configurationID: String
     private let verifiedDomains: Set<PreferenceScope>
@@ -213,12 +213,12 @@ struct SyncDocument: Equatable, Sendable {
         self.verifiedDomains = verifiedDomains
     }
 
-    /// Records a local edit after checking the replica's resolver context.
+    /// A local edit is recorded after this replica's resolver context admits it.
     mutating func apply(_ edit: SyncEdit) throws {
         try apply(edit, domainAdmission: .receiverVerified(verifiedDomains))
     }
 
-    /// Stores a syncable remote edit; the receiving replica checks its resolver verdict during merge.
+    /// A validated remote edit is stored here; merge checks it against the receiving replica's resolver verdict.
     mutating func applyAdmittedRemoteEdit(_ edit: SyncEdit) throws {
         try apply(edit, domainAdmission: .prevalidatedRemote)
     }
@@ -261,7 +261,7 @@ struct SyncDocument: Equatable, Sendable {
         editsByField[edit.key] = edit
     }
 
-    /// Preserves receiver-local state and adds source operations admitted by the receiver's resolver verdict.
+    /// A merge preserves receiver-local state and adds source operations admitted by the receiver's resolver verdict.
     func merged(into receiver: Self, configurationID: String) throws -> Self {
         return try reconciled(
             into: receiver,
@@ -271,7 +271,7 @@ struct SyncDocument: Equatable, Sendable {
         )
     }
 
-    /// Adds replica-admitted operations to the cloud copy while preserving its resolver context.
+    /// A cloud merge adds locally admitted operations while preserving the cloud copy's resolver context.
     func mergedForCloud(into cloud: Self, configurationID: String) throws -> Self {
         try reconciled(
             into: cloud,
@@ -321,7 +321,7 @@ struct SyncDocument: Equatable, Sendable {
         return result
     }
 
-    /// Returns a winning field value, or nil for deletion or restored inheritance.
+    /// This method returns the winning field value, or nil when the record is deleted or the field inherits.
     /// Theme references follow saved replacement choices and scope-specific fallbacks.
     func value(for key: SyncFieldKey) -> PreferenceValue? {
         guard tombstones[key.record] == nil, let edit = editsByField[key] else {
@@ -386,7 +386,7 @@ struct SyncDocument: Equatable, Sendable {
         )
     }
 
-    /// Stores a remote deletion after synchronization-scope validation.
+    /// A remote tombstone is stored after its synchronization scope has been validated.
     mutating func applyAdmittedRemoteDeletion(_ tombstone: SyncRecordTombstone) throws {
         try deleteRecord(
             tombstone.record,
@@ -451,7 +451,7 @@ struct SyncDocument: Equatable, Sendable {
     }
 }
 
-/// Errors that make a simulated synchronization transition unsafe to apply.
+/// These errors indicate that a simulated synchronization transition is unsafe to apply.
 enum PreferenceSyncStudyError: Error, Equatable {
     case invalidIdentity
     case invalidOperation
@@ -463,14 +463,14 @@ enum PreferenceSyncStudyError: Error, Equatable {
     case nonSynchronizableRecord
 }
 
-/// Identifies the account and cloud configuration authorized by one consent decision.
+/// A sync identity binds one consent decision to an account, cloud configuration, and participation generation.
 struct SyncIdentity: Equatable, Hashable, Sendable {
     let accountID: String
     let configurationID: String
     let generation: UInt64
 }
 
-/// Records whether synchronization is active, disabled, or waiting for the account service.
+/// This state records whether synchronization is active, disabled, or waiting for the account service.
 enum SyncParticipationState: Equatable, Sendable {
     case localOnly
     case enabled(SyncIdentity)
@@ -484,7 +484,7 @@ struct SyncAttempt: Equatable, Hashable, Sendable {
     let serial: UInt64
 }
 
-/// State used to study deterministic merge and participation transitions.
+/// This study models deterministic merge behavior and synchronization participation transitions.
 struct PreferenceSyncStudy: Sendable {
     private(set) var local: SyncDocument
     private(set) var remote: SyncDocument?
@@ -498,7 +498,7 @@ struct PreferenceSyncStudy: Sendable {
         self.local = local
     }
 
-    /// Enables sync after each replica admits the other copy under its own resolver context.
+    /// Opting in merges both copies, with each replica admitting the other copy under its own resolver context.
     mutating func optIn(accountID: String, configurationID: String, remote: SyncDocument) throws {
         guard !accountID.isEmpty, remote.configurationID == configurationID else {
             throw PreferenceSyncStudyError.invalidIdentity
@@ -569,7 +569,7 @@ struct PreferenceSyncStudy: Sendable {
         return attempt
     }
 
-    /// Applies validated cloud state to the cloud replica, then admits it locally under this replica's resolver verdict.
+    /// A sync completion validates remote edits in the cloud copy, then admits them locally under this replica's resolver verdict.
     mutating func completeSync(
         _ attempt: SyncAttempt,
         remoteEdits: [SyncEdit],
