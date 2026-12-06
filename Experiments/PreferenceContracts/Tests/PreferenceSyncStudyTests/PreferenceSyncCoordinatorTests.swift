@@ -1,3 +1,4 @@
+import Foundation
 import PreferenceStore
 import XCTest
 @testable import PreferenceSyncStudy
@@ -56,6 +57,42 @@ final class PreferenceSyncCoordinatorTests: XCTestCase {
         XCTAssertEqual(study.remote?.value(for: brightness), .number(0.35))
         XCTAssertEqual(study.remote?.value(for: localAccent), .string("teal"))
         XCTAssertEqual(study.remote?.value(for: cloudContrast), .number(1.2))
+    }
+
+    func testOptInAndReenableKeepResolverVerdictsReplicaLocal() throws {
+        let domain = try PreferenceScope(kind: .domain, host: "example.com", psl: "tldts-7.6.4")
+        let domainIdentity = try XCTUnwrap(PreferenceSyncFieldPolicy.synchronizationIdentity(for: domain))
+        let activation = key(domainIdentity, "rule-v1", "activation")
+        let local = SyncDocument(configurationID: "local-device", verifiedDomains: [domain])
+        let remote = SyncDocument(configurationID: "cloud-main")
+        var study = PreferenceSyncStudy(local: local)
+
+        try study.optIn(accountID: "account-a", configurationID: "cloud-main", remote: remote)
+
+        XCTAssertThrowsError(try study.editRemote(edit(
+            "remote-domain-before-disable",
+            activation,
+            .string("off"),
+            1,
+            "mac"
+        ))) { error in
+            XCTAssertEqual(error as? PreferenceSyncStudyError, .nonSynchronizableRecord)
+        }
+
+        study.disableSync()
+        try study.reenableSync()
+
+        XCTAssertThrowsError(try study.editRemote(edit(
+            "remote-domain-after-reenable",
+            activation,
+            .string("off"),
+            2,
+            "mac"
+        ))) { error in
+            XCTAssertEqual(error as? PreferenceSyncStudyError, .nonSynchronizableRecord)
+        }
+        try study.editLocal(edit("local-domain-edit", activation, .string("follow-system"), 3, "phone"))
+        XCTAssertEqual(study.local.value(for: activation), .string("follow-system"))
     }
 
     func testDisableRetainsBothCopiesAndReenableReconcilesOfflineEdits() throws {
@@ -152,7 +189,121 @@ final class PreferenceSyncCoordinatorTests: XCTestCase {
         }
         XCTAssertNil(study.local.value(for: brightness))
         XCTAssertNil(study.remote?.value(for: brightness))
+
+        XCTAssertTrue(try study.completeSync(attempt, remoteEdits: [remoteEdits[0]]))
+        XCTAssertEqual(study.local.value(for: brightness), .number(0.8))
+        XCTAssertEqual(study.remote?.value(for: brightness), .number(0.8))
         XCTAssertFalse(try study.completeSync(attempt, remoteEdits: []))
+    }
+
+    func testCompletedSyncDefersUnverifiedDomainEditsAndAppliesOtherFields() throws {
+        let domain = try PreferenceScope(kind: .domain, host: "example.com", psl: "tldts-7.6.4")
+        let domainIdentity = try XCTUnwrap(PreferenceSyncFieldPolicy.synchronizationIdentity(for: domain))
+        let domainActivation = key(domainIdentity, "rule-v1", "activation")
+        let globalBrightness = key("global", "global", "brightness")
+        let local = SyncDocument(configurationID: "local-device")
+        let remote = SyncDocument(configurationID: "cloud-main")
+        var study = PreferenceSyncStudy(local: local)
+        try study.optIn(accountID: "account-a", configurationID: "cloud-main", remote: remote)
+        let attempt = try XCTUnwrap(study.beginSync())
+
+        let remoteEdits = [
+            edit("remote-domain-activation", domainActivation, .string("off"), 1, "mac"),
+            edit("remote-global-brightness", globalBrightness, .number(0.7), 2, "mac"),
+        ]
+        XCTAssertTrue(try study.completeSync(attempt, remoteEdits: remoteEdits))
+
+        XCTAssertNil(study.local.value(for: domainActivation))
+        XCTAssertEqual(study.remote?.value(for: domainActivation), .string("off"))
+        XCTAssertEqual(study.local.value(for: globalBrightness), .number(0.7))
+        XCTAssertEqual(study.remote?.value(for: globalBrightness), .number(0.7))
+    }
+
+    func testCompletedSyncAppliesDomainEditWhenLocalResolverVerifiesScope() throws {
+        let domain = try PreferenceScope(kind: .domain, host: "example.com", psl: "tldts-7.6.4")
+        let domainIdentity = try XCTUnwrap(PreferenceSyncFieldPolicy.synchronizationIdentity(for: domain))
+        let domainActivation = key(domainIdentity, "rule-v1", "activation")
+        let local = SyncDocument(configurationID: "local-device", verifiedDomains: [domain])
+        let remote = SyncDocument(configurationID: "cloud-main")
+        var study = PreferenceSyncStudy(local: local)
+        try study.optIn(accountID: "account-a", configurationID: "cloud-main", remote: remote)
+        let attempt = try XCTUnwrap(study.beginSync())
+        let remoteEdit = edit("remote-domain-activation", domainActivation, .string("off"), 1, "mac")
+
+        XCTAssertTrue(try study.completeSync(attempt, remoteEdits: [remoteEdit]))
+        XCTAssertEqual(study.local.value(for: domainActivation), .string("off"))
+        XCTAssertEqual(study.remote?.value(for: domainActivation), .string("off"))
+    }
+
+    func testCompletedSyncDefersUnverifiedDomainTombstoneAndAppliesOtherFields() throws {
+        let domain = try PreferenceScope(kind: .domain, host: "example.com", psl: "tldts-7.6.4")
+        let domainIdentity = try XCTUnwrap(PreferenceSyncFieldPolicy.synchronizationIdentity(for: domain))
+        let domainRecord = SyncRecordIdentity(scope: domainIdentity, incarnation: "rule-v1")
+        let globalBrightness = key("global", "global", "brightness")
+        var study = PreferenceSyncStudy(local: SyncDocument(configurationID: "local-device"))
+        try study.optIn(
+            accountID: "account-a",
+            configurationID: "cloud-main",
+            remote: SyncDocument(configurationID: "cloud-main")
+        )
+        let attempt = try XCTUnwrap(study.beginSync())
+        let remoteDeletion = SyncRecordTombstone(
+            record: domainRecord,
+            operationID: "remote-domain-delete",
+            version: EditVersion(timestamp: 1, replicaID: "mac", operationID: "remote-domain-delete"),
+            themeChoice: nil
+        )
+        let globalEdit = edit("remote-global-brightness", globalBrightness, .number(0.7), 2, "mac")
+
+        XCTAssertTrue(try study.completeSync(
+            attempt,
+            remoteEdits: [globalEdit],
+            remoteTombstones: [remoteDeletion]
+        ))
+        XCTAssertTrue(study.remote?.isDeleted(domainRecord) == true)
+        XCTAssertFalse(study.local.isDeleted(domainRecord))
+        XCTAssertEqual(study.local.value(for: globalBrightness), .number(0.7))
+
+        study.disableSync()
+        try study.reenableSync()
+
+        XCTAssertTrue(study.remote?.isDeleted(domainRecord) == true)
+        XCTAssertFalse(study.local.isDeleted(domainRecord))
+        XCTAssertEqual(study.local.value(for: globalBrightness), .number(0.7))
+    }
+
+    func testCompletedSyncAppliesRemoteDomainTombstoneWhenLocalResolverVerifiesScope() throws {
+        let domain = try PreferenceScope(kind: .domain, host: "example.com", psl: "tldts-7.6.4")
+        let domainIdentity = try XCTUnwrap(PreferenceSyncFieldPolicy.synchronizationIdentity(for: domain))
+        let domainActivation = key(domainIdentity, "rule-v1", "activation")
+        let globalBrightness = key("global", "global", "brightness")
+        var local = SyncDocument(configurationID: "local-device", verifiedDomains: [domain])
+        try local.apply(edit("phone-domain-activation", domainActivation, .string("off"), 1, "phone"))
+        var study = PreferenceSyncStudy(local: local)
+        try study.optIn(
+            accountID: "account-a",
+            configurationID: "cloud-main",
+            remote: SyncDocument(configurationID: "cloud-main")
+        )
+        let attempt = try XCTUnwrap(study.beginSync())
+        let domainRecord = SyncRecordIdentity(scope: domainIdentity, incarnation: "rule-v1")
+        let remoteDeletion = SyncRecordTombstone(
+            record: domainRecord,
+            operationID: "remote-domain-delete",
+            version: EditVersion(timestamp: 2, replicaID: "mac", operationID: "remote-domain-delete"),
+            themeChoice: nil
+        )
+        let globalEdit = edit("remote-global-brightness", globalBrightness, .number(0.7), 3, "mac")
+
+        XCTAssertTrue(try study.completeSync(
+            attempt,
+            remoteEdits: [globalEdit],
+            remoteTombstones: [remoteDeletion]
+        ))
+        XCTAssertTrue(study.local.isDeleted(domainRecord))
+        XCTAssertTrue(study.remote?.isDeleted(domainRecord) == true)
+        XCTAssertNil(study.local.value(for: domainActivation))
+        XCTAssertEqual(study.local.value(for: globalBrightness), .number(0.7))
     }
 
     func testAccountChangeRejectsStaleCompletionUntilNewConsent() throws {
@@ -197,7 +348,7 @@ final class PreferenceSyncCoordinatorTests: XCTestCase {
     }
 
     private func themeScope(_ identifier: String) -> String {
-        "theme:\(identifier.utf8.count):\(identifier)"
+        return "theme:\(identifier.utf8.count):\(identifier)"
     }
 
     private func edit(

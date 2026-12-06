@@ -248,14 +248,98 @@ final class PreferenceSyncPersistenceTests: XCTestCase {
         )
         XCTAssertTrue(PreferenceSyncFieldPolicy.isSynchronizable(deletion))
         _ = try adapter.applyLocal(deletion)
+        let globalBeforeUnrelatedEdit = try adapter.read(.global)
+        let unrelatedGlobalEdit = operation(
+            "00000000-0000-0000-0000-000000000658",
+            base: globalBeforeUnrelatedEdit.revision,
+            ["brightness": .number(0.8)],
+            expected: globalBeforeUnrelatedEdit.incarnation,
+            scope: .global
+        )
+        _ = try adapter.applyLocal(unrelatedGlobalEdit)
 
-        let entry = try XCTUnwrap(try adapter.load().pendingOutbox(for: syncIdentity).last)
+        let entry = try XCTUnwrap(
+            try adapter.load().pendingOutbox(for: syncIdentity).first { $0.operation == deletion }
+        )
         XCTAssertEqual(entry.operation, deletion)
         let payload = try JSONEncoder().encode(entry)
         let decoded = try JSONDecoder().decode(PreferenceSyncStudyOutboxEntry.self, from: payload)
         XCTAssertEqual(decoded, entry)
         XCTAssertEqual(decoded.operation.target.scope, domainScope)
         XCTAssertEqual(try adapter.read(domainScope).incarnation, nil)
+
+        let reopenedWithoutResolverVerdict = try PreferenceSyncPersistenceAdapter(
+            store: PreferenceStore.open(at: fixture.url)
+        )
+        let restrictedSnapshot = try reopenedWithoutResolverVerdict.load()
+        XCTAssertEqual(restrictedSnapshot.metadata.participation.identity, syncIdentity)
+        XCTAssertEqual(restrictedSnapshot.outbox.map(\.operation.operationID), [unrelatedGlobalEdit.operationID])
+
+        let reopenedWithResolverVerdict = try PreferenceSyncPersistenceAdapter(
+            store: PreferenceStore.open(at: fixture.url, verifiedDomains: [domainScope])
+        )
+        let restoredOutboxIDs = try reopenedWithResolverVerdict.load().outbox.map(\.operation.operationID)
+        XCTAssertEqual(restoredOutboxIDs, [create.operationID, deletion.operationID, unrelatedGlobalEdit.operationID])
+    }
+
+    func testRemoteDomainAdmissionRequiresTheExactResolverVerdict() throws {
+        let fixture = try SyncStoreFixture()
+        let syncIdentity = identity("account-a", "cloud-a", 1)
+        let verifiedDomain = try PreferenceScope(kind: .domain, host: "example.co.uk", psl: "tldts-7.6.4")
+        let publicSuffix = try PreferenceScope(kind: .domain, host: "co.uk", psl: "tldts-7.6.4")
+        let adapter = try PreferenceSyncPersistenceAdapter(
+            store: PreferenceStore.open(at: fixture.url, verifiedDomains: [verifiedDomain])
+        )
+        try adapter.setParticipation(participation(.enabled, syncIdentity))
+        let checkpoint = PreferenceSyncStudyCheckpoint(
+            identity: syncIdentity,
+            engineState: Data("engine-state".utf8),
+            changeToken: Data("remote-token".utf8)
+        )
+        let unverifiedEdit = operation(
+            "00000000-0000-0000-0000-000000000672",
+            base: 0,
+            ["activation": .string("off")],
+            expected: nil,
+            scope: publicSuffix
+        )
+        let verifiedEdit = operation(
+            "00000000-0000-0000-0000-000000000673",
+            base: 0,
+            ["activation": .string("follow-system")],
+            expected: nil,
+            scope: verifiedDomain
+        )
+        let verifiedEditForUnverifiedReceiver = operation(
+            "00000000-0000-0000-0000-000000000674",
+            base: 0,
+            ["activation": .string("off")],
+            expected: nil,
+            scope: verifiedDomain
+        )
+
+        XCTAssertThrowsError(try adapter.applyRemote([unverifiedEdit], checkpoint: checkpoint)) { error in
+            XCTAssertEqual(error as? PreferenceStoreError, .unverifiedDomain)
+        }
+        XCTAssertNil(try adapter.load().metadata.checkpoint)
+        XCTAssertTrue(try adapter.load().outbox.isEmpty)
+
+        let beforeUnverifiedReceiver = try adapter.read(verifiedDomain)
+        let unverifiedReceiver = try PreferenceSyncPersistenceAdapter(
+            store: PreferenceStore.open(at: fixture.url)
+        )
+        XCTAssertThrowsError(
+            try unverifiedReceiver.applyRemote([verifiedEditForUnverifiedReceiver], checkpoint: checkpoint)
+        ) { error in
+            XCTAssertEqual(error as? PreferenceStoreError, .unverifiedDomain)
+        }
+        XCTAssertEqual(try adapter.read(verifiedDomain), beforeUnverifiedReceiver)
+        XCTAssertNil(try adapter.load().metadata.checkpoint)
+        XCTAssertTrue(try adapter.load().outbox.isEmpty)
+
+        XCTAssertEqual(try adapter.applyRemote([verifiedEdit], checkpoint: checkpoint).count, 1)
+        XCTAssertEqual(try adapter.read(verifiedDomain).fields, ["activation": .string("follow-system")])
+        XCTAssertTrue(try adapter.load().outbox.isEmpty)
     }
 
     func testRemoteAdmissionRejectsDevicePreferencesAtomicallyAndKeepsSiteActivationSyncable() throws {

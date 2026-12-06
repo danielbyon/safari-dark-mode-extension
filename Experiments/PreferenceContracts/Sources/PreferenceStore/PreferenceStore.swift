@@ -302,7 +302,8 @@ public final class PreferenceStore {
 }
 
 extension PreferenceStore {
-    /// Reads the study's durable metadata and pending operations in one SQLite snapshot.
+    /// Loads metadata and operations whose scopes this store can verify.
+    /// Unverified domain entries stay in SQLite and return after reopening with a matching resolver verdict.
     package func loadSyncStudySnapshot() throws -> PreferenceSyncPersistenceSnapshot {
         try db.transaction(writing: true) {
             try ensureSyncStudySchema()
@@ -333,6 +334,11 @@ extension PreferenceStore {
                         SQLITE_CORRUPT,
                         "Sync outbox contains a local-only preference operation"
                     )
+                }
+
+                let scope = entry.operation.target.scope
+                guard scope.kind != .domain || verifiedDomains.contains(scope) else {
+                    return
                 }
 
                 outbox.append(entry)

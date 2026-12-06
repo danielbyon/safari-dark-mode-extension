@@ -1,8 +1,40 @@
+import Foundation
 import PreferenceStore
 import XCTest
 @testable import PreferenceSyncStudy
 
 final class SyncDocumentTests: XCTestCase {
+    func testRecordIdentityUsesExactBytesForCanonicalEquivalentScopeStrings() throws {
+        let firstTheme = "\u{1E0A}\u{0323}"
+        let secondTheme = "D\u{0323}\u{0307}"
+        let firstScope = "theme:\(firstTheme.utf8.count):\(firstTheme)"
+        let secondScope = "theme:\(secondTheme.utf8.count):\(secondTheme)"
+        let first = SyncRecordIdentity(scope: firstScope, incarnation: "theme-v1")
+        let second = SyncRecordIdentity(scope: secondScope, incarnation: "theme-v1")
+
+        XCTAssertEqual(firstScope, secondScope)
+        XCTAssertNotEqual(Array(firstScope.utf8), Array(secondScope.utf8))
+        XCTAssertNotEqual(first, second)
+        XCTAssertEqual(Set([first, second]).count, 2)
+
+        var document = SyncDocument(configurationID: "cloud-main")
+        try document.deleteRecord(
+            first,
+            operationID: "first-theme-delete",
+            version: EditVersion(timestamp: 1, replicaID: "phone", operationID: "first-theme-delete"),
+            themeChoice: .replace(with: "theme:first-target")
+        )
+        try document.deleteRecord(
+            second,
+            operationID: "second-theme-delete",
+            version: EditVersion(timestamp: 2, replicaID: "phone", operationID: "second-theme-delete"),
+            themeChoice: .replace(with: "theme:second-target")
+        )
+
+        XCTAssertEqual(document.themeDeletionChoice(for: first.scope), .replace(with: "theme:first-target"))
+        XCTAssertEqual(document.themeDeletionChoice(for: second.scope), .replace(with: "theme:second-target"))
+    }
+
     func testOutOfOrderAndDuplicateEditsUseFieldVersionRatherThanDeliveryOrder() throws {
         let key = field("global", "global", "brightness")
         let older = edit("operation-old", key, .number(0.2), timestamp: 10, replica: "phone")
@@ -49,8 +81,8 @@ final class SyncDocumentTests: XCTestCase {
             version: EditVersion(timestamp: 42, replicaID: "mac", operationID: "contrast-inherit")
         ))
 
-        let leftFirst = try left.merged(with: right, configurationID: "cloud-main")
-        let rightFirst = try right.merged(with: left, configurationID: "cloud-main")
+        let leftFirst = try right.merged(into: left, configurationID: "cloud-main")
+        let rightFirst = try left.merged(into: right, configurationID: "cloud-main")
 
         XCTAssertEqual(leftFirst.value(for: brightness), .number(0.3))
         XCTAssertEqual(rightFirst.value(for: brightness), .number(0.3))
@@ -125,7 +157,7 @@ final class SyncDocumentTests: XCTestCase {
             replica: "offline-mac"
         ))
 
-        let merged = try deletedCopy.merged(with: offlineCopy, configurationID: "cloud-main")
+        let merged = try offlineCopy.merged(into: deletedCopy, configurationID: "cloud-main")
 
         XCTAssertTrue(merged.isDeleted(oldTheme))
         XCTAssertNil(merged.value(for: oldAccent))
@@ -163,10 +195,49 @@ final class SyncDocumentTests: XCTestCase {
             themeChoice: .replace(with: "theme:current")
         )
 
-        let merged = try local.merged(with: cloud, configurationID: "cloud-main")
+        let merged = try cloud.merged(into: local, configurationID: "cloud-main")
 
         XCTAssertEqual(merged.value(for: globalReference), .string("theme:current"))
         XCTAssertEqual(merged.value(for: siteReference), .string("theme:current"))
+    }
+
+    func testThemeReferenceResolutionUsesExactUnicodeIdentifiers() throws {
+        let firstThemeID = "\u{1E0A}\u{0323}"
+        let secondThemeID = "D\u{0323}\u{0307}"
+        let deletedTheme = SyncRecordIdentity(scope: themeScope(firstThemeID), incarnation: "first-v1")
+        let availableTheme = SyncRecordIdentity(scope: themeScope(secondThemeID), incarnation: "second-v1")
+        let globalReference = field("global", "global", "theme")
+        var local = SyncDocument(configurationID: "phone")
+        try local.apply(edit(
+            "global-unicode-theme",
+            globalReference,
+            .string("theme:\(firstThemeID)"),
+            timestamp: 1,
+            replica: "phone"
+        ))
+
+        var cloud = SyncDocument(configurationID: "cloud-main")
+        try cloud.apply(edit(
+            "second-unicode-theme-background",
+            SyncFieldKey(record: availableTheme, field: "background"),
+            .string("#102030"),
+            timestamp: 2,
+            replica: "mac"
+        ))
+        try cloud.deleteRecord(
+            deletedTheme,
+            operationID: "delete-first-unicode-theme",
+            version: EditVersion(timestamp: 3, replicaID: "mac", operationID: "delete-first-unicode-theme"),
+            themeChoice: .replace(with: "theme:\(secondThemeID)")
+        )
+
+        let merged = try cloud.merged(into: local, configurationID: "cloud-main")
+        guard case let .string(resolvedValue)? = merged.value(for: globalReference) else {
+            XCTFail("Expected the replacement theme identifier")
+            return
+        }
+
+        XCTAssertEqual(Array(resolvedValue.utf8), Array("theme:\(secondThemeID)".utf8))
     }
 
     func testMergedThemeReferencesUseGlobalAndSiteFallbacksWhenReplacementIsMissing() throws {
@@ -191,7 +262,7 @@ final class SyncDocumentTests: XCTestCase {
             themeChoice: .replace(with: "theme:missing")
         )
 
-        let merged = try local.merged(with: cloud, configurationID: "cloud-main")
+        let merged = try cloud.merged(into: local, configurationID: "cloud-main")
 
         XCTAssertEqual(merged.value(for: globalReference), .string("graphite"))
         XCTAssertNil(merged.value(for: siteReference))
@@ -199,23 +270,29 @@ final class SyncDocumentTests: XCTestCase {
 
     func testThemeReplacementChainUsesSavedChoiceAndFallsBackOnMissingOrCyclicTargets() {
         let chain = ThemeReferenceResolver(choices: [
-            "theme:old": .replace(with: "theme:middle"),
-            "theme:middle": .replace(with: "theme:current"),
+            ThemeReferenceID("theme:old"): .replace(with: "theme:middle"),
+            ThemeReferenceID("theme:middle"): .replace(with: "theme:current"),
         ])
         XCTAssertEqual(
-            chain.resolve("theme:old", available: ["theme:current"], fallback: .inherit),
+            chain.resolve(
+                ThemeReferenceID("theme:old"),
+                available: [ThemeReferenceID("theme:current")],
+                fallback: .inherit
+            ),
             .theme("theme:current")
         )
 
-        let missing = ThemeReferenceResolver(choices: ["theme:old": .replace(with: "theme:missing")])
-        XCTAssertEqual(missing.resolve("theme:old", available: [], fallback: .inherit), .inherit)
+        let missing = ThemeReferenceResolver(choices: [
+            ThemeReferenceID("theme:old"): .replace(with: "theme:missing"),
+        ])
+        XCTAssertEqual(missing.resolve(ThemeReferenceID("theme:old"), available: [], fallback: .inherit), .inherit)
 
         let cycle = ThemeReferenceResolver(choices: [
-            "theme:a": .replace(with: "theme:b"),
-            "theme:b": .replace(with: "theme:a"),
+            ThemeReferenceID("theme:a"): .replace(with: "theme:b"),
+            ThemeReferenceID("theme:b"): .replace(with: "theme:a"),
         ])
         XCTAssertEqual(
-            cycle.resolve("theme:a", available: [], fallback: .builtIn("theme:system")),
+            cycle.resolve(ThemeReferenceID("theme:a"), available: [], fallback: .builtIn("theme:system")),
             .builtIn("theme:system")
         )
     }
@@ -245,7 +322,7 @@ final class SyncDocumentTests: XCTestCase {
             themeChoice: .inherit
         )
 
-        let merged = try local.merged(with: cloud, configurationID: "cloud-main")
+        let merged = try cloud.merged(into: local, configurationID: "cloud-main")
 
         XCTAssertTrue(merged.isDeleted(oldTheme))
         XCTAssertTrue(merged.isDeleted(middleTheme))
@@ -266,7 +343,7 @@ final class SyncDocumentTests: XCTestCase {
         var document = SyncDocument(configurationID: "cloud-main")
         for (index, pair) in shared.enumerated() {
             let (key, value) = pair
-            XCTAssertTrue(SyncFieldPolicy.isSynchronizable(key))
+            XCTAssertTrue(isSynchronizable(key))
             try document.apply(edit("shared-\(index)", key, value, timestamp: Int64(index + 1), replica: "phone"))
             XCTAssertEqual(document.value(for: key), value)
         }
@@ -285,7 +362,7 @@ final class SyncDocumentTests: XCTestCase {
         ]
         for (index, pair) in localOnly.enumerated() {
             let (key, value) = pair
-            XCTAssertFalse(SyncFieldPolicy.isSynchronizable(key))
+            XCTAssertFalse(isSynchronizable(key))
             XCTAssertThrowsError(try document.apply(
                 edit("local-only-\(index)", key, value, timestamp: 20, replica: "phone")
             )) { error in
@@ -308,7 +385,7 @@ final class SyncDocumentTests: XCTestCase {
         let key = SyncFieldKey(record: emptyIncarnation, field: "activation")
         var document = SyncDocument(configurationID: "cloud-main")
 
-        XCTAssertFalse(SyncFieldPolicy.isSynchronizable(key))
+        XCTAssertFalse(isSynchronizable(key))
         XCTAssertThrowsError(try document.apply(edit(
             "missing-incarnation-edit",
             key,
@@ -370,7 +447,7 @@ final class SyncDocumentTests: XCTestCase {
 
         for identifier in ["graphite", "ocean"] {
             let scope = try PreferenceScope(kind: .theme, themeID: identifier)
-            let scopeIdentity = "theme:\(identifier.utf8.count):\(identifier)"
+            let scopeIdentity = themeScope(identifier)
             let key = field(scopeIdentity, "built-in-v1", "background")
 
             XCTAssertNil(PreferenceSyncFieldPolicy.synchronizationIdentity(for: scope))
@@ -385,6 +462,303 @@ final class SyncDocumentTests: XCTestCase {
             }
             XCTAssertNil(document.value(for: key))
         }
+    }
+
+    func testUnicodeThemeIdentifiersRemainDistinctInSynchronizationRecords() throws {
+        let composed = try PreferenceScope(kind: .theme, themeID: "\u{1E0A}\u{0323}")
+        let decomposed = try PreferenceScope(kind: .theme, themeID: "D\u{0323}\u{0307}")
+        let composedIdentity = try XCTUnwrap(
+            PreferenceSyncFieldPolicy.synchronizationIdentity(for: composed)
+        )
+        let decomposedIdentity = try XCTUnwrap(
+            PreferenceSyncFieldPolicy.synchronizationIdentity(for: decomposed)
+        )
+        let composedKey = field(composedIdentity, "theme-v1", "background")
+        let decomposedKey = field(decomposedIdentity, "theme-v1", "background")
+        var document = SyncDocument(configurationID: "cloud-main")
+
+        XCTAssertEqual(composed.themeID?.utf8.count, decomposed.themeID?.utf8.count)
+        XCTAssertEqual(composed.themeID, decomposed.themeID)
+        XCTAssertNotEqual(Array(composedIdentity.utf8), Array(decomposedIdentity.utf8))
+        XCTAssertNotEqual(composedKey.record, decomposedKey.record)
+
+        try document.apply(edit(
+            "composed-theme-background",
+            composedKey,
+            .string("#112233"),
+            timestamp: 1,
+            replica: "phone"
+        ))
+        try document.apply(edit(
+            "decomposed-theme-background",
+            decomposedKey,
+            .string("#445566"),
+            timestamp: 2,
+            replica: "phone"
+        ))
+
+        XCTAssertEqual(document.value(for: composedKey), .string("#112233"))
+        XCTAssertEqual(document.value(for: decomposedKey), .string("#445566"))
+    }
+
+    func testDomainSynchronizationRequiresAnExactResolverVerdict() throws {
+        let publicSuffix = try PreferenceScope(kind: .domain, host: "co.uk", psl: "tldts-7.6.4")
+        let verifiedDomain = try PreferenceScope(kind: .domain, host: "example.co.uk", psl: "tldts-7.6.4")
+        let dottedDomain = try PreferenceScope(kind: .domain, host: "example.co.uk.", psl: "tldts-7.6.4")
+        let publicSuffixIdentity = try XCTUnwrap(
+            PreferenceSyncFieldPolicy.synchronizationIdentity(for: publicSuffix)
+        )
+        let verifiedIdentity = try XCTUnwrap(
+            PreferenceSyncFieldPolicy.synchronizationIdentity(for: verifiedDomain)
+        )
+        let dottedIdentity = try XCTUnwrap(
+            PreferenceSyncFieldPolicy.synchronizationIdentity(for: dottedDomain)
+        )
+        let publicSuffixKey = field(publicSuffixIdentity, "rule-v1", "activation")
+        let verifiedKey = field(verifiedIdentity, "rule-v1", "activation")
+        let dottedKey = field(dottedIdentity, "rule-v1", "activation")
+        var document = SyncDocument(configurationID: "cloud-main", verifiedDomains: [verifiedDomain])
+
+        XCTAssertThrowsError(try document.apply(edit(
+            "public-suffix-edit",
+            publicSuffixKey,
+            .string("off"),
+            timestamp: 1,
+            replica: "phone"
+        ))) { error in
+            XCTAssertEqual(error as? PreferenceSyncStudyError, .nonSynchronizableRecord)
+        }
+        XCTAssertThrowsError(try document.deleteRecord(
+            publicSuffixKey.record,
+            operationID: "public-suffix-delete",
+            version: EditVersion(timestamp: 2, replicaID: "phone", operationID: "public-suffix-delete")
+        )) { error in
+            XCTAssertEqual(error as? PreferenceSyncStudyError, .nonSynchronizableRecord)
+        }
+
+        try document.apply(edit(
+            "verified-domain-edit",
+            verifiedKey,
+            .string("follow-system"),
+            timestamp: 3,
+            replica: "phone"
+        ))
+        XCTAssertEqual(document.value(for: verifiedKey), .string("follow-system"))
+
+        var remote = SyncDocument(configurationID: "cloud-main", verifiedDomains: [verifiedDomain])
+        try remote.apply(edit(
+            "remote-verified-domain-edit",
+            verifiedKey,
+            .string("off"),
+            timestamp: 5,
+            replica: "mac"
+        ))
+        let globalBrightness = field("global", "global", "brightness")
+        try remote.apply(edit(
+            "remote-global-brightness",
+            globalBrightness,
+            .number(0.7),
+            timestamp: 6,
+            replica: "mac"
+        ))
+        let unverifiedReceiver = SyncDocument(configurationID: "phone")
+        let unverifiedMerge = try remote.merged(
+            into: unverifiedReceiver,
+            configurationID: "cloud-main"
+        )
+        XCTAssertNil(unverifiedMerge.value(for: verifiedKey))
+        XCTAssertEqual(unverifiedMerge.value(for: globalBrightness), .number(0.7))
+        XCTAssertEqual(remote.value(for: verifiedKey), .string("off"))
+
+        let verifiedReceiver = SyncDocument(configurationID: "phone", verifiedDomains: [verifiedDomain])
+        let merged = try remote.merged(into: verifiedReceiver, configurationID: "cloud-main")
+        XCTAssertEqual(merged.value(for: verifiedKey), .string("off"))
+
+        XCTAssertThrowsError(try document.apply(edit(
+            "unverified-dot-variant-edit",
+            dottedKey,
+            .string("off"),
+            timestamp: 4,
+            replica: "phone"
+        ))) { error in
+            XCTAssertEqual(error as? PreferenceSyncStudyError, .nonSynchronizableRecord)
+        }
+    }
+
+    func testUnverifiedDomainTombstoneDoesNotBlockOtherFields() throws {
+        let domain = try PreferenceScope(kind: .domain, host: "example.com", psl: "tldts-7.6.4")
+        let domainIdentity = try XCTUnwrap(PreferenceSyncFieldPolicy.synchronizationIdentity(for: domain))
+        let domainKey = field(domainIdentity, "rule-v1", "activation")
+        let globalBrightness = field("global", "global", "brightness")
+        var source = SyncDocument(configurationID: "cloud-main", verifiedDomains: [domain])
+        try source.apply(edit(
+            "domain-activation",
+            domainKey,
+            .string("off"),
+            timestamp: 1,
+            replica: "mac"
+        ))
+        try source.apply(edit(
+            "global-brightness",
+            globalBrightness,
+            .number(0.7),
+            timestamp: 2,
+            replica: "mac"
+        ))
+        try source.deleteRecord(
+            domainKey.record,
+            operationID: "domain-delete",
+            version: EditVersion(timestamp: 3, replicaID: "mac", operationID: "domain-delete")
+        )
+
+        let unverifiedReceiver = SyncDocument(configurationID: "phone")
+        let unverifiedMerge = try source.merged(into: unverifiedReceiver, configurationID: "cloud-main")
+
+        XCTAssertFalse(unverifiedMerge.isDeleted(domainKey.record))
+        XCTAssertNil(unverifiedMerge.value(for: domainKey))
+        XCTAssertEqual(unverifiedMerge.value(for: globalBrightness), .number(0.7))
+        XCTAssertTrue(source.isDeleted(domainKey.record))
+
+        let verifiedReceiver = SyncDocument(configurationID: "phone", verifiedDomains: [domain])
+        let verifiedMerge = try source.merged(into: verifiedReceiver, configurationID: "cloud-main")
+        XCTAssertTrue(verifiedMerge.isDeleted(domainKey.record))
+        XCTAssertEqual(verifiedMerge.value(for: globalBrightness), .number(0.7))
+    }
+
+    func testMergePreservesReceiverDomainTombstoneWithoutResolverVerdict() throws {
+        let domain = try PreferenceScope(kind: .domain, host: "example.com", psl: "tldts-7.6.4")
+        let domainIdentity = try XCTUnwrap(PreferenceSyncFieldPolicy.synchronizationIdentity(for: domain))
+        let domainRecord = SyncRecordIdentity(scope: domainIdentity, incarnation: "rule-v1")
+        let globalBrightness = field("global", "global", "brightness")
+        var verifiedSource = SyncDocument(configurationID: "cloud-main", verifiedDomains: [domain])
+        try verifiedSource.apply(edit(
+            "global-brightness-before-delete",
+            globalBrightness,
+            .number(0.7),
+            timestamp: 1,
+            replica: "mac"
+        ))
+        try verifiedSource.deleteRecord(
+            domainRecord,
+            operationID: "domain-delete-before-cloud-merge",
+            version: EditVersion(timestamp: 2, replicaID: "mac", operationID: "domain-delete-before-cloud-merge")
+        )
+
+        let cloudReplica = try verifiedSource.mergedForCloud(
+            into: SyncDocument(configurationID: "cloud-main"),
+            configurationID: "cloud-main"
+        )
+        XCTAssertTrue(cloudReplica.isDeleted(domainRecord))
+
+        let cloudTombstoneReplay = try SyncDocument(configurationID: "empty-source").merged(
+            into: cloudReplica,
+            configurationID: "cloud-main"
+        )
+        XCTAssertTrue(cloudTombstoneReplay.isDeleted(domainRecord))
+        XCTAssertEqual(cloudTombstoneReplay.value(for: globalBrightness), .number(0.7))
+
+        let verifiedCloudReplica = try verifiedSource.mergedForCloud(
+            into: SyncDocument(configurationID: "cloud-main", verifiedDomains: [domain]),
+            configurationID: "cloud-main"
+        )
+        let verifiedMerge = try SyncDocument(configurationID: "empty-source").merged(
+            into: verifiedCloudReplica,
+            configurationID: "cloud-main"
+        )
+        XCTAssertTrue(verifiedMerge.isDeleted(domainRecord))
+        XCTAssertEqual(verifiedMerge.value(for: globalBrightness), .number(0.7))
+    }
+
+    func testMergePreservesReceiverDomainStateAndDefersUnverifiedSourceState() throws {
+        let domain = try PreferenceScope(kind: .domain, host: "example.com", psl: "tldts-7.6.4")
+        let domainIdentity = try XCTUnwrap(PreferenceSyncFieldPolicy.synchronizationIdentity(for: domain))
+        let receiverKey = field(domainIdentity, "receiver-rule-v1", "activation")
+        let receiverDeletedRecord = SyncRecordIdentity(scope: domainIdentity, incarnation: "receiver-deleted-v1")
+        let sourceKey = field(domainIdentity, "source-rule-v1", "activation")
+        let globalBrightness = field("global", "global", "brightness")
+        var receiver = SyncDocument(configurationID: "phone")
+        try receiver.applyAdmittedRemoteEdit(edit(
+            "retained-receiver-domain-edit",
+            receiverKey,
+            .string("off"),
+            timestamp: 1,
+            replica: "phone"
+        ))
+        try receiver.applyAdmittedRemoteDeletion(SyncRecordTombstone(
+            record: receiverDeletedRecord,
+            operationID: "retained-receiver-domain-delete",
+            version: EditVersion(timestamp: 2, replicaID: "phone", operationID: "retained-receiver-domain-delete"),
+            themeChoice: nil
+        ))
+
+        var source = SyncDocument(configurationID: "cloud-main")
+        try source.applyAdmittedRemoteEdit(edit(
+            "unverified-source-domain-edit",
+            sourceKey,
+            .string("on"),
+            timestamp: 3,
+            replica: "mac"
+        ))
+        try source.applyAdmittedRemoteEdit(edit(
+            "source-global-brightness",
+            globalBrightness,
+            .number(0.7),
+            timestamp: 4,
+            replica: "mac"
+        ))
+
+        let merged = try source.merged(into: receiver, configurationID: "cloud-main")
+
+        XCTAssertEqual(merged.value(for: receiverKey), .string("off"))
+        XCTAssertTrue(merged.isDeleted(receiverDeletedRecord))
+        XCTAssertNil(merged.value(for: sourceKey))
+        XCTAssertEqual(merged.value(for: globalBrightness), .number(0.7))
+
+        let cloud = try merged.mergedForCloud(
+            into: SyncDocument(configurationID: "cloud-main"),
+            configurationID: "cloud-main"
+        )
+        XCTAssertNil(cloud.value(for: receiverKey))
+        XCTAssertFalse(cloud.isDeleted(receiverDeletedRecord))
+        XCTAssertEqual(cloud.value(for: globalBrightness), .number(0.7))
+    }
+
+    func testCloudMergeRejectsUnverifiedLocalDomainOperations() throws {
+        let domain = try PreferenceScope(kind: .domain, host: "example.com", psl: "tldts-7.6.4")
+        let domainIdentity = try XCTUnwrap(PreferenceSyncFieldPolicy.synchronizationIdentity(for: domain))
+        let domainEditKey = field(domainIdentity, "rule-edit-v1", "activation")
+        let deletedDomainRecord = SyncRecordIdentity(scope: domainIdentity, incarnation: "rule-delete-v1")
+        let globalBrightness = field("global", "global", "brightness")
+        var local = SyncDocument(configurationID: "phone")
+        try local.applyAdmittedRemoteEdit(edit(
+            "unverified-domain-edit",
+            domainEditKey,
+            .string("off"),
+            timestamp: 1,
+            replica: "phone"
+        ))
+        try local.applyAdmittedRemoteDeletion(SyncRecordTombstone(
+            record: deletedDomainRecord,
+            operationID: "unverified-domain-delete",
+            version: EditVersion(timestamp: 2, replicaID: "phone", operationID: "unverified-domain-delete"),
+            themeChoice: nil
+        ))
+        try local.apply(edit(
+            "verified-global-edit",
+            globalBrightness,
+            .number(0.65),
+            timestamp: 3,
+            replica: "phone"
+        ))
+
+        let cloud = try local.mergedForCloud(
+            into: SyncDocument(configurationID: "cloud-main"),
+            configurationID: "cloud-main"
+        )
+
+        XCTAssertNil(cloud.value(for: domainEditKey))
+        XCTAssertFalse(cloud.isDeleted(deletedDomainRecord))
+        XCTAssertEqual(cloud.value(for: globalBrightness), .number(0.65))
     }
 
     func testInheritedEditsRequireAFieldOwnedByTheValidatedScope() throws {
@@ -420,13 +794,24 @@ final class SyncDocumentTests: XCTestCase {
         SyncFieldKey(record: SyncRecordIdentity(scope: scope, incarnation: incarnation), field: name)
     }
 
+    private func isSynchronizable(_ key: SyncFieldKey) -> Bool {
+        guard let record = SyncFieldPolicy.validatedRecord(
+            key.record,
+            domainAdmission: .receiverVerified([])
+        ) else {
+            return false
+        }
+
+        return SyncFieldPolicy.isSynchronizable(key, in: record)
+    }
+
     private func siteScope(_ host: String) -> String {
         let components = ["host", host, "", ""]
         return "site:" + components.map { "\($0.utf8.count):\($0)" }.joined()
     }
 
     private func themeScope(_ identifier: String) -> String {
-        "theme:\(identifier.utf8.count):\(identifier)"
+        return "theme:\(identifier.utf8.count):\(identifier)"
     }
 
     private func edit(

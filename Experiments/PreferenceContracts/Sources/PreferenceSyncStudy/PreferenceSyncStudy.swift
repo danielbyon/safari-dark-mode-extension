@@ -1,10 +1,20 @@
 import Foundation
 import PreferenceStore
 
-/// Identifies one version of a preference record within a configuration.
+/// Identifies a preference record with exact UTF-8 scope and incarnation keys.
 struct SyncRecordIdentity: Equatable, Hashable, Codable, Sendable {
     let scope: String
     let incarnation: String
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.scope.utf8.elementsEqual(rhs.scope.utf8) &&
+            lhs.incarnation.utf8.elementsEqual(rhs.incarnation.utf8)
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(Array(scope.utf8))
+        hasher.combine(Array(incarnation.utf8))
+    }
 }
 
 /// Identifies one explicit preference field in a record incarnation.
@@ -15,30 +25,56 @@ struct SyncFieldKey: Equatable, Hashable, Codable, Sendable {
 
 /// Limits study documents to saved shared preferences; unknown and device-only state stays local.
 enum SyncFieldPolicy {
+    enum DomainAdmission: Sendable {
+        case receiverVerified(Set<PreferenceScope>)
+        case preservedLocalState
+        case prevalidatedRemote
+
+        func permits(_ scope: PreferenceScope) -> Bool {
+            guard scope.kind == .domain else {
+                return true
+            }
+
+            return switch self {
+            case let .receiverVerified(verifiedDomains):
+                verifiedDomains.contains(scope)
+            case .preservedLocalState,
+                 .prevalidatedRemote:
+                true
+            }
+        }
+
+        func permits(_ record: SyncRecordIdentity) -> Bool {
+            guard let scope = PreferenceSyncFieldPolicy.scope(
+                fromSynchronizationIdentity: record.scope
+            ) else {
+                return true
+            }
+
+            return permits(scope)
+        }
+    }
+
     struct ValidatedRecord: Sendable {
         let scope: PreferenceScope
     }
 
-    static func validatedRecord(_ record: SyncRecordIdentity) -> ValidatedRecord? {
+    static func validatedRecord(
+        _ record: SyncRecordIdentity,
+        domainAdmission: DomainAdmission
+    ) -> ValidatedRecord? {
         guard let scope = PreferenceSyncFieldPolicy.scope(fromSynchronizationIdentity: record.scope),
               PreferenceSyncFieldPolicy.isValidRecordIdentity(scope: scope, incarnation: record.incarnation),
-              PreferenceSyncFieldPolicy.isSynchronizableRecord(scope: scope) else {
+              PreferenceSyncFieldPolicy.isSynchronizableRecord(scope: scope),
+              domainAdmission.permits(scope) else {
             return nil
         }
 
         return ValidatedRecord(scope: scope)
     }
 
-    static func isSynchronizable(_ key: SyncFieldKey) -> Bool {
-        guard let record = validatedRecord(key.record) else {
-            return false
-        }
-
-        return isSynchronizable(key, in: record)
-    }
-
-    static func isSynchronizableRecord(_ record: SyncRecordIdentity) -> Bool {
-        validatedRecord(record) != nil
+    static func isSynchronizableRecord(_ record: SyncRecordIdentity, domainAdmission: DomainAdmission) -> Bool {
+        validatedRecord(record, domainAdmission: domainAdmission) != nil
     }
 
     static func isSynchronizable(_ key: SyncFieldKey, in record: ValidatedRecord) -> Bool {
@@ -91,6 +127,24 @@ enum ThemeDeletionChoice: Equatable, Codable, Sendable {
     case inherit
 }
 
+struct ThemeReferenceID: Equatable, Hashable, Sendable {
+    let rawValue: String
+    private let utf8: [UInt8]
+
+    init(_ rawValue: String) {
+        self.rawValue = rawValue
+        utf8 = Array(rawValue.utf8)
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.utf8 == rhs.utf8
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(utf8)
+    }
+}
+
 enum ThemeReferenceFallback: Equatable, Sendable {
     case inherit
     case builtIn(String)
@@ -103,15 +157,15 @@ enum ThemeReferenceResolution: Equatable, Sendable {
 }
 
 struct ThemeReferenceResolver: Sendable {
-    let choices: [String: ThemeDeletionChoice]
+    let choices: [ThemeReferenceID: ThemeDeletionChoice]
 
     func resolve(
-        _ requestedTheme: String,
-        available: Set<String>,
+        _ requestedTheme: ThemeReferenceID,
+        available: Set<ThemeReferenceID>,
         fallback: ThemeReferenceFallback
     ) -> ThemeReferenceResolution {
         var currentTheme = requestedTheme
-        var visited: Set<String> = []
+        var visited: Set<ThemeReferenceID> = []
         while !available.contains(currentTheme) {
             guard visited.insert(currentTheme).inserted,
                   let choice = choices[currentTheme] else {
@@ -120,12 +174,12 @@ struct ThemeReferenceResolver: Sendable {
 
             switch choice {
             case let .replace(with: replacement):
-                currentTheme = replacement
+                currentTheme = ThemeReferenceID(replacement)
             case .inherit:
                 return fallbackResolution(fallback)
             }
         }
-        return .theme(currentTheme)
+        return .theme(currentTheme.rawValue)
     }
 
     private func fallbackResolution(_ fallback: ThemeReferenceFallback) -> ThemeReferenceResolution {
@@ -145,17 +199,35 @@ struct SyncRecordTombstone: Equatable, Codable, Sendable {
     let themeChoice: ThemeDeletionChoice?
 }
 
-/// A local or cloud copy of the synchronized preference fields.
-struct SyncDocument: Equatable, Codable, Sendable {
+/// An in-memory replica of synchronized preferences; the persistence adapter encodes outgoing payloads.
+struct SyncDocument: Equatable, Sendable {
     let configurationID: String
+    private let verifiedDomains: Set<PreferenceScope>
     private(set) var editsByField: [SyncFieldKey: SyncEdit] = [:]
     private(set) var operationsByID: [String: SyncEdit] = [:]
     private(set) var tombstones: [SyncRecordIdentity: SyncRecordTombstone] = [:]
     private(set) var tombstoneOperationsByID: [String: SyncRecordTombstone] = [:]
 
-    /// Records a new edit once and keeps the highest ordered edit for its field.
+    init(configurationID: String, verifiedDomains: Set<PreferenceScope> = []) {
+        self.configurationID = configurationID
+        self.verifiedDomains = verifiedDomains
+    }
+
+    /// Records a local edit after checking the replica's resolver context.
     mutating func apply(_ edit: SyncEdit) throws {
-        guard let record = SyncFieldPolicy.validatedRecord(edit.key.record) else {
+        try apply(edit, domainAdmission: .receiverVerified(verifiedDomains))
+    }
+
+    /// Stores a syncable remote edit; the receiving replica checks its resolver verdict during merge.
+    mutating func applyAdmittedRemoteEdit(_ edit: SyncEdit) throws {
+        try apply(edit, domainAdmission: .prevalidatedRemote)
+    }
+
+    private mutating func apply(_ edit: SyncEdit, domainAdmission: SyncFieldPolicy.DomainAdmission) throws {
+        guard let record = SyncFieldPolicy.validatedRecord(
+            edit.key.record,
+            domainAdmission: domainAdmission
+        ) else {
             throw PreferenceSyncStudyError.nonSynchronizableRecord
         }
         guard SyncFieldPolicy.isSynchronizable(edit.key, in: record) else {
@@ -189,34 +261,62 @@ struct SyncDocument: Equatable, Codable, Sendable {
         editsByField[edit.key] = edit
     }
 
-    /// Merges two independently populated configurations into the selected cloud identity.
-    func merged(with other: Self, configurationID: String) throws -> Self {
+    /// Preserves receiver-local state and adds source operations admitted by the receiver's resolver verdict.
+    func merged(into receiver: Self, configurationID: String) throws -> Self {
+        return try reconciled(
+            into: receiver,
+            configurationID: configurationID,
+            receiverAdmission: .preservedLocalState,
+            sourceAdmission: .receiverVerified(receiver.verifiedDomains)
+        )
+    }
+
+    /// Adds replica-admitted operations to the cloud copy while preserving its resolver context.
+    func mergedForCloud(into cloud: Self, configurationID: String) throws -> Self {
+        try reconciled(
+            into: cloud,
+            configurationID: configurationID,
+            receiverAdmission: .prevalidatedRemote,
+            sourceAdmission: .receiverVerified(verifiedDomains)
+        )
+    }
+
+    private func reconciled(
+        into receiver: Self,
+        configurationID: String,
+        receiverAdmission: SyncFieldPolicy.DomainAdmission,
+        sourceAdmission: SyncFieldPolicy.DomainAdmission
+    ) throws -> Self {
         guard !configurationID.isEmpty else {
             throw PreferenceSyncStudyError.invalidIdentity
         }
 
-        var result = Self(configurationID: configurationID)
-        for tombstone in tombstones.values {
+        var result = Self(configurationID: configurationID, verifiedDomains: receiver.verifiedDomains)
+        for tombstone in receiver.tombstones.values where receiverAdmission.permits(tombstone.record) {
             try result.deleteRecord(
                 tombstone.record,
                 operationID: tombstone.operationID,
                 version: tombstone.version,
-                themeChoice: tombstone.themeChoice
+                themeChoice: tombstone.themeChoice,
+                domainAdmission: receiverAdmission
             )
         }
-        for tombstone in other.tombstones.values {
+        for tombstone in tombstones.values where sourceAdmission.permits(tombstone.record) {
             try result.deleteRecord(
                 tombstone.record,
                 operationID: tombstone.operationID,
                 version: tombstone.version,
-                themeChoice: tombstone.themeChoice
+                themeChoice: tombstone.themeChoice,
+                domainAdmission: sourceAdmission
             )
         }
-        for edit in operationsByID.values where !result.isDeleted(edit.key.record) {
-            try result.apply(edit)
+        for edit in receiver.operationsByID.values
+            where !result.isDeleted(edit.key.record) && receiverAdmission.permits(edit.key.record) {
+            try result.apply(edit, domainAdmission: receiverAdmission)
         }
-        for edit in other.operationsByID.values where !result.isDeleted(edit.key.record) {
-            try result.apply(edit)
+        for edit in operationsByID.values
+            where !result.isDeleted(edit.key.record) && sourceAdmission.permits(edit.key.record) {
+            try result.apply(edit, domainAdmission: sourceAdmission)
         }
         return result
     }
@@ -234,7 +334,7 @@ struct SyncDocument: Equatable, Codable, Sendable {
             return value
         }
 
-        let availableCustomThemes = Set(editsByField.keys.compactMap { fieldKey -> String? in
+        let availableCustomThemes = Set(editsByField.keys.compactMap { fieldKey -> ThemeReferenceID? in
             guard !isDeleted(fieldKey.record),
                   let themeReference = PreferenceSyncFieldPolicy.themeReference(
                       forScopeIdentity: fieldKey.record.scope
@@ -242,10 +342,10 @@ struct SyncDocument: Equatable, Codable, Sendable {
                 return nil
             }
 
-            return themeReference
+            return ThemeReferenceID(themeReference)
         })
-        let availableThemes = availableCustomThemes.union(["graphite", "ocean"])
-        var deletionChoices: [String: ThemeDeletionChoice] = [:]
+        let availableThemes = availableCustomThemes.union([ThemeReferenceID("graphite"), ThemeReferenceID("ocean")])
+        var deletionChoices: [ThemeReferenceID: ThemeDeletionChoice] = [:]
         for tombstone in tombstones.values.sorted(by: { $0.version < $1.version }) {
             guard let themeReference = PreferenceSyncFieldPolicy.themeReference(
                 forScopeIdentity: tombstone.record.scope
@@ -253,11 +353,11 @@ struct SyncDocument: Equatable, Codable, Sendable {
                 continue
             }
 
-            deletionChoices[themeReference] = choice
+            deletionChoices[ThemeReferenceID(themeReference)] = choice
         }
         let fallback: ThemeReferenceFallback = key.record.scope == "global" ? .builtIn("graphite") : .inherit
         let resolution = ThemeReferenceResolver(choices: deletionChoices).resolve(
-            requestedTheme,
+            ThemeReferenceID(requestedTheme),
             available: availableThemes,
             fallback: fallback
         )
@@ -277,7 +377,37 @@ struct SyncDocument: Equatable, Codable, Sendable {
         version: EditVersion,
         themeChoice: ThemeDeletionChoice? = nil
     ) throws {
-        guard SyncFieldPolicy.isSynchronizableRecord(record) else {
+        try deleteRecord(
+            record,
+            operationID: operationID,
+            version: version,
+            themeChoice: themeChoice,
+            domainAdmission: .receiverVerified(verifiedDomains)
+        )
+    }
+
+    /// Stores a remote deletion after synchronization-scope validation.
+    mutating func applyAdmittedRemoteDeletion(_ tombstone: SyncRecordTombstone) throws {
+        try deleteRecord(
+            tombstone.record,
+            operationID: tombstone.operationID,
+            version: tombstone.version,
+            themeChoice: tombstone.themeChoice,
+            domainAdmission: .prevalidatedRemote
+        )
+    }
+
+    private mutating func deleteRecord(
+        _ record: SyncRecordIdentity,
+        operationID: String,
+        version: EditVersion,
+        themeChoice: ThemeDeletionChoice?,
+        domainAdmission: SyncFieldPolicy.DomainAdmission
+    ) throws {
+        guard SyncFieldPolicy.isSynchronizableRecord(
+            record,
+            domainAdmission: domainAdmission
+        ) else {
             throw PreferenceSyncStudyError.nonSynchronizableRecord
         }
         guard !operationID.isEmpty, version.operationID == operationID else {
@@ -312,8 +442,12 @@ struct SyncDocument: Equatable, Codable, Sendable {
         tombstones[record] != nil
     }
 
-    func themeDeletionChoice(for themeID: String) -> ThemeDeletionChoice? {
-        tombstones.values.first { $0.record.scope == themeID }?.themeChoice
+    func themeDeletionChoice(for scopeIdentity: String) -> ThemeDeletionChoice? {
+        let requestedBytes = Array(scopeIdentity.utf8)
+        return tombstones.values
+            .first {
+                Array($0.record.scope.utf8).elementsEqual(requestedBytes)
+            }?.themeChoice
     }
 }
 
@@ -364,18 +498,19 @@ struct PreferenceSyncStudy: Sendable {
         self.local = local
     }
 
-    /// Opts in by reconciling the local copy with the selected account's cloud configuration.
+    /// Enables sync after each replica admits the other copy under its own resolver context.
     mutating func optIn(accountID: String, configurationID: String, remote: SyncDocument) throws {
         guard !accountID.isEmpty, remote.configurationID == configurationID else {
             throw PreferenceSyncStudyError.invalidIdentity
         }
 
-        let merged = try local.merged(with: remote, configurationID: configurationID)
+        let mergedLocal = try remote.merged(into: local, configurationID: configurationID)
+        let mergedRemote = try local.mergedForCloud(into: remote, configurationID: configurationID)
         generation += 1
         let newIdentity = SyncIdentity(accountID: accountID, configurationID: configurationID, generation: generation)
         identity = newIdentity
-        local = merged
-        self.remote = merged
+        local = mergedLocal
+        self.remote = mergedRemote
         state = .enabled(newIdentity)
     }
 
@@ -434,20 +569,34 @@ struct PreferenceSyncStudy: Sendable {
         return attempt
     }
 
-    mutating func completeSync(_ attempt: SyncAttempt, remoteEdits: [SyncEdit]) throws -> Bool {
-        guard inFlightAttempts.remove(attempt) != nil,
-              case .enabled(attempt.identity) = state,
+    /// Applies validated cloud state to the cloud replica, then admits it locally under this replica's resolver verdict.
+    mutating func completeSync(
+        _ attempt: SyncAttempt,
+        remoteEdits: [SyncEdit],
+        remoteTombstones: [SyncRecordTombstone] = []
+    ) throws -> Bool {
+        guard inFlightAttempts.contains(attempt) else {
+            return false
+        }
+        guard case .enabled(attempt.identity) = state,
               identity == attempt.identity,
               var remote else {
+            inFlightAttempts.remove(attempt)
             return false
         }
 
-        var local = self.local
-        for edit in remoteEdits {
-            try remote.apply(edit)
-            try local.apply(edit)
+        for tombstone in remoteTombstones {
+            try remote.applyAdmittedRemoteDeletion(tombstone)
         }
-        self.local = local
+        for edit in remoteEdits where !remote.isDeleted(edit.key.record) {
+            try remote.applyAdmittedRemoteEdit(edit)
+        }
+        let mergedLocal = try remote.merged(
+            into: local,
+            configurationID: attempt.identity.configurationID
+        )
+        inFlightAttempts.remove(attempt)
+        local = mergedLocal
         self.remote = remote
         return true
     }
@@ -457,7 +606,8 @@ struct PreferenceSyncStudy: Sendable {
             throw PreferenceSyncStudyError.invalidIdentity
         }
 
-        let merged = try local.merged(with: remote, configurationID: previousIdentity.configurationID)
+        let mergedLocal = try remote.merged(into: local, configurationID: previousIdentity.configurationID)
+        let mergedRemote = try local.mergedForCloud(into: remote, configurationID: previousIdentity.configurationID)
         generation += 1
         let newIdentity = SyncIdentity(
             accountID: previousIdentity.accountID,
@@ -465,8 +615,8 @@ struct PreferenceSyncStudy: Sendable {
             generation: generation
         )
         identity = newIdentity
-        local = merged
-        self.remote = merged
+        local = mergedLocal
+        self.remote = mergedRemote
         state = .enabled(newIdentity)
     }
 }
