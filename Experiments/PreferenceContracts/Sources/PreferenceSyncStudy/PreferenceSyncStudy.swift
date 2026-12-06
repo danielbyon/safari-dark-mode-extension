@@ -15,14 +15,43 @@ struct SyncFieldKey: Equatable, Hashable, Codable, Sendable {
 
 /// Limits study documents to saved shared preferences; unknown and device-only state stays local.
 enum SyncFieldPolicy {
+    struct ValidatedRecord: Sendable {
+        let scope: PreferenceScope
+    }
+
+    static func validatedRecord(_ record: SyncRecordIdentity) -> ValidatedRecord? {
+        guard let scope = PreferenceSyncFieldPolicy.scope(fromSynchronizationIdentity: record.scope),
+              PreferenceSyncFieldPolicy.isValidRecordIdentity(scope: scope, incarnation: record.incarnation),
+              PreferenceSyncFieldPolicy.isSynchronizableRecord(scope: scope) else {
+            return nil
+        }
+
+        return ValidatedRecord(scope: scope)
+    }
+
     static func isSynchronizable(_ key: SyncFieldKey) -> Bool {
-        !key.record.incarnation.isEmpty
-            && PreferenceSyncFieldPolicy.isSynchronizable(scopeIdentity: key.record.scope, field: key.field)
+        guard let record = validatedRecord(key.record) else {
+            return false
+        }
+
+        return isSynchronizable(key, in: record)
     }
 
     static func isSynchronizableRecord(_ record: SyncRecordIdentity) -> Bool {
-        !record.incarnation.isEmpty
-            && PreferenceSyncFieldPolicy.isSynchronizableRecord(scopeIdentity: record.scope)
+        validatedRecord(record) != nil
+    }
+
+    static func isSynchronizable(_ key: SyncFieldKey, in record: ValidatedRecord) -> Bool {
+        PreferenceSyncFieldPolicy.isSynchronizable(scope: record.scope, field: key.field)
+    }
+
+    static func accepts(_ edit: SyncEdit, in record: ValidatedRecord) -> Bool {
+        switch edit.value {
+        case .inherit:
+            PreferenceOperation.accepts(edit.key.field, value: .null, at: record.scope.kind)
+        case let .set(value):
+            value != .null && PreferenceOperation.accepts(edit.key.field, value: value, at: record.scope.kind)
+        }
     }
 }
 
@@ -126,8 +155,14 @@ struct SyncDocument: Equatable, Codable, Sendable {
 
     /// Records a new edit once and keeps the highest ordered edit for its field.
     mutating func apply(_ edit: SyncEdit) throws {
-        guard SyncFieldPolicy.isSynchronizable(edit.key) else {
+        guard let record = SyncFieldPolicy.validatedRecord(edit.key.record) else {
+            throw PreferenceSyncStudyError.nonSynchronizableRecord
+        }
+        guard SyncFieldPolicy.isSynchronizable(edit.key, in: record) else {
             throw PreferenceSyncStudyError.nonSynchronizableField
+        }
+        guard SyncFieldPolicy.accepts(edit, in: record) else {
+            throw PreferenceSyncStudyError.invalidOperation
         }
         guard !edit.operationID.isEmpty, edit.version.operationID == edit.operationID else {
             throw PreferenceSyncStudyError.invalidOperation
@@ -200,20 +235,25 @@ struct SyncDocument: Equatable, Codable, Sendable {
         }
 
         let availableCustomThemes = Set(editsByField.keys.compactMap { fieldKey -> String? in
-            guard fieldKey.record.scope.hasPrefix("theme:"), !isDeleted(fieldKey.record) else {
+            guard !isDeleted(fieldKey.record),
+                  let themeReference = PreferenceSyncFieldPolicy.themeReference(
+                      forScopeIdentity: fieldKey.record.scope
+                  ) else {
                 return nil
             }
 
-            return fieldKey.record.scope
+            return themeReference
         })
         let availableThemes = availableCustomThemes.union(["graphite", "ocean"])
         var deletionChoices: [String: ThemeDeletionChoice] = [:]
         for tombstone in tombstones.values.sorted(by: { $0.version < $1.version }) {
-            guard tombstone.record.scope.hasPrefix("theme:"), let choice = tombstone.themeChoice else {
+            guard let themeReference = PreferenceSyncFieldPolicy.themeReference(
+                forScopeIdentity: tombstone.record.scope
+            ), let choice = tombstone.themeChoice else {
                 continue
             }
 
-            deletionChoices[tombstone.record.scope] = choice
+            deletionChoices[themeReference] = choice
         }
         let fallback: ThemeReferenceFallback = key.record.scope == "global" ? .builtIn("graphite") : .inherit
         let resolution = ThemeReferenceResolver(choices: deletionChoices).resolve(

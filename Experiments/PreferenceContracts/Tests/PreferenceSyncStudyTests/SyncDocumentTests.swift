@@ -59,7 +59,7 @@ final class SyncDocumentTests: XCTestCase {
     }
 
     func testDeletedIncarnationRejectsLateEditsButAllowsExplicitRecreation() throws {
-        let oldRecord = SyncRecordIdentity(scope: "site:example.com", incarnation: "rule-v1")
+        let oldRecord = SyncRecordIdentity(scope: siteScope("example.com"), incarnation: "rule-v1")
         let oldField = SyncFieldKey(record: oldRecord, field: "activation")
         var document = SyncDocument(configurationID: "cloud-main")
         try document.apply(edit("rule-edit", oldField, .string("off"), timestamp: 10, replica: "phone"))
@@ -99,7 +99,7 @@ final class SyncDocumentTests: XCTestCase {
     }
 
     func testDeletionTombstoneWinsOnReconnectAndRetainsReplacementChoice() throws {
-        let oldTheme = SyncRecordIdentity(scope: "theme:night", incarnation: "night-v1")
+        let oldTheme = SyncRecordIdentity(scope: themeScope("night"), incarnation: "night-v1")
         let oldAccent = SyncFieldKey(record: oldTheme, field: "link")
         let unrelated = field("global", "global", "brightness")
         var deletedCopy = SyncDocument(configurationID: "cloud-main")
@@ -134,10 +134,10 @@ final class SyncDocumentTests: XCTestCase {
     }
 
     func testMergedThemeReferencesResolveDeletedThemeForGlobalAndSiteRules() throws {
-        let deletedTheme = SyncRecordIdentity(scope: "theme:old", incarnation: "old-v1")
-        let replacementTheme = SyncRecordIdentity(scope: "theme:current", incarnation: "current-v1")
+        let deletedTheme = SyncRecordIdentity(scope: themeScope("old"), incarnation: "old-v1")
+        let replacementTheme = SyncRecordIdentity(scope: themeScope("current"), incarnation: "current-v1")
         let globalReference = field("global", "global", "theme")
-        let siteReference = field("site:example.com", "rule-v1", "theme")
+        let siteReference = field(siteScope("example.com"), "rule-v1", "theme")
         var local = SyncDocument(configurationID: "device-local")
         try local.apply(edit(
             "global-old-theme",
@@ -170,9 +170,9 @@ final class SyncDocumentTests: XCTestCase {
     }
 
     func testMergedThemeReferencesUseGlobalAndSiteFallbacksWhenReplacementIsMissing() throws {
-        let deletedTheme = SyncRecordIdentity(scope: "theme:old", incarnation: "old-v1")
+        let deletedTheme = SyncRecordIdentity(scope: themeScope("old"), incarnation: "old-v1")
         let globalReference = field("global", "global", "theme")
-        let siteReference = field("site:example.com", "rule-v1", "theme")
+        let siteReference = field(siteScope("example.com"), "rule-v1", "theme")
         var local = SyncDocument(configurationID: "device-local")
         try local.apply(edit(
             "global-old-theme",
@@ -221,11 +221,11 @@ final class SyncDocumentTests: XCTestCase {
     }
 
     func testThemeReplacementChainEndingInInheritanceUsesScopeFallbackAndKeepsOverrides() throws {
-        let oldTheme = SyncRecordIdentity(scope: "theme:old", incarnation: "old-v1")
-        let middleTheme = SyncRecordIdentity(scope: "theme:middle", incarnation: "middle-v1")
+        let oldTheme = SyncRecordIdentity(scope: themeScope("old"), incarnation: "old-v1")
+        let middleTheme = SyncRecordIdentity(scope: themeScope("middle"), incarnation: "middle-v1")
         let globalReference = field("global", "global", "theme")
-        let siteReference = field("site:example.com", "rule-v1", "theme")
-        let siteBrightness = field("site:example.com", "rule-v1", "brightness")
+        let siteReference = field(siteScope("example.com"), "rule-v1", "theme")
+        let siteBrightness = field(siteScope("example.com"), "rule-v1", "brightness")
         var local = SyncDocument(configurationID: "device-local")
         try local.apply(edit("global-old-theme", globalReference, .string("theme:old"), timestamp: 1, replica: "phone"))
         try local.apply(edit("site-old-theme", siteReference, .string("theme:old"), timestamp: 2, replica: "phone"))
@@ -256,8 +256,8 @@ final class SyncDocumentTests: XCTestCase {
 
     func testSyncBoundaryIncludesSharedPreferencesAndRejectsDeviceOrTransientState() throws {
         let globalBrightness = field("global", "global", "brightness")
-        let themeBackground = field("theme:night", "night-v1", "background")
-        let siteActivation = field("site:example.com", "rule-v1", "activation")
+        let themeBackground = field(themeScope("night"), "night-v1", "background")
+        let siteActivation = field(siteScope("example.com"), "rule-v1", "activation")
         let shared: [(SyncFieldKey, PreferenceValue)] = [
             (globalBrightness, .number(0.8)),
             (themeBackground, .string("#111111")),
@@ -289,7 +289,7 @@ final class SyncDocumentTests: XCTestCase {
             XCTAssertThrowsError(try document.apply(
                 edit("local-only-\(index)", key, value, timestamp: 20, replica: "phone")
             )) { error in
-                XCTAssertEqual(error as? PreferenceSyncStudyError, .nonSynchronizableField)
+                XCTAssertEqual(error as? PreferenceSyncStudyError, .nonSynchronizableRecord)
             }
             XCTAssertNil(document.value(for: key))
         }
@@ -304,7 +304,7 @@ final class SyncDocumentTests: XCTestCase {
     }
 
     func testSyncBoundaryRejectsRecordsWithoutIncarnations() throws {
-        let emptyIncarnation = SyncRecordIdentity(scope: "site:example.com", incarnation: "")
+        let emptyIncarnation = SyncRecordIdentity(scope: siteScope("example.com"), incarnation: "")
         let key = SyncFieldKey(record: emptyIncarnation, field: "activation")
         var document = SyncDocument(configurationID: "cloud-main")
 
@@ -316,7 +316,7 @@ final class SyncDocumentTests: XCTestCase {
             timestamp: 1,
             replica: "phone"
         ))) { error in
-            XCTAssertEqual(error as? PreferenceSyncStudyError, .nonSynchronizableField)
+            XCTAssertEqual(error as? PreferenceSyncStudyError, .nonSynchronizableRecord)
         }
         XCTAssertThrowsError(try document.deleteRecord(
             emptyIncarnation,
@@ -327,8 +327,106 @@ final class SyncDocumentTests: XCTestCase {
         }
     }
 
+    func testSyncBoundaryRejectsMalformedSiteIdentityAndInvalidFieldValue() throws {
+        let invalidSite = field("site:example.com", "rule-v1", "activation")
+        let canonicalSite = field(siteScope("example.com"), "rule-v1", "activation")
+        let brightness = field("global", "global", "brightness")
+        var document = SyncDocument(configurationID: "cloud-main")
+
+        XCTAssertThrowsError(try document.apply(edit(
+            "noncanonical-site-edit",
+            invalidSite,
+            .string("off"),
+            timestamp: 1,
+            replica: "phone"
+        ))) { error in
+            XCTAssertEqual(error as? PreferenceSyncStudyError, .nonSynchronizableRecord)
+        }
+        XCTAssertNil(document.value(for: invalidSite))
+
+        XCTAssertThrowsError(try document.apply(edit(
+            "invalid-brightness-edit",
+            brightness,
+            .string("0.8"),
+            timestamp: 2,
+            replica: "phone"
+        ))) { error in
+            XCTAssertEqual(error as? PreferenceSyncStudyError, .invalidOperation)
+        }
+        XCTAssertNil(document.value(for: brightness))
+
+        try document.apply(edit(
+            "canonical-site-edit",
+            canonicalSite,
+            .string("follow-system"),
+            timestamp: 3,
+            replica: "phone"
+        ))
+        XCTAssertEqual(document.value(for: canonicalSite), .string("follow-system"))
+    }
+
+    func testBuiltInThemeScopesCannotProduceSynchronizationRecords() throws {
+        var document = SyncDocument(configurationID: "cloud-main")
+
+        for identifier in ["graphite", "ocean"] {
+            let scope = try PreferenceScope(kind: .theme, themeID: identifier)
+            let scopeIdentity = "theme:\(identifier.utf8.count):\(identifier)"
+            let key = field(scopeIdentity, "built-in-v1", "background")
+
+            XCTAssertNil(PreferenceSyncFieldPolicy.synchronizationIdentity(for: scope))
+            XCTAssertThrowsError(try document.apply(edit(
+                "built-in-\(identifier)",
+                key,
+                .string("#111111"),
+                timestamp: 1,
+                replica: "phone"
+            ))) { error in
+                XCTAssertEqual(error as? PreferenceSyncStudyError, .nonSynchronizableRecord)
+            }
+            XCTAssertNil(document.value(for: key))
+        }
+    }
+
+    func testInheritedEditsRequireAFieldOwnedByTheValidatedScope() throws {
+        let globalRecord = SyncFieldPolicy.ValidatedRecord(scope: .global)
+        let globalActivation = SyncEdit(
+            operationID: "global-inherit-activation",
+            key: field("global", "global", "activation"),
+            value: .inherit,
+            version: EditVersion(
+                timestamp: 1,
+                replicaID: "phone",
+                operationID: "global-inherit-activation"
+            )
+        )
+        let savedSiteScope = try PreferenceScope(kind: .host, host: "example.com")
+        let siteRecord = SyncFieldPolicy.ValidatedRecord(scope: savedSiteScope)
+        let siteActivation = SyncEdit(
+            operationID: "site-inherit-activation",
+            key: field(siteScope("example.com"), "rule-v1", "activation"),
+            value: .inherit,
+            version: EditVersion(
+                timestamp: 2,
+                replicaID: "phone",
+                operationID: "site-inherit-activation"
+            )
+        )
+
+        XCTAssertFalse(SyncFieldPolicy.accepts(globalActivation, in: globalRecord))
+        XCTAssertTrue(SyncFieldPolicy.accepts(siteActivation, in: siteRecord))
+    }
+
     private func field(_ scope: String, _ incarnation: String, _ name: String) -> SyncFieldKey {
         SyncFieldKey(record: SyncRecordIdentity(scope: scope, incarnation: incarnation), field: name)
+    }
+
+    private func siteScope(_ host: String) -> String {
+        let components = ["host", host, "", ""]
+        return "site:" + components.map { "\($0.utf8.count):\($0)" }.joined()
+    }
+
+    private func themeScope(_ identifier: String) -> String {
+        "theme:\(identifier.utf8.count):\(identifier)"
     }
 
     private func edit(

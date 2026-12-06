@@ -193,6 +193,16 @@ final class PreferenceSyncPersistenceTests: XCTestCase {
         XCTAssertEqual(persisted.map(\.operation), [siteActivation])
         XCTAssertEqual(persisted.first?.operation.target.scope, siteScope)
         XCTAssertEqual(try adapter.read(siteScope).fields["activation"], .string("follow-system"))
+
+        let outgoingPayload = try JSONEncoder().encode(persisted)
+        let serialized = String(decoding: outgoingPayload, as: UTF8.self)
+        XCTAssertTrue(serialized.contains("follow-system"))
+        XCTAssertFalse(serialized.contains("schedule"))
+        XCTAssertFalse(serialized.contains("paused"))
+        XCTAssertEqual(
+            try JSONDecoder().decode([PreferenceSyncStudyOutboxEntry].self, from: outgoingPayload),
+            persisted
+        )
     }
 
     func testDomainDeletionMapsToDistinctCanonicalSiteIdentityAndSurvivesPayloadRoundTrip() throws {
@@ -270,6 +280,13 @@ final class PreferenceSyncPersistenceTests: XCTestCase {
             scope: deviceScope,
             action: .delete
         )
+        let remoteDevicePreferences = operation(
+            "00000000-0000-0000-0000-000000000661",
+            base: 0,
+            ["activation": .string("schedule"), "paused": .bool(true)],
+            expected: "device",
+            scope: deviceScope
+        )
         let checkpoint = PreferenceSyncStudyCheckpoint(
             identity: syncIdentity,
             engineState: Data("engine-state".utf8),
@@ -277,7 +294,7 @@ final class PreferenceSyncPersistenceTests: XCTestCase {
         )
 
         XCTAssertThrowsError(try adapter.applyRemote(
-            [remoteSiteActivation, remoteDeviceDelete],
+            [remoteSiteActivation, remoteDevicePreferences, remoteDeviceDelete],
             checkpoint: checkpoint
         ))
 

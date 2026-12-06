@@ -816,7 +816,7 @@ extension PreferenceOperation {
         }
     }
 
-    static func accepts(_ field: String, value: PreferenceValue, at kind: PreferenceScope.Kind) -> Bool {
+    package static func accepts(_ field: String, value: PreferenceValue, at kind: PreferenceScope.Kind) -> Bool {
         let site = kind == .domain || kind == .host || kind == .section || kind == .page
         let owned: Bool
         switch field {

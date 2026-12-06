@@ -9,11 +9,11 @@ final class PreferenceSyncCoordinatorTests: XCTestCase {
             field: "brightness"
         )
         let localAccent = SyncFieldKey(
-            record: SyncRecordIdentity(scope: "theme:local", incarnation: "theme-local-v1"),
+            record: SyncRecordIdentity(scope: themeScope("local"), incarnation: "theme-local-v1"),
             field: "link"
         )
         let cloudContrast = SyncFieldKey(
-            record: SyncRecordIdentity(scope: "theme:cloud", incarnation: "theme-cloud-v1"),
+            record: SyncRecordIdentity(scope: themeScope("cloud"), incarnation: "theme-cloud-v1"),
             field: "contrast"
         )
 
@@ -60,9 +60,9 @@ final class PreferenceSyncCoordinatorTests: XCTestCase {
 
     func testDisableRetainsBothCopiesAndReenableReconcilesOfflineEdits() throws {
         let brightness = key("global", "global", "brightness")
-        let localAccent = key("theme:local", "theme-local-v1", "link")
-        let cloudContrast = key("theme:cloud", "theme-cloud-v1", "contrast")
-        let localRule = key("site:example.com", "rule-v1", "activation")
+        let localAccent = key(themeScope("local"), "theme-local-v1", "link")
+        let cloudContrast = key(themeScope("cloud"), "theme-cloud-v1", "contrast")
+        let localRule = key(siteScope("example.com"), "rule-v1", "activation")
 
         var local = SyncDocument(configurationID: "local-device")
         try local.apply(edit("phone-brightness", brightness, .number(0.72), 20, "phone"))
@@ -105,7 +105,7 @@ final class PreferenceSyncCoordinatorTests: XCTestCase {
     }
 
     func testTemporaryUnavailabilityKeepsConfigurationAndBlocksSyncAttempts() throws {
-        let savedTheme = key("theme:night", "night-v1", "link")
+        let savedTheme = key(themeScope("night"), "night-v1", "link")
         let unavailableAppearanceEdit = key("global", "global", "brightness")
         var local = SyncDocument(configurationID: "local-device")
         try local.apply(edit("phone-accent", savedTheme, .string("teal"), 20, "phone"))
@@ -134,7 +134,7 @@ final class PreferenceSyncCoordinatorTests: XCTestCase {
 
     func testFailedSyncBatchLeavesBothDocumentsUnchanged() throws {
         let brightness = key("global", "global", "brightness")
-        let devicePause = key("device:mac", "device-v1", "paused")
+        let globalPause = key("global", "global", "paused")
         var study = PreferenceSyncStudy(local: SyncDocument(configurationID: "local-device"))
         try study.optIn(
             accountID: "account-a",
@@ -144,7 +144,7 @@ final class PreferenceSyncCoordinatorTests: XCTestCase {
         let attempt = try XCTUnwrap(study.beginSync())
         let remoteEdits = [
             edit("remote-brightness", brightness, .number(0.8), 40, "mac"),
-            edit("remote-pause", devicePause, .bool(true), 41, "mac"),
+            edit("remote-pause", globalPause, .bool(true), 41, "mac"),
         ]
 
         XCTAssertThrowsError(try study.completeSync(attempt, remoteEdits: remoteEdits)) { error in
@@ -157,7 +157,7 @@ final class PreferenceSyncCoordinatorTests: XCTestCase {
 
     func testAccountChangeRejectsStaleCompletionUntilNewConsent() throws {
         let brightness = key("global", "global", "brightness")
-        let staleRuleActivation = key("site:old.example", "rule-v1", "activation")
+        let staleRuleActivation = key(siteScope("old.example"), "rule-v1", "activation")
         var local = SyncDocument(configurationID: "local-device")
         try local.apply(edit("phone-brightness", brightness, .number(0.7), 20, "phone"))
         let remoteA = SyncDocument(configurationID: "cloud-a")
@@ -189,6 +189,15 @@ final class PreferenceSyncCoordinatorTests: XCTestCase {
 
     private func key(_ scope: String, _ incarnation: String, _ field: String) -> SyncFieldKey {
         SyncFieldKey(record: SyncRecordIdentity(scope: scope, incarnation: incarnation), field: field)
+    }
+
+    private func siteScope(_ host: String) -> String {
+        let components = ["host", host, "", ""]
+        return "site:" + components.map { "\($0.utf8.count):\($0)" }.joined()
+    }
+
+    private func themeScope(_ identifier: String) -> String {
+        "theme:\(identifier.utf8.count):\(identifier)"
     }
 
     private func edit(
