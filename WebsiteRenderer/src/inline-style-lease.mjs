@@ -15,9 +15,10 @@ function isElement(value) {
 
 /**
  * Tracks page-authored inline declaration changes for one renderer lifetime.
- * The main-world bridge sends synchronous hints after native CSSOM calls; this
- * lease stores only weak references to elements and restores the latest values
- * after the renderer removes its own output.
+ * The main-world bridge sends synchronous, composed hints after successful
+ * CSSOM calls. This lease keeps owner references weak and restores the latest
+ * declarations after renderer cleanup, including owners later detached from
+ * the document.
  *
  * @param {{document: Document, isCurrent?: () => boolean}} options
  */
@@ -75,16 +76,17 @@ function createInlineStyleLease({document, isCurrent = () => true}) {
     }
 
     function onChange(event) {
-        if (handledEvents.has(event) || state !== "active" || !isCurrent() || !isElement(event.target)) {
+        const owner = event.composedPath?.()[0] ?? event.target;
+        if (handledEvents.has(event) || state !== "active" || !isCurrent() || !isElement(owner)) {
             return;
         }
         handledEvents.add(event);
-        const record = recordFor(event.target);
+        const record = recordFor(owner);
         const propertyName = event.detail?.propertyName;
         if (typeof propertyName === "string" && propertyName.length > 0) {
-            saveProperty(event.target, record, propertyName);
+            saveProperty(owner, record, propertyName);
         } else if (propertyName === null) {
-            saveAll(event.target, record);
+            saveAll(owner, record);
         }
     }
 
@@ -121,12 +123,32 @@ function createInlineStyleLease({document, isCurrent = () => true}) {
                 return;
             }
             state = "disposed";
-            document.removeEventListener(CHANGE_EVENT, onChange, true);
+            const failures = [];
+            const attempt = (operation) => {
+                try {
+                    operation();
+                } catch (error) {
+                    failures.push(error);
+                }
+            };
+            attempt(() => document.removeEventListener(CHANGE_EVENT, onChange, true));
             for (const record of records) {
-                record.owner.deref()?.removeEventListener(CHANGE_EVENT, onChange, true);
+                attempt(() => record.owner.deref()?.removeEventListener(CHANGE_EVENT, onChange, true));
             }
-            dispatch(document, STOP_EVENT);
+            try {
+                dispatch(document, STOP_EVENT);
+            } catch (error) {
+                failures.push(error);
+                try {
+                    dispatch(document, STOP_EVENT);
+                } catch (retryError) {
+                    failures.push(retryError);
+                }
+            }
             records.clear();
+            if (failures.length > 0) {
+                throw failures[0];
+            }
         },
     };
 }

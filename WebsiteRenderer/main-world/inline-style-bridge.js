@@ -73,6 +73,7 @@
         try {
             owner.dispatchEvent(new globalThis.CustomEvent(CHANGE_EVENT, {
                 bubbles: true,
+                composed: true,
                 detail: {action, propertyName},
             }));
         } catch {

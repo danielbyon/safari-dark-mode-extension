@@ -56,6 +56,66 @@ test("a retained detached owner keeps its latest authored inline value for resto
     lease.dispose();
 });
 
+test("disable preserves an exact website write and removes untouched renderer output", async (t) => {
+    const window = await page(t);
+    const {createAppliedEffect} = loadRuntime(window);
+    const target = window.document.getElementById("target");
+    const authoredProperty = "--darkreader-inline-color";
+    const untouchedProperty = "--darkreader-inline-bgcolor";
+    const authoredValue = "rgb(100, 110, 120)";
+    const authoredPriority = "important";
+    const effect = createAppliedEffect({
+        document: window.document,
+        renderer: {
+            enable() {
+                target.style.setProperty(authoredProperty, authoredValue, authoredPriority);
+                target.style.setProperty(untouchedProperty, "rgb(80, 90, 100)");
+            },
+            disable() {
+                target.style.removeProperty(authoredProperty);
+                target.style.removeProperty(untouchedProperty);
+            },
+        },
+        isCurrent: () => true,
+    });
+
+    target.style.setProperty(
+        authoredProperty,
+        target.style.getPropertyValue(authoredProperty),
+        target.style.getPropertyPriority(authoredProperty),
+    );
+    effect.dispose();
+
+    assert.equal(target.style.getPropertyValue(authoredProperty), authoredValue);
+    assert.equal(target.style.getPropertyPriority(authoredProperty), authoredPriority);
+    assert.equal(target.style.getPropertyValue(untouchedProperty), "");
+});
+
+test("a shadow-root owner stays tracked after its latest write detaches it", async (t) => {
+    const window = await page(t);
+    const {createInlineStyleLease} = loadRuntime(window);
+    const host = window.document.createElement("div");
+    const root = host.attachShadow({mode: "open"});
+    const target = window.document.createElement("p");
+    const nativeSetProperty = Object.getOwnPropertyDescriptor(
+        window.CSSStyleDeclaration.prototype,
+        "setProperty",
+    ).value;
+    root.append(target);
+    window.document.body.append(host);
+    const lease = createInlineStyleLease({document: window.document, isCurrent: () => true});
+
+    target.style.setProperty("color", "rgb(10, 20, 30)", "important");
+    target.remove();
+    target.style.setProperty("color", "rgb(40, 50, 60)", "important");
+    Reflect.apply(nativeSetProperty, target.style, ["color", "rgb(10, 20, 30)", "important"]);
+    lease.restoreLatest();
+
+    assert.equal(target.style.getPropertyValue("color"), "rgb(40, 50, 60)");
+    assert.equal(target.style.getPropertyPriority("color"), "important");
+    lease.dispose();
+});
+
 test("cached declarations map to their owner and notify listeners synchronously", async (t) => {
     const window = await page(t);
     const target = window.document.getElementById("target");

@@ -92,3 +92,61 @@ test("disposal removes listeners attached to tracked owners", (t) => {
     assert.equal(added.length, 1);
     assert.deepEqual(removed, added);
 });
+
+test("a failed stop notification still clears tracked restoration records", (t) => {
+    const window = new JSDOM("<!doctype html><p id='target' style='color: red'></p>", {runScripts: "outside-only"}).window;
+    t.after(() => window.close());
+    const {createInlineStyleLease} = loadRuntime(window);
+    const target = window.document.getElementById("target");
+    const document = window.document;
+    const nativeSetProperty = Object.getOwnPropertyDescriptor(
+        window.CSSStyleDeclaration.prototype,
+        "setProperty",
+    ).value;
+    const ownerRemovals = [];
+    const documentRemovals = [];
+    const removeEventListener = target.removeEventListener.bind(target);
+    const removeDocumentListener = document.removeEventListener.bind(document);
+    target.removeEventListener = (type, listener, options) => {
+        if (type === changeEvent) ownerRemovals.push([listener, options]);
+        return removeEventListener(type, listener, options);
+    };
+    const lease = createInlineStyleLease({document, isCurrent: () => true});
+    notify(target, "color");
+    document.removeEventListener = (type, listener, options) => {
+        if (type === changeEvent) documentRemovals.push([listener, options]);
+        return removeDocumentListener(type, listener, options);
+    };
+    const dispatch = document.dispatchEvent.bind(document);
+    const failure = new Error("stop notification failed");
+    let failuresRemaining = 1;
+    let stopAttempts = 0;
+    document.dispatchEvent = (event) => {
+        if (event.type === "website-renderer-inline-style-stop") {
+            stopAttempts++;
+            if (failuresRemaining > 0) {
+                failuresRemaining--;
+                throw failure;
+            }
+        }
+        return dispatch(event);
+    };
+
+    try {
+        assert.throws(() => lease.dispose(), (error) => error === failure);
+        assert.equal(ownerRemovals.length, 1);
+        assert.equal(documentRemovals.length, 1);
+        target.style.setProperty("color", "blue");
+        lease.restoreLatest();
+        assert.equal(target.style.getPropertyValue("color"), "blue");
+        assert.equal(
+            Object.getOwnPropertyDescriptor(window.CSSStyleDeclaration.prototype, "setProperty").value,
+            nativeSetProperty,
+        );
+        lease.dispose();
+        assert.equal(stopAttempts, 2);
+    } finally {
+        document.dispatchEvent = dispatch;
+        document.removeEventListener = removeDocumentListener;
+    }
+});
