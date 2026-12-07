@@ -1,0 +1,254 @@
+--- a/darkreader.js
++++ b/darkreader.js
+@@ -7013,18 +7013,22 @@
+             }
+         }
+         let areSheetChangesPending = false;
+-        function onSheetChange() {
++        let forceRebuildPending = false;
++        function onSheetChange(event) {
+             canUseSheetProxy = true;
+             rafSheetWatcher?.stop();
++            forceRebuildPending ||= event?.detail?.forceRebuild === true;
+             if (areSheetChangesPending) {
+                 return;
+             }
+             function handleSheetChanges() {
+                 areSheetChangesPending = false;
++                const forceRebuild = forceRebuildPending;
++                forceRebuildPending = false;
+                 if (isCancelled()) {
+                     return;
+                 }
+-                callback();
++                callback(forceRebuild);
+             }
+             areSheetChangesPending = true;
+             queueMicrotask(handleSheetChanges);
+@@ -7676,18 +7680,44 @@
+         return cssText;
+     }
+ 
++    const adoptedSheetsSourceProxies = new WeakMap();
++    const adoptedSheetsProxySources = new WeakMap();
++    const adoptedSheetsProxyLifetimes = new WeakMap();
++    function notifyAdoptedSheetsProxy(source) {
++        const lifetime = adoptedSheetsProxyLifetimes.get(source);
++        if (!lifetime) {
++            return;
++        }
++        for (const owner of lifetime.owners) {
++            const node = owner.deref();
++            if (node) {
++                lifetime.notify(node);
++            } else {
++                lifetime.owners.delete(owner);
++            }
++        }
++    }
+     function injectProxy(
+         enableStyleSheetsProxy,
+         enableCustomElementRegistryProxy
+     ) {
+         const installers = [];
+         const cleaners = [];
++        const adoptedSheetsSession = {};
++        const adoptedSheetsSessionSources = new Set();
+         let active = true;
+         function cleanUp() {
+             if (!active) {
+                 return;
+             }
+             active = false;
++            for (const source of adoptedSheetsSessionSources) {
++                const lifetime = adoptedSheetsProxyLifetimes.get(source);
++                if (lifetime?.session === adoptedSheetsSession) {
++                    adoptedSheetsProxyLifetimes.delete(source);
++                }
++            }
++            adoptedSheetsSessionSources.clear();
+             for (const clean of cleaners.splice(0)) {
+                 try {
+                     clean();
+@@ -7803,39 +7833,26 @@
+                 }
+             });
+         }
+-        function reportSheetChange(sheet) {
++        function reportSheetChange(sheet, forceRebuild = false) {
+             if (active && sheet.ownerNode && !isDRSheet(sheet)) {
+-                sheet.ownerNode.dispatchEvent(updateSheetEvent);
++                const event = forceRebuild
++                    ? new CustomEvent("__darkreader__updateSheet", {detail: {forceRebuild: true}})
++                    : updateSheetEvent;
++                sheet.ownerNode.dispatchEvent(event);
+             }
+             if (adoptedSheetOwners.has(sheet)) {
+                 onAdoptedSheetChange(sheet);
+             }
+         }
+         function reportSheetChangeAsync(sheet, promise) {
+-            const {ownerNode} = sheet;
+-            if (
+-                ownerNode &&
+-                !isDRSheet(sheet) &&
+-                promise &&
+-                promise instanceof Promise
+-            ) {
+-                promise.then(
+-                    () => {
+-                        if (active) {
+-                            ownerNode.dispatchEvent(updateSheetEvent);
+-                        }
+-                    },
+-                    () => {}
+-                );
++            const hasOwner = sheet.ownerNode && !isDRSheet(sheet);
++            if ((hasOwner || adoptedSheetOwners.has(sheet)) && promise && promise instanceof Promise) {
++                promise.then(() => {
++                    if (active) {
++                        reportSheetChange(sheet, true);
++                    }
++                }, () => {});
+             }
+-            if (adoptedSheetOwners.has(sheet)) {
+-                if (promise && promise instanceof Promise) {
+-                    promise.then(
+-                        () => onAdoptedSheetChange(sheet),
+-                        () => {}
+-                    );
+-                }
+-            }
+         }
+         override(
+             CSSStyleSheet,
+@@ -7868,16 +7885,45 @@
+             (native) =>
+                 function (index) {
+                     native.call(this, index);
+-                    reportSheetChange(this);
++                    reportSheetChange(this, true);
+                 }
+         );
++        if (typeof CSSGroupingRule !== "undefined") {
++            // Grouping rules bypass CSSStyleSheet methods, so report their parent sheet.
++            override(
++                CSSGroupingRule,
++                "insertRule",
++                (native) =>
++                    function (...args) {
++                        const returnValue = native.apply(this, args);
++                        const sheet = this.parentStyleSheet;
++                        if (sheet) {
++                            reportSheetChange(sheet);
++                        }
++                        return returnValue;
++                    }
++            );
++            override(
++                CSSGroupingRule,
++                "deleteRule",
++                (native) =>
++                    function (...args) {
++                        const returnValue = native.apply(this, args);
++                        const sheet = this.parentStyleSheet;
++                        if (sheet) {
++                            reportSheetChange(sheet, true);
++                        }
++                        return returnValue;
++                    }
++            );
++        }
+         override(
+             CSSStyleSheet,
+             "removeRule",
+             (native) =>
+                 function (index) {
+                     native.call(this, index);
+-                    reportSheetChange(this);
++                    reportSheetChange(this, true);
+                 }
+         );
+         override(
+@@ -7896,7 +7942,7 @@
+             (native) =>
+                 function (cssText) {
+                     native.call(this, cssText);
+-                    reportSheetChange(this);
++                    reportSheetChange(this, true);
+                 }
+         );
+         override(
+@@ -8094,8 +8140,6 @@
+                     }
+             });
+         }
+-        const adoptedSheetsSourceProxies = new WeakMap();
+-        const adoptedSheetsProxySources = new WeakMap();
+         const adoptedSheetsChangeEvent = new CustomEvent(
+             "__darkreader__adoptedStyleSheetsChange"
+         );
+@@ -8149,22 +8193,35 @@
+             if (adoptedSheetsProxySources.has(source)) {
+                 return source;
+             }
++            let lifetime = adoptedSheetsProxyLifetimes.get(source);
++            if (!lifetime || lifetime.session !== adoptedSheetsSession) {
++                lifetime = {session: adoptedSheetsSession, notify: onAdoptedSheetsChange, owners: new Set()};
++                adoptedSheetsProxyLifetimes.set(source, lifetime);
++            }
++            adoptedSheetsSessionSources.add(source);
++            if (![...lifetime.owners].some((owner) => owner.deref() === node)) {
++                lifetime.owners.add(new WeakRef(node));
++            }
+             if (adoptedSheetsSourceProxies.has(source)) {
+                 return adoptedSheetsSourceProxies.get(source);
+             }
+             const proxy = new Proxy(source, {
+                 deleteProperty(target, property) {
+-                    return Reflect.deleteProperty(target, property);
++                    const result = Reflect.deleteProperty(target, property);
++                    if (result) {
++                        notifyAdoptedSheetsProxy(source);
++                    }
++                    return result;
+                 },
+-                set(target, property, value, receiver) {
++                set(target, property, value) {
+                     const result = Reflect.set(
+                         target,
+                         property,
+                         value,
+-                        receiver
++                        target
+                     );
+-                    if (result && property === "length") {
+-                        onAdoptedSheetsChange(node);
++                    if (result) {
++                        notifyAdoptedSheetsProxy(source);
+                     }
+                     return result;
+                 }
+@@ -9104,7 +9161,7 @@
+                 cleanFallbackStyle();
+             }
+         }
+-        function update() {
++        function update(forceRebuild = false) {
+             if (styleManagers.get(element) !== manager) {
+                 return;
+             }
+@@ -9114,7 +9171,12 @@
+             }
+             variablesStore.addRulesForMatching(details.rules);
+             variablesStore.matchVariablesAndDependents();
+-            manager.render(theme, ignoredImageAnalysisSelectors);
++            // A deletion can leave generated rules that an incremental render keeps.
++            manager.render(
++                theme,
++                ignoredImageAnalysisSelectors,
++                forceRebuild ? {force: true} : undefined
++            );
+         }
+         const manager = manageStyle(element, {
+             update,

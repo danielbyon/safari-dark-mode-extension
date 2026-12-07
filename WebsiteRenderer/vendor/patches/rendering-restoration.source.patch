@@ -1,0 +1,948 @@
+--- a/src/inject/dynamic-theme/index.ts
++++ b/src/inject/dynamic-theme/index.ts
+@@ -16,7 +16,7 @@
+ import {createAdoptedStyleSheetOverride, canHaveAdoptedStyleSheets} from './adopted-style-manger';
+ import {combineFixes, findRelevantFix} from './fixes';
+ import {getStyleInjectionMode, injectStyleAway, removeStyleContainer} from './injection';
+-import {overrideInlineStyle, getInlineOverrideStyle, watchForInlineStyles, stopWatchingForInlineStyles, INLINE_STYLE_SELECTOR} from './inline-style';
++import {overrideInlineStyle, getInlineOverrideStyle, watchForInlineStyles, stopWatchingForInlineStyles, restoreInlineChanges, writeRenderAttribute, INLINE_STYLE_SELECTOR} from './inline-style';
+ import {changeMetaThemeColorWhenAvailable, restoreMetaThemeColor} from './meta-theme-color';
+ import {modifyBackgroundColor, modifyBorderColor, modifyForegroundColor} from './modify-colors';
+ import {getModifiedUserAgentStyle, getModifiedFallbackStyle, cleanModificationCache, getSelectionColor, setFilterSelectorHandler} from './modify-css';
+@@ -24,7 +24,7 @@
+ import {mediaFilterSelectors, cleanFilterSelectors, addFilterSelector} from './selectors';
+ import type {FilterSelectorsCollection} from './selectors';
+ import type {StyleElement, StyleManager} from './style-manager';
+-import {manageStyle, getManageableStyles, cleanLoadingLinks, setIgnoredCSSURLs} from './style-manager';
++import {manageStyle, getManageableStyles, cleanLoadingLinks, setIgnoredCSSURLs, ownedStyleNodes} from './style-manager';
+ import {injectProxy} from './stylesheet-proxy';
+ import {variablesStore} from './variables';
+ import {watchForStyleChanges, stopWatchingForStyleChanges} from './watch';
+@@ -46,37 +46,22 @@
+ let ignoredInlineSelectors: string[] = [];
+ 
+ let staticStyleMap = new WeakMap<ParentNode, Map<string, HTMLStyleElement>>();
+-
+-function createOrUpdateStyle(className: string, root: ParentNode = document.head || document): HTMLStyleElement {
+-    let element: HTMLStyleElement | null = root.querySelector(`.${className}`);
+-    if (!staticStyleMap.has(root)) {
+-        staticStyleMap.set(root, new Map());
+-    }
+-    const classMap = staticStyleMap.get(root)!;
+-    if (element) {
++const staticStyles = new Set<HTMLStyleElement>();
++
++function createOrUpdateStyle(className: string, root: ParentNode = document): HTMLStyleElement {
++    let classMap = staticStyleMap.get(root);
++    if (!classMap) {
++        classMap = new Map();
++        staticStyleMap.set(root, classMap);
++    }
++    let element = classMap.get(className);
++    if (!element) {
++        element = document.createElement('style');
++        element.classList.add('darkreader', className);
++        element.media = 'screen';
++        staticStyles.add(element);
++        ownedStyleNodes.add(element);
+         classMap.set(className, element);
+-    } else if (classMap.has(className)) {
+-        element = classMap.get(className)!;
+-    } else {
+-        element = document.createElement('style');
+-        element.classList.add('darkreader');
+-        element.classList.add(className);
+-        element.media = 'screen';
+-        element.textContent = '';
+-        classMap.set(className, element);
+-    }
+-    return element;
+-}
+-
+-/**
+- * Note: This function is used only with MV2.
+- */
+-function createOrUpdateScript(className: string, root: ParentNode = document.head || document): HTMLScriptElement {
+-    let element: HTMLScriptElement | null = root.querySelector(`.${className}`);
+-    if (!element) {
+-        element = document.createElement('script');
+-        element.classList.add('darkreader');
+-        element.classList.add(className);
+     }
+     return element;
+ }
+@@ -150,12 +135,12 @@
+         return;
+     }
+ 
+-    const invertStyle = document.head?.querySelector<HTMLStyleElement>('.darkreader--invert');
++    const invertStyle = staticStyleMap.get(document)?.get('darkreader--invert');
+     if (invertStyle) {
+         invertStyle.textContent = getInversionStyleValue();
+     }
+     shadowRootsWithOverrides.forEach((root) => {
+-        const shadowInvertStyle = root.querySelector<HTMLStyleElement>('.darkreader--invert');
++        const shadowInvertStyle = staticStyleMap.get(root)?.get('darkreader--invert');
+         if (shadowInvertStyle) {
+             shadowInvertStyle.textContent = getInversionStyleValue();
+         }
+@@ -319,7 +304,8 @@
+         // Notify the dedicated injector of the data.
+         document.dispatchEvent(new CustomEvent('__darkreader__stylesheetProxy__arg', {detail: {enableStyleSheetsProxy, enableCustomElementRegistryProxy}}));
+     } else {
+-        const proxyScript = createOrUpdateScript('darkreader--proxy');
++        const proxyScript = document.createElement('script');
++        proxyScript.classList.add('darkreader', 'darkreader--proxy');
+         proxyScript.append(`(${injectProxy})(${enableStyleSheetsProxy}, ${enableCustomElementRegistryProxy})`);
+         document.head.insertBefore(proxyScript, document.head.querySelector('.darkreader')?.nextSibling ?? document.head.firstElementChild);
+         proxyScript.remove();
+@@ -329,6 +315,7 @@
+ }
+ 
+ const shadowRootsWithOverrides = new Set<ShadowRoot>();
++const shadowPositionObservers = new Set<MutationObserver>();
+ 
+ function createShadowStaticStyleOverridesInner(root: ShadowRoot) {
+     const inlineStyle = createOrUpdateStyle('darkreader--inline', root);
+@@ -346,14 +333,15 @@
+ 
+ function delayedCreateShadowStaticStyleOverrides(root: ShadowRoot): void {
+     const observer = new MutationObserver((mutations, observer) => {
++        shadowPositionObservers.delete(observer);
+         // Disconnect observer immediately before making any other changes
+         observer.disconnect();
+ 
+         // Do not make any changes unless Dark Reader's fixes have been removed
+         for (const {type, removedNodes} of mutations) {
+             if (type === 'childList') {
+-                for (const {nodeName, className} of removedNodes as any) {
+-                    if (nodeName === 'STYLE' && ['darkreader darkreader--inline', 'darkreader darkreader--override', 'darkreader darkreader--invert'].includes(className)) {
++                for (const node of removedNodes) {
++                    if (staticStyles.has(node as HTMLStyleElement)) {
+                         createShadowStaticStyleOverridesInner(root);
+                         return;
+                     }
+@@ -361,6 +349,7 @@
+             }
+         }
+     });
++    shadowPositionObservers.add(observer);
+     observer.observe(root, {childList: true});
+ }
+ 
+@@ -396,11 +385,7 @@
+ }
+ 
+ function cleanFallbackStyle() {
+-    const fallback = (
+-        staticStyleMap.get(document.head)?.get('darkreader--fallback') ||
+-        staticStyleMap.get(document)?.get('darkreader--fallback') ||
+-        document.querySelector('.darkreader--fallback')
+-    );
++    const fallback = staticStyleMap.get(document)?.get('darkreader--fallback');
+     if (fallback) {
+         fallback.textContent = '';
+     }
+@@ -485,6 +470,9 @@
+     }
+ 
+     function update() {
++        if (styleManagers.get(element) !== manager) {
++            return;
++        }
+         const details = manager.details({secondRound: true});
+         if (!details) {
+             return;
+@@ -628,52 +616,22 @@
+     metaObserver.observe(document.head, {childList: true, subtree: true});
+ }
+ 
+-function createDarkReaderInstanceMarker() {
+-    const metaElement: HTMLMetaElement = document.createElement('meta');
+-    metaElement.name = 'darkreader';
+-    metaElement.content = INSTANCE_ID;
+-    document.head.appendChild(metaElement);
++let instanceMarker: HTMLMetaElement | null = null;
++
++function ensureInstanceMarker() {
++    if (!instanceMarker) {
++        instanceMarker = document.createElement('meta');
++        instanceMarker.name = 'darkreader';
++        instanceMarker.content = INSTANCE_ID;
++        addMetaListener();
++    }
++    if (instanceMarker.parentNode !== document.head) {
++        document.head.appendChild(instanceMarker);
++    }
+ }
+ 
+ function isDRLocked() {
+     return document.querySelector('meta[name="darkreader-lock"]') != null;
+-}
+-
+-function isAnotherDarkReaderInstanceActive() {
+-    const meta: HTMLMetaElement | null = document.querySelector('meta[name="darkreader"]');
+-    if (meta) {
+-        if (meta.content !== INSTANCE_ID) {
+-            return true;
+-        }
+-        return false;
+-    }
+-    createDarkReaderInstanceMarker();
+-    addMetaListener();
+-    return false;
+-}
+-
+-// Give them a second chance,
+-// but never a third
+-let interceptorAttempts = 2;
+-
+-function interceptOldScript({success, failure}: {success: () => void; failure: () => void}) {
+-    if (--interceptorAttempts <= 0) {
+-        failure();
+-        return;
+-    }
+-
+-    const oldMeta = document.head.querySelector('meta[name="darkreader"]') as HTMLMetaElement | null;
+-    if (!oldMeta || oldMeta.content === INSTANCE_ID) {
+-        return;
+-    }
+-
+-    const lock = document.createElement('meta');
+-    lock.name = 'darkreader-lock';
+-    document.head.append(lock);
+-    queueMicrotask(() => {
+-        lock.remove();
+-        success();
+-    });
+ }
+ 
+ function disableConflictingPlugins() {
+@@ -866,27 +824,16 @@
+     isIFrame = iframe;
+ 
+     const ready = () => {
+-        const success = () => {
+-            disableConflictingPlugins();
+-            document.documentElement.setAttribute('data-darkreader-mode', 'dynamic');
+-            document.documentElement.setAttribute('data-darkreader-scheme', theme!.mode ? 'dark' : 'dimmed');
+-            createThemeAndWatchForUpdates();
+-        };
+-
+-        const failure = () => {
+-            removeDynamicTheme();
+-        };
+-
+         if (isDRLocked()) {
+-            removeNode(document.querySelector('.darkreader--fallback'));
+-        } else if (isAnotherDarkReaderInstanceActive()) {
+-            interceptOldScript({
+-                success,
+-                failure,
+-            });
+-        } else {
+-            success();
+-        }
++            removeNode(staticStyleMap.get(document)?.get('darkreader--fallback') ?? null);
++            return;
++        }
++        // A matching site meta tag does not identify another renderer instance.
++        ensureInstanceMarker();
++        disableConflictingPlugins();
++        writeRenderAttribute(document.documentElement, 'data-darkreader-mode', 'dynamic');
++        writeRenderAttribute(document.documentElement, 'data-darkreader-scheme', theme!.mode ? 'dark' : 'dimmed');
++        createThemeAndWatchForUpdates();
+     };
+ 
+     if (document.head) {
+@@ -918,7 +865,6 @@
+ 
+ function removeProxy() {
+     document.dispatchEvent(new CustomEvent('__darkreader__cleanUp'));
+-    removeNode(document.head.querySelector('.darkreader--proxy'));
+ }
+ 
+ const cleaners: Array<() => void> = [];
+@@ -954,20 +900,23 @@
+         return (docPiP.window?.document as Document) ?? null;
+     }
+ 
++    let fontStyle: HTMLStyleElement | null = null;
+     function injectFontCSS(fontCSS: string): void {
+         const pipDoc = getPipDoc();
+-        if (!pipDoc || pipDoc.querySelector('.darkreader--font-fix')) {
++        if (!pipDoc || fontStyle?.isConnected) {
+             return;
+         }
+         const style = pipDoc.createElement('style');
+         style.classList.add('darkreader');
+         style.classList.add('darkreader--font-fix');
+         style.textContent = fontCSS;
++        fontStyle = style;
+         (pipDoc.head || pipDoc.documentElement).appendChild(style);
+     }
+ 
+     function removeFontCSS(): void {
+-        getPipDoc()?.querySelector('.darkreader--font-fix')?.remove();
++        fontStyle?.remove();
++        fontStyle = null;
+     }
+ 
+     function onPiPEnter(): void {
+@@ -1003,36 +952,21 @@
+ }
+ 
+ export function removeDynamicTheme(): void {
+-    document.documentElement.removeAttribute(`data-darkreader-mode`);
+-    document.documentElement.removeAttribute(`data-darkreader-scheme`);
+     cleanDynamicThemeCache();
+-    removeNode(document.querySelector('.darkreader--fallback'));
+-    if (document.head) {
+-        const selectors = [
+-            '.darkreader--user-agent',
+-            '.darkreader--text',
+-            '.darkreader--invert',
+-            '.darkreader--inline',
+-            '.darkreader--override',
+-            '.darkreader--variables',
+-            '.darkreader--root-vars',
+-            'meta[name="darkreader"]',
+-        ];
+-
+-        restoreMetaThemeColor();
+-        selectors.forEach((selector) => removeNode(document.head.querySelector(selector)));
+-        staticStyleMap = new WeakMap();
+-        removeProxy();
+-    }
+-    shadowRootsWithOverrides.forEach((root) => {
+-        removeNode(root.querySelector('.darkreader--inline'));
+-        removeNode(root.querySelector('.darkreader--override'));
+-    });
++    shadowPositionObservers.forEach((observer) => observer.disconnect());
++    shadowPositionObservers.clear();
++    restoreMetaThemeColor();
++    restoreInlineChanges();
++    removeProxy();
++    removeNode(instanceMarker);
++    instanceMarker = null;
+     shadowRootsWithOverrides.clear();
+     forEach(styleManagers.keys(), (el) => removeManager(el));
+     loadingStyles.clear();
+     cleanLoadingLinks();
+-    forEach(document.querySelectorAll('.darkreader'), removeNode);
++    staticStyles.forEach(removeNode);
++    staticStyles.clear();
++    staticStyleMap = new WeakMap();
+     removeStyleContainer();
+ 
+     adoptedStyleManagers.forEach((manager) => manager.destroy());
+--- a/src/inject/dynamic-theme/injection.ts
++++ b/src/inject/dynamic-theme/injection.ts
+@@ -1,3 +1,5 @@
++import {registerVariablesSheet} from './palette';
++
+ const hostsBreakingOnStylePosition = [
+     'chat.google.com',
+     'gogoprivate.com',
+@@ -17,6 +19,44 @@
+ 
+ const stylesWaitingForBody = new Set<HTMLStyleElement | SVGStyleElement>();
+ let bodyObserver: MutationObserver | null = null;
++let styleContainer: HTMLElement | null = null;
++const awaySheets = new WeakMap<Element, CSSStyleSheet>();
++let observedBody: HTMLElement | null = null;
++
++function attachStyleContainer(container: HTMLElement, body: HTMLElement) {
++    const willMove = container.parentNode !== body || container.nextElementSibling !== null;
++    const changedStyles: HTMLStyleElement[] = [];
++    // Moving a style element can replace its CSSOM sheet, even within the same task.
++    for (const element of container.children) {
++        const style = element as HTMLStyleElement;
++        const previous = awaySheets.get(style);
++        if (previous && (willMove || previous !== style.sheet)) {
++            style.textContent = Array.from(previous.cssRules, (rule) => rule.cssText).join('');
++            changedStyles.push(style);
++        }
++    }
++    if (willMove) {
++        body.append(container);
++    }
++    for (const style of changedStyles) {
++        if (style.sheet) {
++            awaySheets.set(style, style.sheet);
++            if (style.classList.contains('darkreader--variables')) {
++                registerVariablesSheet(style.sheet);
++            }
++        }
++    }
++}
++
++function observeContainerPosition(body: HTMLElement) {
++    if (observedBody === body) {
++        return;
++    }
++    containerObserver.disconnect();
++    containerObserver.observe(document.documentElement, {childList: true});
++    containerObserver.observe(body, {childList: true});
++    observedBody = body;
++}
+ 
+ export function injectStyleAway(styleElement: HTMLStyleElement | SVGStyleElement) {
+     if (!document.body) {
+@@ -35,32 +75,28 @@
+         return;
+     }
+ 
+-    let container: HTMLElement | null = document.body.querySelector('.darkreader-style-container');
++    let container = styleContainer;
+     if (!container) {
+-        container = document.createElement('div');
++        container = styleContainer = document.createElement('div');
+         container.classList.add('darkreader');
+         container.classList.add('darkreader-style-container');
+         container.style.display = 'none';
+-        document.body.append(container);
+-
++        const ownedContainer = container;
+         containerObserver = new MutationObserver(() => {
+-            if (container?.nextElementSibling != null) {
+-                // Prevent clearing style overrides after container move
+-                (container.querySelectorAll('.darkreader--sync') as NodeListOf<HTMLStyleElement>).forEach((el) => {
+-                    if (el.sheet!.cssRules.length > 0) {
+-                        let cssText = '';
+-                        for (const rule of el.sheet!.cssRules) {
+-                            cssText += rule.cssText;
+-                        }
+-                        el.textContent = cssText;
+-                    }
+-                });
+-                document.body.append(container);
++            if (document.body) {
++                attachStyleContainer(ownedContainer, document.body);
++                observeContainerPosition(document.body);
+             }
+         });
+-        containerObserver.observe(document.body, {childList: true});
+     }
++    attachStyleContainer(container, document.body);
++    observeContainerPosition(document.body);
+     container.append(styleElement);
++    if (styleElement.sheet && (
++        styleElement.classList.contains('darkreader--sync') || styleElement.classList.contains('darkreader--variables')
++    )) {
++        awaySheets.set(styleElement, styleElement.sheet);
++    }
+ }
+ 
+ let containerObserver: MutationObserver;
+@@ -70,5 +106,7 @@
+     bodyObserver = null;
+     stylesWaitingForBody.clear();
+     containerObserver?.disconnect();
+-    document.querySelector('.darkreader-style-container')?.remove();
++    observedBody = null;
++    styleContainer?.remove();
++    styleContainer = null;
+ }
+--- a/src/inject/dynamic-theme/inline-style.ts
++++ b/src/inject/dynamic-theme/inline-style.ts
+@@ -159,7 +159,7 @@
+ }
+ 
+ const treeObservers = new Map<Node, {disconnect(): void}>();
+-const attrObservers = new Map<Node, MutationObserver>();
++const attrObservers = new Map<Node, {disconnect(): void}>();
+ 
+ let asyncCancelled = true;
+ 
+@@ -191,28 +191,32 @@
+ 
+     function discoverNodes(node: Node) {
+         getInlineStyleElements(node).forEach((el: HTMLElement) => {
+-            if (discoveredNodes.has(el)) {
++            if (discoveredNodes.has(el) && inlineStyleCache.has(el)) {
+                 return;
+             }
+             discoveredNodes.add(el);
+             elementStyleDidChange(el);
+         });
+         iterateShadowHosts(node, (n) => {
+-            if (discoveredNodes.has(n)) {
++            const root = n.shadowRoot!;
++            if (treeObservers.has(root)) {
+                 return;
+             }
+-            discoveredNodes.add(n);
+-            shadowRootDiscovered(n.shadowRoot!);
+-            deepWatchForInlineStyles(n.shadowRoot!, elementStyleDidChange, shadowRootDiscovered);
++            shadowRootDiscovered(root);
++            deepWatchForInlineStyles(root, elementStyleDidChange, shadowRootDiscovered);
+         });
+     }
+ 
+     const treeObserver = createOptimizedTreeObserver(root, {
+-        onMinorMutations: (_root, {additions}) => {
++        onMinorMutations: (_root, {additions, deletions}) => {
++            if (deletions.size > 0) {
++                restoreDetachedInlineChanges();
++            }
+             additions.forEach((added) => discoverNodes(added));
+             variablesStore.matchVariablesAndDependents();
+         },
+         onHugeMutations: () => {
++            restoreDetachedInlineChanges();
+             discoverNodes(root);
+             variablesStore.matchVariablesAndDependents();
+         },
+@@ -227,7 +231,10 @@
+     let cache: MutationRecord[] = [];
+     let timeoutId: ReturnType<typeof setTimeout> | null = null;
+ 
+-    const handleAttributeMutations = throttle((mutations: MutationRecord[]) => {
++    let pendingAttributes: MutationRecord[] = [];
++    const flushPendingAttributes = throttle(() => {
++        const mutations = pendingAttributes;
++        pendingAttributes = [];
+         const handledTargets = new Set<Node>();
+         mutations.forEach((m) => {
+             const target = m.target as HTMLElement;
+@@ -241,6 +248,11 @@
+         });
+         variablesStore.matchVariablesAndDependents();
+     });
++    function handleAttributeMutations(mutations: MutationRecord[]) {
++        pendingAttributes = mutations;
++        flushPendingAttributes();
++    }
++
+     const attrObserver = new MutationObserver((mutations) => {
+         if (timeoutId) {
+             cache.push(...mutations);
+@@ -273,10 +285,21 @@
+         attributeFilter: INLINE_STYLE_ATTRS.concat(overridesList.map(({dataAttr}) => dataAttr)),
+         subtree: true,
+     });
+-    attrObservers.set(root, attrObserver);
++    attrObservers.set(root, {
++        disconnect() {
++            attrObserver.disconnect();
++            flushPendingAttributes.cancel();
++            if (timeoutId !== null) {
++                clearTimeout(timeoutId);
++            }
++            pendingAttributes = [];
++            cache = [];
++        },
++    });
+ }
+ 
+ export function stopWatchingForInlineStyles(): void {
++    inlineGeneration++;
+     asyncCancelled = true;
+     treeObservers.forEach((o) => o.disconnect());
+     attrObservers.forEach((o) => o.disconnect());
+@@ -408,8 +431,98 @@
+     parentTeardownCounts = new WeakMap();
+ }
+ 
++let inlineGeneration = 0;
++const inlineRevisions = new WeakMap<Element, symbol>();
++const inlineChanges = new Map<Element, Map<string, () => void>>();
++let createdStyleAttributes = new WeakSet<HTMLElement>();
++
++function writeInlineChange<T>(element: Element, key: string, read: () => T, write: (value: T) => void, value: T, equal: (a: T, b: T) => boolean = Object.is) {
++    if (!element.isConnected) {
++        return;
++    }
++    restoreInlineChange(element, key);
++    const authored = read();
++    if (equal(authored, value)) {
++        return;
++    }
++    write(value);
++    const rendered = read();
++    let changes = inlineChanges.get(element);
++    if (!changes) {
++        changes = new Map();
++        inlineChanges.set(element, changes);
++    }
++    changes.set(key, () => {
++        if (equal(read(), rendered)) {
++            write(authored);
++        }
++    });
++}
++
++function restoreInlineChange(element: Element, key: string) {
++    const changes = inlineChanges.get(element);
++    changes?.get(key)?.();
++    changes?.delete(key);
++    if (changes?.size === 0) {
++        inlineChanges.delete(element);
++    }
++}
++
++export function writeRenderAttribute(element: Element, name: string, value: string): void {
++    writeInlineChange(element, name, () => element.getAttribute(name), (content) => {
++        if (content === null) {
++            element.removeAttribute(name);
++        } else {
++            element.setAttribute(name, content);
++        }
++    }, value);
++}
++
++function writeRenderProperty(element: HTMLElement, name: string, value: string) {
++    const style = element.style;
++    if (!element.hasAttribute('style')) {
++        createdStyleAttributes.add(element);
++    }
++    const read = () => ({value: style.getPropertyValue(name), priority: style.getPropertyPriority(name)});
++    writeInlineChange(element, name, read, (declaration) => {
++        if (declaration.value) {
++            style.setProperty(name, declaration.value, declaration.priority);
++        } else {
++            style.removeProperty(name);
++            if (createdStyleAttributes.has(element) && element.getAttribute('style') === '') {
++                element.removeAttribute('style');
++            }
++        }
++    }, {value, priority: read().priority}, (a, b) => a.value === b.value && a.priority === b.priority);
++}
++
++function restoreDetachedInlineChanges() {
++    treeObservers.forEach((observer, root) => {
++        if (!root.isConnected) {
++            observer.disconnect();
++            treeObservers.delete(root);
++            attrObservers.get(root)?.disconnect();
++            attrObservers.delete(root);
++        }
++    });
++    inlineChanges.forEach((changes, element) => {
++        if (!element.isConnected) {
++            changes.forEach((restore) => restore());
++            inlineChanges.delete(element);
++            inlineStyleCache.delete(element as HTMLElement);
++            inlineRevisions.delete(element);
++        }
++    });
++}
++
++export function restoreInlineChanges(): void {
++    inlineChanges.forEach((changes) => changes.forEach((restore) => restore()));
++    inlineChanges.clear();
++    createdStyleAttributes = new WeakSet();
++}
++
+ export function overrideInlineStyle(element: HTMLElement, theme: Theme, ignoreInlineSelectors: string[], ignoreImageSelectors: string[]): void {
+-    if (parentHadTeardown(element)) {
++    if (!element.isConnected || parentHadTeardown(element)) {
+         return;
+     }
+ 
+@@ -424,6 +537,10 @@
+     }
+ 
+     const unsetProps = new Set(Object.keys(overrides));
++    const generation = inlineGeneration;
++    const revision = Symbol();
++    inlineRevisions.set(element, revision);
++    const isCurrent = () => generation === inlineGeneration && element.isConnected && inlineRevisions.get(element) === revision;
+ 
+     function overrideValue(sourceAttr: string, sourceCSSProp: string, targetCSSProp: string, modifierCSSProp: string, srcVal: string, cssVal: string) {
+         const cachedStringValue = inlineStringValueCache.get(modifierCSSProp)?.get(cssVal);
+@@ -452,9 +569,9 @@
+             }
+ 
+             const {customProp, dataAttr} = overrides[targetCSSProp] ?? shorthandOverrides[targetCSSProp];
+-            element.style.setProperty(customProp, value);
++            writeRenderProperty(element, customProp, value);
+             if (!element.hasAttribute(dataAttr)) {
+-                element.setAttribute(dataAttr, '');
++                writeRenderAttribute(element, dataAttr, '');
+             }
+             trackInlineStyleTeardown(element);
+             unsetProps.delete(targetCSSProp);
+@@ -464,8 +581,11 @@
+             let prevDeclarations: ModifiedVarDeclaration[] = [];
+ 
+             function setProps(declarations: ModifiedVarDeclaration[]) {
++                if (!isCurrent()) {
++                    return;
++                }
+                 prevDeclarations.forEach(({property}) => {
+-                    element.style.removeProperty(property);
++                    restoreInlineChange(element, property);
+                 });
+                 declarations.forEach(({property, value}) => {
+                     if (!(value instanceof Promise)) {
+@@ -473,7 +593,7 @@
+                             setInlineStyleValue(element, sourceAttr, sourceCSSProp, property, srcVal, value);
+                             return;
+                         }
+-                        element.style.setProperty(property, value);
++                        writeRenderProperty(element, property, value);
+                     }
+                 });
+                 prevDeclarations = declarations;
+@@ -484,7 +604,16 @@
+         }
+ 
+         function setAsyncValue(promise: Promise<string | null>, sourceValue: string) {
++            const readAuthoredValue = () => sourceCSSProp ? element.style.getPropertyValue(sourceCSSProp) : element.getAttribute(sourceAttr);
++            const authoredValue = readAuthoredValue();
+             promise.then((value) => {
++                // Retry on reinsertion if the first generated value never reached the element.
++                if (generation === inlineGeneration && inlineRevisions.get(element) === revision && !element.isConnected) {
++                    inlineStyleCache.delete(element);
++                }
++                if (!isCurrent() || readAuthoredValue() !== authoredValue) {
++                    return;
++                }
+                 if (value && targetCSSProp === 'background' && value.startsWith('var(--darkreader-bg--')) {
+                     setStaticValue(value);
+                 }
+@@ -516,7 +645,8 @@
+     if (ignoreInlineSelectors.length > 0) {
+         if (shouldIgnoreInlineStyle(element, ignoreInlineSelectors)) {
+             unsetProps.forEach((cssProp) => {
+-                element.removeAttribute(overrides[cssProp].dataAttr);
++                restoreInlineChange(element, overrides[cssProp].dataAttr);
++                restoreInlineChange(element, overrides[cssProp].customProp);
+             });
+             return;
+         }
+@@ -535,13 +665,16 @@
+                 svgString = svgString.replaceAll('<style class="darkreader darkreader--sync" media="screen"></style>', '');
+                 const dataURL = `data:image/svg+xml;base64,${btoa(svgString)}`;
+                 getImageDetails(dataURL).then((details) => {
++                    if (generation !== inlineGeneration || !svg.isConnected) {
++                        return;
++                    }
+                     if (
+                         (details.isDark && details.isTransparent) ||
+                         (details.isLarge && details.isLight && !details.isTransparent)
+                     ) {
+-                        svg.setAttribute('data-darkreader-inline-invert', '');
++                        writeRenderAttribute(svg, 'data-darkreader-inline-invert', '');
+                     } else {
+-                        svg.removeAttribute('data-darkreader-inline-invert');
++                        restoreInlineChange(svg, 'data-darkreader-inline-invert');
+                     }
+                 });
+             };
+@@ -661,7 +794,7 @@
+                 if (overriddenProp === 'background-color' && element.hasAttribute('bgcolor')) {
+                     return;
+                 }
+-                element.style.setProperty(property, '');
++                restoreInlineChange(element, property);
+             }
+         }
+     });
+@@ -676,7 +809,8 @@
+     }
+ 
+     forEach(unsetProps, (cssProp) => {
+-        element.removeAttribute(overrides[cssProp].dataAttr);
++        restoreInlineChange(element, overrides[cssProp].dataAttr);
++        restoreInlineChange(element, overrides[cssProp].customProp);
+     });
+     inlineStyleCache.set(element, getInlineStyleCacheKey(element, theme));
+ }
+--- a/src/inject/dynamic-theme/meta-theme-color.ts
++++ b/src/inject/dynamic-theme/meta-theme-color.ts
+@@ -6,52 +6,75 @@
+ 
+ const metaThemeColorName = 'theme-color';
+ const metaThemeColorSelector = `meta[name="${metaThemeColorName}"]`;
+-let srcMetaThemeColor: string | null = null;
+-let observer: MutationObserver | null = null;
++interface ThemeColorWrite {
++    authored: string;
++    rendered: string;
++    observer: MutationObserver;
++}
++
++const writes = new Map<HTMLMetaElement, ThemeColorWrite>();
++let pendingAddition: MutationObserver | null = null;
+ 
+ function changeMetaThemeColor(meta: HTMLMetaElement, theme: Theme) {
+-    srcMetaThemeColor = srcMetaThemeColor || meta.content;
+-    const color = parseColorWithCache(srcMetaThemeColor);
++    let write = writes.get(meta);
++    // Drain site edits made in this task before a second enable or a disable.
++    // Discard our own record immediately after writing the replacement.
++    const authored = write?.observer.takeRecords().length ? meta.content : write?.authored ?? meta.content;
++    const color = parseColorWithCache(authored);
+     if (!color) {
++        if (write) {
++            write.authored = meta.content;
++        }
+         logWarn('Invalid meta color', color);
+         return;
+     }
+-    meta.content = modifyBackgroundColor(color, theme, false);
++    const rendered = modifyBackgroundColor(color, theme, false);
++    if (!write) {
++        const observer = new MutationObserver(() => {
++            const current = writes.get(meta);
++            if (current) {
++                current.authored = meta.content;
++            }
++        });
++        observer.observe(meta, {attributes: true, attributeFilter: ['content']});
++        write = {authored, rendered, observer};
++        writes.set(meta, write);
++    } else {
++        write.authored = authored;
++        write.rendered = rendered;
++    }
++    meta.content = rendered;
++    write.observer.takeRecords();
+ }
+ 
+ export function changeMetaThemeColorWhenAvailable(theme: Theme): void {
+-    const meta: HTMLMetaElement = document.querySelector(metaThemeColorSelector)!;
++    pendingAddition?.disconnect();
++    pendingAddition = null;
++    const meta = document.querySelector<HTMLMetaElement>(metaThemeColorSelector);
+     if (meta) {
+         changeMetaThemeColor(meta, theme);
+-    } else {
+-        if (observer) {
+-            observer.disconnect();
++        return;
++    }
++    pendingAddition = new MutationObserver(() => {
++        const addedMeta = document.querySelector<HTMLMetaElement>(metaThemeColorSelector);
++        if (addedMeta) {
++            pendingAddition?.disconnect();
++            pendingAddition = null;
++            changeMetaThemeColor(addedMeta, theme);
+         }
+-        observer = new MutationObserver((mutations) => {
+-            loop: for (let i = 0; i < mutations.length; i++) {
+-                const {addedNodes} = mutations[i];
+-                for (let j = 0; j < addedNodes.length; j++) {
+-                    const node = addedNodes[j];
+-                    if (node instanceof HTMLMetaElement && node.name === metaThemeColorName) {
+-                        observer!.disconnect();
+-                        observer = null;
+-                        changeMetaThemeColor(node, theme);
+-                        break loop;
+-                    }
+-                }
+-            }
+-        });
+-        observer.observe(document.head, {childList: true});
+-    }
++    });
++    pendingAddition.observe(document.head, {childList: true});
+ }
+ 
+ export function restoreMetaThemeColor(): void {
+-    if (observer) {
++    pendingAddition?.disconnect();
++    pendingAddition = null;
++    writes.forEach(({authored, rendered, observer}, meta) => {
++        const siteChanged = observer.takeRecords().length > 0;
+         observer.disconnect();
+-        observer = null;
+-    }
+-    const meta = document.querySelector(metaThemeColorSelector) as HTMLMetaElement;
+-    if (meta && srcMetaThemeColor) {
+-        meta.content = srcMetaThemeColor;
+-    }
++        if (!siteChanged && meta.isConnected && meta.content === rendered && authored !== rendered) {
++            meta.content = authored;
++        }
++    });
++    writes.clear();
+ }
+--- a/src/inject/dynamic-theme/style-manager.ts
++++ b/src/inject/dynamic-theme/style-manager.ts
+@@ -39,6 +39,8 @@
+     watch(): void;
+     restore(): void;
+ }
++
++export const ownedStyleNodes = new WeakSet<Node>();
+ 
+ export const STYLE_SELECTOR = 'style, link[rel*="stylesheet" i]:not([disabled])';
+ 
+@@ -93,7 +95,7 @@
+                 !shouldIgnoreCSSURL(element.href)
+             )
+         ) &&
+-        !element.classList.contains('darkreader') &&
++        !ownedStyleNodes.has(element) &&
+         !ignoredMedia.includes(element.media.toLowerCase()) &&
+         !element.classList.contains('stylus')
+     );
+@@ -119,7 +121,6 @@
+     return results;
+ }
+ 
+-const syncStyleSet = new WeakSet<HTMLStyleElement | SVGStyleElement>();
+ const corsCopies = new WeakMap<StyleElement, CSSStyleSheet>();
+ const corsCopiesTextLengths = new WeakMap<StyleElement, number>();
+ 
+@@ -134,15 +135,6 @@
+     const inMode = getStyleInjectionMode();
+ 
+     let syncStyle: HTMLStyleElement | SVGStyleElement | null = null;
+-
+-    if (inMode === 'next') {
+-        const prevStyles: HTMLStyleElement[] = [];
+-        let next: Element | null = element;
+-        while ((next = next.nextElementSibling) && next.matches('.darkreader')) {
+-            prevStyles.push(next as HTMLStyleElement);
+-        }
+-        syncStyle = prevStyles.find((el) => el.matches('.darkreader--sync') && !syncStyleSet.has(el)) || null;
+-    }
+ 
+     let syncStylePositionWatcher: ReturnType<typeof watchForNodePosition> | null = null;
+ 
+@@ -157,7 +149,11 @@
+             // Sometimes when <style> element text is too long, it
+             // may still be loading and contain @import later.
+             const cssText = (element.textContent ?? '').trim();
+-            createOrUpdateCORSCopy(cssText, location.href).then(update);
++            createOrUpdateCORSCopy(cssText, location.href).then(() => {
++                if (!cancelAsyncOperations) {
++                    update();
++                }
++            });
+         } else {
+             update();
+         }
+@@ -251,7 +247,7 @@
+         if (element.title) {
+             syncStyle.title = element.title;
+         }
+-        syncStyleSet.add(syncStyle);
++        ownedStyleNodes.add(syncStyle);
+     }
+ 
+     let isLoadingRules = false;
+@@ -332,6 +328,9 @@
+             // so need to load CSS text and insert it into style element
+             try {
+                 const fullCSSText = await replaceCSSImports(cssText, cssBasePath);
++                if (cancelAsyncOperations) {
++                    return;
++                }
+                 if (corsCopies.has(element)) {
+                     if ((corsCopiesTextLengths.get(element) ?? 0) < fullCSSText.length) {
+                         corsCopies.get(element)!.replaceSync(fullCSSText);
+@@ -368,7 +367,7 @@
+             getRulesAsync().then((results) => {
+                 isLoadingRules = false;
+                 loadingEnd();
+-                if (results) {
++                if (results && !cancelAsyncOperations) {
+                     update();
+                 }
+             }).catch((err) => {

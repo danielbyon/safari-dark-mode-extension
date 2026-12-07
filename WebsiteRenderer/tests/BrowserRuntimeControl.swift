@@ -1,0 +1,176 @@
+import AppKit
+import CoreFoundation
+import Foundation
+import WebKit
+
+final class BrowserRuntimeControl: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+    private var webView: WKWebView!
+    private var finished = false
+
+    func run() {
+        let packageRoot = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+        let bridge = read("main-world/inline-style-bridge.js", from: packageRoot)
+        let lease = read("src/inline-style-lease.mjs", from: packageRoot)
+        let effect = read("src/applied-effect.mjs", from: packageRoot)
+        let bootstrap = read("tests/browser-runtime-bootstrap.js", from: packageRoot)
+
+        let configuration = WKWebViewConfiguration()
+        let controller = WKUserContentController()
+        let isolatedWorld = WKContentWorld.world(name: "WebsiteRendererControl")
+        controller.add(self, contentWorld: isolatedWorld, name: "rendererControlReady")
+        controller.addUserScript(WKUserScript(
+            source: bridge,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true,
+            in: .page
+        ))
+        for source in [lease, effect, bootstrap] {
+            controller.addUserScript(WKUserScript(
+                source: source,
+                injectionTime: .atDocumentEnd,
+                forMainFrameOnly: true,
+                in: isolatedWorld
+            ))
+        }
+        configuration.userContentController = controller
+
+        webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 640, height: 480), configuration: configuration)
+        webView.navigationDelegate = self
+        NSApplication.shared.setActivationPolicy(.accessory)
+        webView.loadHTMLString(
+            """
+            <!doctype html>
+            <html><head><meta charset="utf-8"></head><body>
+              <p id="target" style="color: rgb(10, 20, 30) !important">Renderer control</p>
+              <p id="retained" style="color: rgb(10, 20, 30) !important">Detached owner control</p>
+            </body></html>
+            """,
+            baseURL: URL(string: "http://localhost/")
+        )
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
+            self?.finish("Timed out waiting for the WebKit control", code: 1)
+        }
+        NSApplication.shared.run()
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.name == "rendererControlReady" else { return }
+        guard let body = message.body as? [String: Any] else {
+            finish("Unexpected WebKit script message", code: 1)
+            return
+        }
+        if body["stage"] as? String == "bootstrap-started" {
+            return
+        }
+        guard body["ok"] as? Bool == true else {
+            let detail = (message.body as? [String: Any])?["error"] as? String ?? "renderer output did not become ready"
+            finish(detail, code: 1)
+            return
+        }
+        let action = """
+        (() => {
+          const root = document.documentElement;
+          const target = document.getElementById("target");
+          const style = target.style;
+          const property = "color";
+          const rendererValue = style.getPropertyValue(property);
+          const rendererPriority = style.getPropertyPriority(property);
+          style.setProperty(property, rendererValue, rendererPriority);
+          const synchronousOwner = target.getAttribute("data-inline-bridge-owner");
+          document.dispatchEvent(new Event("website-renderer-control-disable", {bubbles: true}));
+          const retained = document.getElementById("retained");
+          document.dispatchEvent(new Event("website-renderer-control-detached-start"));
+          retained.style.setProperty("color", "rgb(30, 40, 50)", "important");
+          retained.remove();
+          retained.style.setProperty("color", "rgb(70, 80, 90)", "important");
+          document.dispatchEvent(new Event("website-renderer-control-detached-reset"));
+          return JSON.stringify({
+            ready: root.dataset.rendererControlReady === "yes",
+            startupError: root.dataset.rendererControlError ?? null,
+            asyncOutputComplete: root.dataset.rendererAsyncOutputComplete === "true",
+            rendererOutputFeedback: root.dataset.rendererOutputFeedback,
+            generatedValue: rendererValue,
+            generatedPriority: rendererPriority,
+            synchronousOwner,
+            disabled: root.dataset.rendererControlDisabled === "true",
+            finalValue: style.getPropertyValue(property),
+            finalPriority: style.getPropertyPriority(property),
+            detachedOwner: retained.isConnected === false,
+            detachedLeaseDisposed: root.dataset.detachedLeaseDisposed === "true",
+            detachedValue: retained.style.getPropertyValue(property),
+            detachedPriority: retained.style.getPropertyPriority(property),
+          });
+        })()
+        """
+        webView.evaluateJavaScript(action) { [weak self] value, error in
+            guard let self else { return }
+            if let error {
+                self.finish("Page-world control failed: \(error)", code: 1)
+                return
+            }
+            guard let json = value as? String,
+                  let data = json.data(using: .utf8),
+                  let result = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else {
+                self.finish("WebKit returned no control result", code: 1)
+                return
+            }
+
+            let generatedValue = result["generatedValue"] as? String ?? ""
+            let generatedPriority = result["generatedPriority"] as? String ?? ""
+            let finalValue = result["finalValue"] as? String ?? ""
+            let finalPriority = result["finalPriority"] as? String ?? ""
+            let detachedValue = result["detachedValue"] as? String ?? ""
+            let detachedPriority = result["detachedPriority"] as? String ?? ""
+            let valid = (result["ready"] as? Bool == true) &&
+                (result["startupError"] is NSNull) &&
+                (result["asyncOutputComplete"] as? Bool == true) &&
+                !generatedValue.isEmpty && generatedValue != "red" &&
+                generatedValue == "rgb(100, 110, 120)" && generatedPriority == "important" &&
+                (result["synchronousOwner"] as? String == "target") &&
+                (result["disabled"] as? Bool == true) &&
+                (result["rendererOutputFeedback"] as? String == "0") &&
+                generatedValue == finalValue && generatedPriority == finalPriority &&
+                (result["detachedOwner"] as? Bool == true) &&
+                (result["detachedLeaseDisposed"] as? Bool == true) &&
+                detachedValue == "rgb(70, 80, 90)" && detachedPriority == "important"
+            let output = (try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]))
+                .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+            self.finish(output, code: valid ? 0 : 1)
+        }
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        finish("WebKit content process terminated", code: 1)
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        finish("WebKit navigation failed: \(error)", code: 1)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        finish("WebKit navigation failed: \(error)", code: 1)
+    }
+
+    private func read(_ path: String, from root: URL) -> String {
+        do {
+            return try String(contentsOf: root.appendingPathComponent(path), encoding: .utf8)
+        } catch {
+            finish("Could not read \(path): \(error)", code: 1)
+            return ""
+        }
+    }
+
+    private func finish(_ message: String, code: Int32) {
+        guard !finished else { return }
+        finished = true
+        print(message)
+        NSApplication.shared.stop(nil)
+        CFRunLoopStop(CFRunLoopGetMain())
+        if code != 0 {
+            exit(code)
+        }
+    }
+}
+
+BrowserRuntimeControl().run()
