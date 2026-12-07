@@ -45,6 +45,12 @@
             isEnabled() {
                 return enabled;
             },
+        outputOwnership: {
+            isOwnedNode: () => false,
+            ownsAttribute: () => false,
+            ownsStyleProperty: (element, propertyName) => element === target && propertyName === "color",
+            clear() {},
+        },
         };
         const effect = globalThis.WebsiteRenderer.createAppliedEffect({
             document,
@@ -61,6 +67,9 @@
             detachedLease = globalThis.WebsiteRenderer.createInlineStyleLease({
                 document,
                 isCurrent: () => true,
+            outputOwnership: {
+                ownsStyleProperty: (element, propertyName) => element === retained && propertyName === "color",
+            },
             });
         }, {once: true});
         document.addEventListener("website-renderer-control-detached-reset", () => {

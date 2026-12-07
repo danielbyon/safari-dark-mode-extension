@@ -15,14 +15,16 @@ function isElement(value) {
 
 /**
  * Tracks page-authored inline declaration changes for one renderer lifetime.
- * The main-world bridge sends synchronous, composed hints after successful
- * CSSOM calls. This lease keeps owner references weak and restores the latest
- * declarations after renderer cleanup, including owners later detached from
- * the document.
+ * The main-world bridge sends synchronous, composed notifications after
+ * successful CSSOM calls. The lease keeps owner references weak and restores
+ * the latest declarations after renderer cleanup, including owners later
+ * detached from the document. `outputOwnership.ownsStyleProperty` supplies
+ * the ownership check for each declaration the renderer may restore.
  *
- * @param {{document: Document, isCurrent?: () => boolean}} options
+ * @param {{document: Document, isCurrent?: () => boolean,
+ *   outputOwnership?: {ownsStyleProperty?: (element: HTMLElement, name: string) => boolean}}} options
  */
-function createInlineStyleLease({document, isCurrent = () => true}) {
+function createInlineStyleLease({document, isCurrent = () => true, outputOwnership}) {
     if (!document?.addEventListener || typeof WeakRef !== "function") {
         throw new TypeError("An active document and WeakRef support are required");
     }
@@ -36,7 +38,11 @@ function createInlineStyleLease({document, isCurrent = () => true}) {
     function recordFor(element) {
         let record = recordsByElement.get(element);
         if (!record) {
-            record = {owner: new WeakRef(element), declarations: new Map()};
+                record = {
+                    owner: new WeakRef(element),
+                    declarations: new Map(),
+                    styleAttributePresent: element.hasAttribute("style"),
+                };
             recordsByElement.set(element, record);
             records.add(record);
         }
@@ -45,6 +51,10 @@ function createInlineStyleLease({document, isCurrent = () => true}) {
             element.addEventListener(CHANGE_EVENT, onChange, true);
         }
         return record;
+    }
+
+    function ownsStyleProperty(element, propertyName) {
+        return outputOwnership?.ownsStyleProperty?.(element, propertyName) === true;
     }
 
     function saveProperty(element, record, propertyName) {
@@ -60,18 +70,17 @@ function createInlineStyleLease({document, isCurrent = () => true}) {
         }
     }
 
-    function saveAll(element, record) {
+    function saveAffected(element, record) {
         const style = element.style;
-        const current = new Set();
+        const affected = new Set(record.declarations.keys());
         for (let index = 0; index < style.length; index++) {
             const propertyName = style.item(index);
-            current.add(propertyName);
-            saveProperty(element, record, propertyName);
-        }
-        for (const propertyName of record.declarations.keys()) {
-            if (!current.has(propertyName)) {
-                record.declarations.set(propertyName, {value: null, priority: ""});
+            if (ownsStyleProperty(element, propertyName)) {
+                affected.add(propertyName);
             }
+        }
+        for (const propertyName of affected) {
+            saveProperty(element, record, propertyName);
         }
     }
 
@@ -81,12 +90,25 @@ function createInlineStyleLease({document, isCurrent = () => true}) {
             return;
         }
         handledEvents.add(event);
-        const record = recordFor(owner);
         const propertyName = event.detail?.propertyName;
         if (typeof propertyName === "string" && propertyName.length > 0) {
+            const existing = recordsByElement.get(owner);
+            if (!ownsStyleProperty(owner, propertyName) && !existing?.declarations.has(propertyName)) {
+                return;
+            }
+            const record = recordFor(owner);
+            record.styleAttributePresent = owner.hasAttribute("style");
             saveProperty(owner, record, propertyName);
         } else if (propertyName === null) {
-            saveAll(owner, record);
+            const existing = recordsByElement.get(owner);
+            const hasOwnedDeclaration = Array.from({length: owner.style.length}, (_, index) => owner.style.item(index))
+                .some((name) => ownsStyleProperty(owner, name));
+            if (!hasOwnedDeclaration && !existing?.declarations.size) {
+                return;
+            }
+            const record = recordFor(owner);
+            record.styleAttributePresent = owner.hasAttribute("style");
+            saveAffected(owner, record);
         }
     }
 
@@ -104,15 +126,26 @@ function createInlineStyleLease({document, isCurrent = () => true}) {
                 }
                 for (const [propertyName, saved] of record.declarations) {
                     try {
+                    const value = element.style.getPropertyValue(propertyName);
+                    const priority = element.style.getPropertyPriority(propertyName);
+                    if (value !== (saved.value ?? "") || priority !== saved.priority) {
                         if (saved.value === null) {
                             element.style.removeProperty(propertyName);
                         } else {
                             element.style.setProperty(propertyName, saved.value, saved.priority);
                         }
+                        }
                     } catch (error) {
                         failure ??= error;
                     }
                 }
+            if (!record.styleAttributePresent && element.style.length === 0 && element.hasAttribute("style")) {
+                try {
+                    element.removeAttribute("style");
+                } catch (error) {
+                    failure ??= error;
+                }
+            }
             }
             if (failure) {
                 throw failure;

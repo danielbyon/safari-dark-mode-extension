@@ -2,21 +2,14 @@ import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 import test from "node:test";
 import {JSDOM} from "jsdom";
+import "../src/inline-style-lease.mjs";
+import "../src/applied-effect.mjs";
 import {readAdaptedRenderer} from "../scripts/adapted-renderer.mjs";
 
+const {createAppliedEffect} = globalThis.WebsiteRenderer;
 const renderer = process.env.RENDERER_UNDER_TEST
     ? await readFile(process.env.RENDERER_UNDER_TEST, "utf8")
     : (await readAdaptedRenderer()).toString("utf8");
-
-function activateStylesheetProxy(window) {
-    const start = renderer.indexOf("    const adoptedSheetsSourceProxies = new WeakMap();");
-    const functionStart = renderer.indexOf("    function injectProxy(", start);
-    const end = renderer.indexOf("\n    }", functionStart);
-    if (start < 0 || functionStart <= start || end <= functionStart) {
-        throw new Error("This integration test requires the candidate stylesheet proxy.");
-    }
-    window.eval(`${renderer.slice(start, end + "\n    }".length)}\ninjectProxy(true, true);`);
-}
 
 function page(t, head = "", body = "", url = "http://localhost/fixture-csp.html") {
     const window = new JSDOM(`<!doctype html><html><head>${head}</head><body>${body}</body></html>`, {
@@ -275,16 +268,20 @@ test("refreshes ordinary sheets after nested CSSOM insertion and deletion", asyn
         .join("\n");
 
     renderer.enable();
-    activateStylesheetProxy(window);
+    assert.equal(typeof renderer.refreshStylesheets, "function");
+    renderer.refreshStylesheets([sheet]);
     await frame(window);
     assert.match(generatedProbeRules(), /var\(--darkreader-text-123456/);
     nested.insertRule(".probe { background-color: #aabbcc; }", 0);
+    renderer.refreshStylesheets([sheet]);
     await frame(window);
     assert.match(generatedProbeRules(), /background-color/);
 
     nested.deleteRule(0);
+    renderer.refreshStylesheets([sheet]);
     await frame(window);
     assert.doesNotMatch(generatedProbeRules(), /background-color/);
+    assert.equal(sheet.cssRules[0].cssRules.length, 1);
     renderer.disable();
 });
 
@@ -302,18 +299,63 @@ test("refreshes adopted sheets after nested CSSOM insertion and deletion", async
         .join("\n");
 
     renderer.enable();
-    activateStylesheetProxy(window);
-    document.adoptedStyleSheets = [...document.adoptedStyleSheets];
+    assert.equal(typeof renderer.refreshStylesheets, "function");
+    renderer.refreshStylesheets([sheet]);
     await frame(window);
     assert.match(generatedProbeRules(), /var\(--darkreader-text-123456/);
     nested.insertRule(".probe { background-color: #aabbcc; }", 0);
+    renderer.refreshStylesheets([sheet]);
     await frame(window);
     assert.match(generatedProbeRules(), /background-color/);
 
     nested.deleteRule(0);
+    renderer.refreshStylesheets([sheet]);
     await frame(window);
     assert.doesNotMatch(generatedProbeRules(), /background-color/);
+    assert.equal(sheet.cssRules[0].cssRules.length, 1);
     renderer.disable();
+});
+
+test("output suspension exposes authored appearance and restores renderer output", (t) => {
+    const {document, renderer, window} = page(
+        t,
+        "<style id='website'>.probe { color: rgb(20, 30, 40); }</style>",
+        "<p class='probe' style='background-color: rgb(250, 250, 250)'>Example</p>",
+    );
+    const websiteStyle = document.getElementById("website");
+    const websiteSheet = websiteStyle.sheet;
+    const authoredRules = [...websiteSheet.cssRules].map((rule) => rule.cssText);
+    const target = document.querySelector(".probe");
+    const marker = "data-darkreader-inline-bgcolor";
+    const inlineProperty = "--darkreader-inline-bgcolor";
+    const baselineColor = window.getComputedStyle(target).color;
+    const effect = createAppliedEffect({document, renderer, isCurrent: () => true});
+    const generatedNodes = () => [...document.querySelectorAll("*")].filter((node) =>
+        renderer.outputOwnership.isOwnedNode(node));
+    const transformedColor = window.getComputedStyle(target).color;
+
+    assert.notEqual(transformedColor, baselineColor);
+    assert.ok(generatedNodes().length > 0);
+    assert.equal(target.hasAttribute(marker), true);
+
+    let suspendedColor;
+    assert.equal(effect.withOutputSuspended(() => {
+        suspendedColor = window.getComputedStyle(target).color;
+        assert.deepEqual(generatedNodes(), []);
+        assert.equal(target.hasAttribute(marker), false);
+        assert.equal(target.style.getPropertyValue(inlineProperty), "");
+        return "measured";
+    }), "measured");
+
+    assert.equal(suspendedColor, baselineColor);
+    assert.notEqual(window.getComputedStyle(target).color, baselineColor);
+    assert.ok(generatedNodes().length > 0);
+    assert.equal(target.hasAttribute(marker), true);
+    assert.equal(target.style.getPropertyValue(inlineProperty) !== "", true);
+    assert.equal(document.getElementById("website"), websiteStyle);
+    assert.equal(websiteStyle.sheet, websiteSheet);
+    assert.deepEqual([...websiteSheet.cssRules].map((rule) => rule.cssText), authoredRules);
+    effect.dispose();
 });
 
 test("restores a detached site element, then renders it again on reinsertion", async (t) => {

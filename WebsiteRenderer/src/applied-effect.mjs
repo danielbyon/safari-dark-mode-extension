@@ -1,5 +1,7 @@
 const OUTPUT_SUSPEND_EVENT = "website-renderer-output-suspend";
 const OUTPUT_RESUME_EVENT = "website-renderer-output-resume";
+const OUTPUT_WRITE_START_EVENT = "website-renderer-output-write-start";
+const OUTPUT_WRITE_STOP_EVENT = "website-renderer-output-write-stop";
 
 function emit(document, type) {
     const EventConstructor = document.defaultView?.Event;
@@ -8,8 +10,30 @@ function emit(document, type) {
     }
 }
 
-function isRendererNode(node) {
-    return node?.nodeType === 1 && (node.matches?.(".darkreader") || node.closest?.(".darkreader"));
+function runRendererOperation(document, operation) {
+    let result;
+    let failure;
+    try {
+        emit(document, OUTPUT_WRITE_START_EVENT);
+    } catch (error) {
+        failure = error;
+    }
+    try {
+        if (!failure) {
+            result = operation();
+        }
+    } catch (error) {
+        failure ??= error;
+    }
+    try {
+        emit(document, OUTPUT_WRITE_STOP_EVENT);
+    } catch (error) {
+        failure ??= error;
+    }
+    if (failure) {
+        throw failure;
+    }
+    return result;
 }
 
 function changedStyleProperties(document, target, previousText) {
@@ -23,41 +47,56 @@ function changedStyleProperties(document, target, previousText) {
         previous.getPropertyPriority(name) !== current.getPropertyPriority(name));
 }
 
-function isRendererOutputMutation(document, record) {
-    if (isRendererNode(record.target)) {
+function isRendererOutputMutation(document, record, ownership) {
+    if (ownership?.isOwnedNode?.(record.target)) {
         return true;
     }
     if (record.type === "attributes") {
-        if (record.attributeName?.startsWith("data-darkreader-")) {
-            return true;
-        }
         if (record.attributeName === "style" && record.target?.nodeType === 1) {
             const changed = changedStyleProperties(document, record.target, record.oldValue);
-            return changed.length === 0 || changed.every((name) => name.startsWith("--darkreader-"));
+            return changed.length > 0 && changed.every((name) => ownership?.ownsStyleProperty?.(record.target, name));
         }
+        return ownership?.ownsAttribute?.(record.target, record.attributeName) === true;
     }
     if (record.type === "childList") {
         const changed = [...record.addedNodes, ...record.removedNodes];
-        return changed.length > 0 && changed.every(isRendererNode);
+        return changed.length > 0 && changed.every((node) => ownership?.isOwnedNode?.(node) === true);
     }
-    return record.type === "characterData" && isRendererNode(record.target.parentElement);
+    return record.type === "characterData" && ownership?.isOwnedNode?.(record.target) === true;
 }
 
 function observeOptions() {
     return {attributes: true, attributeOldValue: true, childList: true, characterData: true, subtree: true};
 }
 
+function readWebsiteSynchronously(readWebsite) {
+    const result = readWebsite();
+    if (result !== null && (typeof result === "object" || typeof result === "function") &&
+        typeof result.then === "function") {
+        throw new TypeError("The website read must be synchronous");
+    }
+    return result;
+}
+
 /**
- * Owns one renderer effect and its observation lifetime. The owner must call
- * `dispose()` when policy revision or generation, document or receiver
- * identity, preview identity, finite access deadlines, or renderer config
- * changes. `isCurrent` guards work when callbacks run; it does not subscribe
- * to those changes. A matching `render` decision alone does not keep an old
- * effect valid.
+ * Owns one renderer effect and its observation lifetime. The caller keeps the
+ * effect only while policy revision and generation, document and receiver,
+ * preview identity, access deadline, and renderer config remain current.
+ * `isCurrent` checks authority when work runs; the caller disposes the effect
+ * when any listed lifetime value changes. `withOutputSuspended` disables
+ * renderer output around one synchronous website read and resumes it while
+ * authority remains current. `refresh` sends selected stylesheets to the
+ * renderer's incremental refresh API. An empty selection refreshes all sheets.
  *
- * @param {{document: Document, renderer: {enable: (...args: unknown[]) => unknown, disable: () => unknown},
+ * @param {{document: Document, renderer: {
+ *   enable: (...args: unknown[]) => unknown, disable: () => unknown,
+ *   refreshStylesheets?: (sheets: CSSStyleSheet[]) => unknown,
+ *   outputOwnership?: {isOwnedNode?: (node: Node) => boolean, ownsAttribute?: (node: Element, name: string) => boolean,
+ *     ownsStyleProperty?: (node: HTMLElement, name: string) => boolean, clear?: () => void}},
  *   enableArguments?: unknown[], isCurrent: () => boolean, onMutation?: (records: MutationRecord[]) => void,
  *   inlineStyles?: ReturnType<typeof createInlineStyleLease>}} options
+ * @returns {{refresh: (sheets?: Iterable<CSSStyleSheet>) => boolean,
+ *   withOutputSuspended: <T>(readWebsite: () => T) => T | false, dispose: () => void}}
  */
 function createAppliedEffect({
     document,
@@ -79,7 +118,7 @@ function createAppliedEffect({
     }
 
     const activeInlineStyles = inlineStyles ??
-        globalThis.WebsiteRenderer.createInlineStyleLease({document, isCurrent});
+        globalThis.WebsiteRenderer.createInlineStyleLease({document, isCurrent, outputOwnership: renderer.outputOwnership});
     if (!isCurrent()) {
         activeInlineStyles.dispose();
         return {refresh: () => false, dispose() {}};
@@ -89,7 +128,11 @@ function createAppliedEffect({
     let state = "active";
     let generation = 0;
     let suspensionDepth = 0;
+    let rendererOperationDepth = 0;
     let refreshQueued = false;
+    let refreshAllQueued = false;
+    let queuedSheets = new Set();
+    let refreshFlushScheduled = false;
     const observer = MutationObserverConstructor ? new MutationObserverConstructor((records) => {
         if (state !== "active") {
             return;
@@ -98,72 +141,133 @@ function createAppliedEffect({
             dispose();
             return;
         }
-        const websiteRecords = records.filter((record) => !isRendererOutputMutation(document, record));
+        const websiteRecords = records.filter((record) => !isRendererOutputMutation(
+            document,
+            record,
+            renderer.outputOwnership,
+        ));
         if (websiteRecords.length > 0) {
             onMutation?.(websiteRecords);
         }
     }) : null;
     observer?.observe(document, observeOptions());
 
-    function queueRefresh() {
-        if (refreshQueued || state !== "active") {
+    function queueRefresh(sheets) {
+        if (state !== "active") {
             return;
         }
         refreshQueued = true;
+        const requested = Array.from(sheets ?? []);
+        if (requested.length === 0) {
+            refreshAllQueued = true;
+            queuedSheets.clear();
+        } else if (!refreshAllQueued) {
+            requested.forEach((sheet) => queuedSheets.add(sheet));
+        }
+        if (refreshFlushScheduled) {
+            return;
+        }
+        refreshFlushScheduled = true;
         const scheduledGeneration = generation;
         queueMicrotask(() => {
+            refreshFlushScheduled = false;
+            if (!refreshQueued) {
+                return;
+            }
+            const selectedSheets = refreshAllQueued ? [] : [...queuedSheets];
             refreshQueued = false;
+            refreshAllQueued = false;
+            queuedSheets = new Set();
             if (state === "active" && generation === scheduledGeneration) {
-                refresh();
+                refresh(selectedSheets);
             }
         });
     }
 
-    function runWithOutputSuspended(operation) {
+    function withOutputSuspended(readWebsite) {
+        if (typeof readWebsite !== "function") {
+            throw new TypeError("A synchronous website read is required");
+        }
+        if (state !== "active") {
+            return false;
+        }
+        if (suspensionDepth > 0) {
+            if (!isCurrent()) {
+                dispose();
+                return false;
+            }
+            return readWebsiteSynchronously(readWebsite);
+        }
+        if (!isCurrent()) {
+            dispose();
+            return false;
+        }
+
         const entryGeneration = generation;
-        const outermost = suspensionDepth === 0;
-        let result = false;
+        let result;
+        let disableAttempted = false;
+        let disableSucceeded = false;
         const failures = [];
         suspensionDepth++;
         try {
-            if (outermost) {
-                emit(document, OUTPUT_SUSPEND_EVENT);
-            }
-            if (state !== "active" || generation !== entryGeneration) {
-                result = false;
-            } else if (!isCurrent()) {
-                dispose();
-            } else {
-                result = operation();
-            }
+            emit(document, OUTPUT_SUSPEND_EVENT);
         } catch (error) {
             failures.push(error);
         }
-        try {
-            observer?.takeRecords();
-        } catch (error) {
-            failures.push(error);
-        }
-        suspensionDepth--;
+
         if (state === "active" && generation === entryGeneration) {
             try {
                 if (!isCurrent()) {
                     dispose();
+                } else {
+                    disableAttempted = true;
+                    runRendererOperation(document, () => renderer.disable());
+                    disableSucceeded = true;
                 }
             } catch (error) {
                 failures.push(error);
             }
-            if (state === "active" && generation === entryGeneration && outermost && suspensionDepth === 0) {
-                try {
-                    emit(document, OUTPUT_RESUME_EVENT);
-                } catch (error) {
-                    failures.push(error);
+        }
+
+        if (disableSucceeded && state === "active" && generation === entryGeneration) {
+            try {
+                if (!isCurrent()) {
+                    dispose();
+                } else {
+                    result = readWebsiteSynchronously(readWebsite);
                 }
-                if (refreshQueued) {
-                    refreshQueued = false;
-                    queueRefresh();
+            } catch (error) {
+                failures.push(error);
+            }
+        }
+
+        if (state === "active" && generation === entryGeneration) {
+            try {
+                if (!isCurrent()) {
+                    dispose();
+                } else if (disableAttempted) {
+                    runRendererOperation(document, () => renderer.enable(...enableArguments));
+                }
+            } catch (error) {
+                failures.push(error);
+                try {
+                    dispose();
+                } catch (cleanupError) {
+                    failures.push(cleanupError);
                 }
             }
+        }
+
+        if (state === "active" && generation === entryGeneration) {
+            try {
+                emit(document, OUTPUT_RESUME_EVENT);
+            } catch (error) {
+                failures.push(error);
+            }
+        }
+        suspensionDepth--;
+        if (refreshQueued && state === "active") {
+            queueRefresh(queuedSheets);
         }
         if (failures.length > 0) {
             throw failures[0];
@@ -171,7 +275,7 @@ function createAppliedEffect({
         return result;
     }
 
-    function refresh() {
+    function refresh(sheets = []) {
         if (state !== "active") {
             return false;
         }
@@ -179,11 +283,19 @@ function createAppliedEffect({
             dispose();
             return false;
         }
-        if (suspensionDepth > 0) {
-            refreshQueued = true;
+        if (typeof renderer.refreshStylesheets !== "function") {
+            throw new TypeError("The renderer does not expose incremental stylesheet refresh");
+        }
+        if (suspensionDepth > 0 || rendererOperationDepth > 0) {
+            queueRefresh(sheets);
             return false;
         }
-        runWithOutputSuspended(() => renderer.enable(...enableArguments));
+        rendererOperationDepth++;
+        try {
+            runRendererOperation(document, () => renderer.refreshStylesheets(Array.from(sheets ?? [])));
+        } finally {
+            rendererOperationDepth--;
+        }
         return state === "active";
     }
 
@@ -194,6 +306,8 @@ function createAppliedEffect({
         state = "disposing";
         generation++;
         refreshQueued = false;
+        refreshAllQueued = false;
+        queuedSheets.clear();
         const outermost = suspensionDepth === 0;
         if (outermost) {
             suspensionDepth++;
@@ -210,9 +324,10 @@ function createAppliedEffect({
             attempt(() => emit(document, OUTPUT_SUSPEND_EVENT));
         }
         attempt(() => observer?.disconnect());
-        attempt(() => renderer.disable());
+        attempt(() => runRendererOperation(document, () => renderer.disable()));
         attempt(() => activeInlineStyles.restoreLatest());
         attempt(() => activeInlineStyles.dispose());
+        attempt(() => renderer.outputOwnership?.clear?.());
         state = "disposed";
         if (outermost) {
             suspensionDepth--;
@@ -223,7 +338,7 @@ function createAppliedEffect({
     }
 
     try {
-        runWithOutputSuspended(() => renderer.enable(...enableArguments));
+        runRendererOperation(document, () => renderer.enable(...enableArguments));
     } catch (error) {
         try {
             dispose();
@@ -233,7 +348,7 @@ function createAppliedEffect({
         throw error;
     }
 
-    return {refresh, dispose};
+    return {refresh, withOutputSuspended, dispose};
 }
 
 globalThis.WebsiteRenderer ??= {};

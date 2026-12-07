@@ -7,11 +7,10 @@ import {readAdaptedRenderer} from "../scripts/adapted-renderer.mjs";
 const bundle = process.env.RENDERER_UNDER_TEST
     ? await readFile(process.env.RENDERER_UNDER_TEST, "utf8")
     : (await readAdaptedRenderer({proxyRestoration: true})).toString("utf8");
-const start = bundle.indexOf("    const adoptedSheetsSourceProxies = new WeakMap();");
-const functionStart = bundle.indexOf("    function injectProxy(", start);
+const functionStart = bundle.indexOf("function injectProxy(");
 const end = bundle.indexOf("\n    }", functionStart);
-assert.ok(start >= 0 && functionStart > start && end > functionStart);
-const proxy = bundle.slice(start, end + "\n    }".length);
+assert.ok(functionStart >= 0 && end > functionStart);
+const proxy = bundle.slice(functionStart, end + "\n    }".length);
 
 function page() {
     const scope = vm.createContext({
@@ -253,6 +252,7 @@ test("replace returns the native promise and leaves its rejection observable", a
     const run = page();
     assert.equal(await run(`
         (async () => {
+            const nativeReplace = CSSStyleSheet.prototype.replace;
             injectProxy(true, true);
             const failure = new Error("site replacement failed");
             const nativePromise = Promise.reject(failure);
@@ -265,7 +265,8 @@ test("replace returns the native promise and leaves its rejection observable", a
             } catch (error) {
                 observed = error;
             }
-            return returned === nativePromise && observed === failure;
+            return CSSStyleSheet.prototype.replace === nativeReplace &&
+                returned === nativePromise && observed === failure;
         })();
     `), true);
 });

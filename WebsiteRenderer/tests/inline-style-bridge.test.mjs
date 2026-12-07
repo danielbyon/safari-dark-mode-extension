@@ -6,6 +6,8 @@ import {loadRuntime} from "./runtime-helpers.mjs";
 const changeEvent = "website-renderer-inline-style-change";
 const startEvent = "website-renderer-inline-style-start";
 const stopEvent = "website-renderer-inline-style-stop";
+const outputWriteStartEvent = "website-renderer-output-write-start";
+const outputWriteStopEvent = "website-renderer-output-write-stop";
 let importId = 0;
 
 async function page(t) {
@@ -43,7 +45,11 @@ test("a retained detached owner keeps its latest authored inline value for resto
         window.CSSStyleDeclaration.prototype,
         "setProperty",
     ).value;
-    const lease = createInlineStyleLease({document: window.document, isCurrent: () => true});
+    const lease = createInlineStyleLease({
+        document: window.document,
+        isCurrent: () => true,
+        outputOwnership: {ownsStyleProperty: (element, name) => element === target && name === "color"},
+    });
 
     target.style.setProperty("color", "rgb(10, 20, 30)", "important");
     target.remove();
@@ -75,6 +81,10 @@ test("disable preserves an exact website write and removes untouched renderer ou
                 target.style.removeProperty(authoredProperty);
                 target.style.removeProperty(untouchedProperty);
             },
+            outputOwnership: {
+                ownsStyleProperty: (element, name) => element === target &&
+                    (name === authoredProperty || name === untouchedProperty),
+            },
         },
         isCurrent: () => true,
     });
@@ -103,7 +113,11 @@ test("a shadow-root owner stays tracked after its latest write detaches it", asy
     ).value;
     root.append(target);
     window.document.body.append(host);
-    const lease = createInlineStyleLease({document: window.document, isCurrent: () => true});
+    const lease = createInlineStyleLease({
+        document: window.document,
+        isCurrent: () => true,
+        outputOwnership: {ownsStyleProperty: (element, name) => element === target && name === "color"},
+    });
 
     target.style.setProperty("color", "rgb(10, 20, 30)", "important");
     target.remove();
@@ -161,7 +175,7 @@ test("a native failure is propagated without an inline-style hint", async (t) =>
     window.document.dispatchEvent(new window.Event(stopEvent));
 });
 
-test("output suspension filters renderer variables and keeps website writes visible", async (t) => {
+test("renderer writes are suppressed while website writes remain visible", async (t) => {
     const window = await page(t);
     const target = window.document.getElementById("target");
     const details = [];
@@ -170,11 +184,19 @@ test("output suspension filters renderer variables and keeps website writes visi
     window.document.dispatchEvent(new window.Event("website-renderer-output-suspend"));
 
     target.style.setProperty("--darkreader-inline-color", "rgb(100, 110, 120)", "important");
+    window.document.dispatchEvent(new window.Event(outputWriteStartEvent));
+    target.style.setProperty("--darkreader-inline-color", "rgb(80, 90, 100)", "important");
+    window.document.dispatchEvent(new window.Event(outputWriteStopEvent));
     target.style.setProperty("color", "rgb(20, 30, 40)", "important");
 
-    assert.deepEqual(details, [{action: "setProperty", propertyName: "color"}]);
+    assert.deepEqual(details, [
+        {action: "setProperty", propertyName: "--darkreader-inline-color"},
+        {action: "setProperty", propertyName: "color"},
+    ]);
     window.document.dispatchEvent(new window.Event("website-renderer-output-resume"));
+    window.document.dispatchEvent(new window.Event(outputWriteStartEvent));
     target.style.setProperty("--darkreader-inline-color", "rgb(80, 90, 100)", "important");
+    window.document.dispatchEvent(new window.Event(outputWriteStopEvent));
     assert.equal(details.length, 2);
     window.document.dispatchEvent(new window.Event(stopEvent));
 });
@@ -202,6 +224,48 @@ test("direct property setters and cssText replacement send declaration hints", a
     window.document.dispatchEvent(new window.Event(stopEvent));
 });
 
+test("style attribute wrappers coerce each name only once", async (t) => {
+    const window = await page(t);
+    const target = window.document.getElementById("target");
+    const details = [];
+    target.addEventListener(changeEvent, (event) => details.push({...event.detail}));
+    window.document.dispatchEvent(new window.Event(startEvent));
+
+    function changingName() {
+        let conversions = 0;
+        return {
+            [Symbol.toPrimitive]() {
+                conversions += 1;
+                return conversions === 1 ? "style" : "class";
+            },
+            conversions: () => conversions,
+        };
+    }
+
+    const setName = changingName();
+    target.setAttribute(setName, "color: red");
+    assert.equal(setName.conversions(), 1);
+    assert.equal(target.getAttribute("style"), "color: red");
+    assert.deepEqual(details, [{action: "setAttribute", propertyName: null}]);
+
+    const removeName = changingName();
+    target.removeAttribute(removeName);
+    assert.equal(removeName.conversions(), 1);
+    assert.equal(target.hasAttribute("style"), false);
+    assert.deepEqual(details, [
+        {action: "setAttribute", propertyName: null},
+        {action: "removeAttribute", propertyName: null},
+    ]);
+    assert.throws(() => target.setAttribute(Symbol("style"), "color: blue"), (error) => error.name === "TypeError");
+
+    const invalidReceiverName = changingName();
+    assert.throws(
+        () => Reflect.apply(target.setAttribute, {}, [invalidReceiverName, "color: blue"]),
+        (error) => error.name === "TypeError",
+    );
+    assert.equal(invalidReceiverName.conversions(), 0);
+});
+
 test("a page replacement made during the lease is not overwritten on stop", async (t) => {
     const window = await page(t);
     const target = window.document.getElementById("target");
@@ -224,4 +288,77 @@ test("a page replacement made during the lease is not overwritten on stop", asyn
     assert.equal(Object.getOwnPropertyDescriptor(window.CSSStyleDeclaration.prototype, "setProperty").value, siteWrapper);
     target.style.setProperty("color", "red");
     assert.equal(target.style.getPropertyValue("color"), "red");
+});
+
+test("style attribute replacement restores the latest owned property and keeps unrelated declarations", async (t) => {
+    const window = await page(t);
+    const {createInlineStyleLease} = loadRuntime(window);
+    const target = window.document.getElementById("target");
+    const ownership = {
+        ownsStyleProperty: (element, name) => element === target && name === "color",
+    };
+    window.document.dispatchEvent(new window.Event(startEvent));
+    const lease = createInlineStyleLease({document: window.document, isCurrent: () => true, outputOwnership: ownership});
+
+    target.setAttribute("style", "color: rgb(1, 2, 3) !important; background-color: red");
+    target.setAttribute("style", "color: rgb(40, 50, 60) !important; background-color: blue");
+    window.document.dispatchEvent(new window.Event(outputWriteStartEvent));
+    target.style.removeProperty("color");
+    window.document.dispatchEvent(new window.Event(outputWriteStopEvent));
+    lease.restoreLatest();
+
+    assert.equal(target.style.getPropertyValue("color"), "rgb(40, 50, 60)");
+    assert.equal(target.style.getPropertyPriority("color"), "important");
+    assert.equal(target.style.getPropertyValue("background-color"), "blue");
+    lease.dispose();
+});
+
+test("style attribute removal stays removed without reverting later unrelated state", async (t) => {
+    const window = await page(t);
+    const {createInlineStyleLease} = loadRuntime(window);
+    const target = window.document.getElementById("target");
+    const ownership = {
+        ownsStyleProperty: (element, name) => element === target && name === "color",
+    };
+    window.document.dispatchEvent(new window.Event(startEvent));
+    const lease = createInlineStyleLease({document: window.document, isCurrent: () => true, outputOwnership: ownership});
+
+    target.setAttribute("style", "color: rgb(1, 2, 3) !important");
+    target.removeAttribute("style");
+    target.style.setProperty("width", "12px");
+    window.document.dispatchEvent(new window.Event(outputWriteStartEvent));
+    target.style.setProperty("color", "rgb(1, 2, 3)");
+    window.document.dispatchEvent(new window.Event(outputWriteStopEvent));
+    lease.restoreLatest();
+
+    assert.equal(target.style.getPropertyValue("color"), "");
+    assert.equal(target.style.getPropertyValue("width"), "12px");
+    assert.equal(target.hasAttribute("style"), true);
+    lease.dispose();
+});
+
+test("a website-created empty style attribute survives renderer cleanup", async (t) => {
+    const window = await page(t);
+    const {createInlineStyleLease} = loadRuntime(window);
+    const target = window.document.getElementById("target");
+    const ownership = {
+        ownsStyleProperty: (element, name) => element === target && name === "color",
+    };
+    window.document.dispatchEvent(new window.Event(startEvent));
+    const lease = createInlineStyleLease({document: window.document, isCurrent: () => true, outputOwnership: ownership});
+
+    target.dispatchEvent(new window.CustomEvent(changeEvent, {bubbles: true, detail: {propertyName: "color"}}));
+    window.document.dispatchEvent(new window.Event(outputWriteStartEvent));
+    target.style.setProperty("color", "rgb(1, 2, 3)");
+    window.document.dispatchEvent(new window.Event(outputWriteStopEvent));
+    target.setAttribute("style", "");
+    window.document.dispatchEvent(new window.Event(outputWriteStartEvent));
+    target.style.removeProperty("color");
+    window.document.dispatchEvent(new window.Event(outputWriteStopEvent));
+    lease.restoreLatest();
+
+    assert.equal(target.style.length, 0);
+    assert.equal(target.hasAttribute("style"), true);
+    assert.equal(target.getAttribute("style"), "");
+    lease.dispose();
 });

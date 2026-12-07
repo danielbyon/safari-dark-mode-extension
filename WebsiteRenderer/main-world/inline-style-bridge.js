@@ -3,11 +3,11 @@
     const CHANGE_EVENT = "website-renderer-inline-style-change";
     const START_EVENT = "website-renderer-inline-style-start";
     const STOP_EVENT = "website-renderer-inline-style-stop";
-    const SUSPEND_EVENT = "website-renderer-output-suspend";
-    const RESUME_EVENT = "website-renderer-output-resume";
+    const OUTPUT_WRITE_START_EVENT = "website-renderer-output-write-start";
+    const OUTPUT_WRITE_STOP_EVENT = "website-renderer-output-write-stop";
     const declarationOwners = new WeakMap();
     let active = false;
-    let suspensionDepth = 0;
+    let rendererWriteDepth = 0;
     let cleanups = [];
 
     function sameDescriptor(current, owned) {
@@ -62,11 +62,10 @@
         }
     }
 
-    function notify(declaration, action, propertyName) {
-        if (!active || (suspensionDepth > 0 && propertyName?.startsWith("--darkreader-"))) {
+    function notifyOwner(owner, action, propertyName) {
+        if (!active || rendererWriteDepth > 0) {
             return;
         }
-        const owner = declarationOwners.get(declaration)?.deref();
         if (!owner) {
             return;
         }
@@ -79,6 +78,10 @@
         } catch {
             // Hints must not change the native CSSOM result.
         }
+    }
+
+    function notify(declaration, action, propertyName) {
+        notifyOwner(declarationOwners.get(declaration)?.deref(), action, propertyName);
     }
 
     function wrapStyleGetter(prototype) {
@@ -113,6 +116,34 @@
         replaceDescriptor(prototype, name, descriptor, {...descriptor, value: method});
     }
 
+    function wrapStyleAttributeMethod(prototype, name) {
+        const descriptor = Object.getOwnPropertyDescriptor(prototype, name);
+        if (!descriptor?.configurable || typeof descriptor.value !== "function") {
+            return;
+        }
+        const nativeMethod = descriptor.value;
+        const nativeGetAttribute = Object.getOwnPropertyDescriptor(prototype, "getAttribute")?.value;
+        const method = function (...args) {
+            if (!active || typeof nativeGetAttribute !== "function") {
+                return Reflect.apply(nativeMethod, this, args);
+            }
+
+            let previousStyle;
+            try {
+                previousStyle = Reflect.apply(nativeGetAttribute, this, ["style"]);
+            } catch {
+                return Reflect.apply(nativeMethod, this, args);
+            }
+
+            const result = Reflect.apply(nativeMethod, this, args);
+            if (active && previousStyle !== Reflect.apply(nativeGetAttribute, this, ["style"])) {
+                notifyOwner(this, name, null);
+            }
+            return result;
+        };
+        replaceDescriptor(prototype, name, descriptor, {...descriptor, value: method});
+    }
+
     function wrapSetter(prototype, name, descriptor, propertyName) {
         const nativeSetter = descriptor.set;
         const setter = function (value) {
@@ -141,6 +172,12 @@
             if (type?.prototype) {
                 wrapStyleGetter(type.prototype);
             }
+        }
+
+        const elementPrototype = globalThis.Element?.prototype;
+        if (elementPrototype) {
+            wrapStyleAttributeMethod(elementPrototype, "setAttribute");
+            wrapStyleAttributeMethod(elementPrototype, "removeAttribute");
         }
 
         const declarationPrototype = globalThis.CSSStyleDeclaration?.prototype;
@@ -196,7 +233,7 @@
             return;
         }
         active = false;
-        suspensionDepth = 0;
+        rendererWriteDepth = 0;
         for (const cleanup of cleanups.splice(0).reverse()) {
             try {
                 cleanup();
@@ -208,14 +245,14 @@
 
     document.addEventListener(START_EVENT, start);
     document.addEventListener(STOP_EVENT, stop);
-    document.addEventListener(SUSPEND_EVENT, () => {
+    document.addEventListener(OUTPUT_WRITE_START_EVENT, () => {
         if (active) {
-            suspensionDepth++;
+            rendererWriteDepth++;
         }
     });
-    document.addEventListener(RESUME_EVENT, () => {
-        if (active && suspensionDepth > 0) {
-            suspensionDepth--;
+    document.addEventListener(OUTPUT_WRITE_STOP_EVENT, () => {
+        if (active && rendererWriteDepth > 0) {
+            rendererWriteDepth--;
         }
     });
 })();

@@ -6,24 +6,37 @@ import WebKit
 final class BrowserRuntimeControl: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
     private var webView: WKWebView!
     private var finished = false
+    private var passedControls = Set<String>()
+    private var controlResults: [String: Any] = [:]
 
     func run() {
         let packageRoot = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
         let bridge = read("main-world/inline-style-bridge.js", from: packageRoot)
+        let renderer = read(".build/vendor/darkreader.js", from: packageRoot)
         let lease = read("src/inline-style-lease.mjs", from: packageRoot)
         let effect = read("src/applied-effect.mjs", from: packageRoot)
         let bootstrap = read("tests/browser-runtime-bootstrap.js", from: packageRoot)
+        let nativeControl = read("tests/browser-runtime-native-control.js", from: packageRoot)
 
         let configuration = WKWebViewConfiguration()
         let controller = WKUserContentController()
         let isolatedWorld = WKContentWorld.world(name: "WebsiteRendererControl")
         controller.add(self, contentWorld: isolatedWorld, name: "rendererControlReady")
+        controller.add(self, contentWorld: .page, name: "rendererNativeControl")
         controller.addUserScript(WKUserScript(
             source: bridge,
             injectionTime: .atDocumentStart,
             forMainFrameOnly: true,
             in: .page
         ))
+        for source in [renderer, lease, effect, nativeControl] {
+            controller.addUserScript(WKUserScript(
+                source: source,
+                injectionTime: .atDocumentEnd,
+                forMainFrameOnly: true,
+                in: .page
+            ))
+        }
         for source in [lease, effect, bootstrap] {
             controller.addUserScript(WKUserScript(
                 source: source,
@@ -40,9 +53,12 @@ final class BrowserRuntimeControl: NSObject, WKNavigationDelegate, WKScriptMessa
         webView.loadHTMLString(
             """
             <!doctype html>
-            <html><head><meta charset="utf-8"></head><body>
+            <html><head><meta charset="utf-8">
+              <style id="actual-website-style">#actual-target { color: rgb(20, 30, 40); }</style>
+            </head><body>
               <p id="target" style="color: rgb(10, 20, 30) !important">Renderer control</p>
               <p id="retained" style="color: rgb(10, 20, 30) !important">Detached owner control</p>
+              <p id="actual-target" style="background-color: rgb(250, 250, 250)">Actual renderer control</p>
             </body></html>
             """,
             baseURL: URL(string: "http://localhost/")
@@ -54,9 +70,21 @@ final class BrowserRuntimeControl: NSObject, WKNavigationDelegate, WKScriptMessa
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.name == "rendererControlReady" else { return }
+        guard message.name == "rendererControlReady" || message.name == "rendererNativeControl" else { return }
         guard let body = message.body as? [String: Any] else {
             finish("Unexpected WebKit script message", code: 1)
+            return
+        }
+        if message.name == "rendererNativeControl" {
+            guard body["ok"] as? Bool == true else {
+                let output = (try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys]))
+                    .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+                finish("Actual renderer browser control failed: \(output)", code: 1)
+                return
+            }
+            passedControls.insert("native")
+            controlResults["native"] = body
+            finishWhenControlsPass()
             return
         }
         if body["stage"] as? String == "bootstrap-started" {
@@ -136,8 +164,26 @@ final class BrowserRuntimeControl: NSObject, WKNavigationDelegate, WKScriptMessa
                 detachedValue == "rgb(70, 80, 90)" && detachedPriority == "important"
             let output = (try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]))
                 .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-            self.finish(output, code: valid ? 0 : 1)
+            guard valid else {
+                self.finish(output, code: 1)
+                return
+            }
+            self.passedControls.insert("cross-world")
+            self.controlResults["crossWorld"] = result
+            self.finishWhenControlsPass()
+            self.webView.evaluateJavaScript("globalThis.runRendererNativeControl()") { _, error in
+                if let error {
+                    self.finish("Could not start actual renderer browser control: \(error)", code: 1)
+                }
+            }
         }
+    }
+
+    private func finishWhenControlsPass() {
+        guard passedControls.count == 2 else { return }
+        let output = (try? JSONSerialization.data(withJSONObject: controlResults, options: [.sortedKeys]))
+            .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        finish(output, code: 0)
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {

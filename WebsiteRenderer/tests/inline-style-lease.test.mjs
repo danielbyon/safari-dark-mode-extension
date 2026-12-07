@@ -12,6 +12,10 @@ function notify(element, propertyName = null) {
     }));
 }
 
+function ownershipFor(element, properties) {
+    return {ownsStyleProperty: (owner, propertyName) => owner === element && properties.has(propertyName)};
+}
+
 test("disable reapplies an exact same-value and same-priority website write", (t) => {
     const window = new JSDOM("<!doctype html><p id='target'></p>", {runScripts: "outside-only"}).window;
     t.after(() => window.close());
@@ -20,7 +24,11 @@ test("disable reapplies an exact same-value and same-priority website write", (t
     const property = "--darkreader-inline-color";
     const latest = "rgb(221, 210, 199)";
     target.style.setProperty(property, latest, "important");
-    const lease = createInlineStyleLease({document: window.document, isCurrent: () => true});
+    const lease = createInlineStyleLease({
+        document: window.document,
+        isCurrent: () => true,
+        outputOwnership: ownershipFor(target, new Set([property])),
+    });
 
     notify(target, property);
     target.style.removeProperty(property);
@@ -37,7 +45,11 @@ test("cssText replacement records removed and retained declarations", (t) => {
     const {createInlineStyleLease} = loadRuntime(window);
     const target = window.document.getElementById("target");
     target.style.cssText = "color: rgb(1, 2, 3); border-top-color: red !important";
-    const lease = createInlineStyleLease({document: window.document, isCurrent: () => true});
+    const lease = createInlineStyleLease({
+        document: window.document,
+        isCurrent: () => true,
+        outputOwnership: ownershipFor(target, new Set(["color"])),
+    });
     target.style.cssText = "color: rgb(9, 8, 7) !important";
     notify(target);
     target.style.cssText = "";
@@ -55,7 +67,11 @@ test("events after authority invalidation cannot add restoration work", (t) => {
     const {createInlineStyleLease} = loadRuntime(window);
     let current = true;
     const target = window.document.getElementById("target");
-    const lease = createInlineStyleLease({document: window.document, isCurrent: () => current});
+    const lease = createInlineStyleLease({
+        document: window.document,
+        isCurrent: () => current,
+        outputOwnership: ownershipFor(target, new Set(["color"])),
+    });
     current = false;
     target.style.setProperty("color", "red", "important");
     notify(target, "color");
@@ -83,7 +99,11 @@ test("disposal removes listeners attached to tracked owners", (t) => {
         if (type === changeEvent) removed.push([listener, options]);
         return removeEventListener(type, listener, options);
     };
-    const lease = createInlineStyleLease({document: window.document, isCurrent: () => true});
+    const lease = createInlineStyleLease({
+        document: window.document,
+        isCurrent: () => true,
+        outputOwnership: ownershipFor(target, new Set(["color"])),
+    });
 
     notify(target, "color");
     target.remove();
@@ -111,7 +131,11 @@ test("a failed stop notification still clears tracked restoration records", (t) 
         if (type === changeEvent) ownerRemovals.push([listener, options]);
         return removeEventListener(type, listener, options);
     };
-    const lease = createInlineStyleLease({document, isCurrent: () => true});
+    const lease = createInlineStyleLease({
+        document,
+        isCurrent: () => true,
+        outputOwnership: ownershipFor(target, new Set(["color"])),
+    });
     notify(target, "color");
     document.removeEventListener = (type, listener, options) => {
         if (type === changeEvent) documentRemovals.push([listener, options]);

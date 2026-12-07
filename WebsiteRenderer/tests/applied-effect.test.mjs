@@ -44,15 +44,17 @@ test("renderer output is suppressed while website mutations resume observation",
     t.after(() => window.close());
     const {createAppliedEffect} = loadRuntime(window);
     let observed = 0;
+    let outputStyle;
     const renderer = {
         enable() {
-            const style = window.document.createElement("style");
-            style.className = "darkreader";
-            window.document.head.append(style);
+            outputStyle = window.document.createElement("style");
+            outputStyle.className = "darkreader";
+            window.document.head.append(outputStyle);
         },
         disable() {
             window.document.querySelectorAll("style.darkreader").forEach((style) => style.remove());
         },
+        outputOwnership: {isOwnedNode: (node) => node === outputStyle},
     };
 
     const effect = createAppliedEffect({
@@ -74,6 +76,186 @@ test("renderer output is suppressed while website mutations resume observation",
     assert.equal(observed, 1);
 });
 
+test("refresh delegates selected sheets to the maintained incremental interface", (t) => {
+    const window = new JSDOM("<!doctype html><html><head></head><body></body></html>", {runScripts: "outside-only"}).window;
+    t.after(() => window.close());
+    const {createAppliedEffect} = loadRuntime(window);
+    const sheet = {};
+    const refreshed = [];
+    let enables = 0;
+    const effect = createAppliedEffect({
+        document: window.document,
+        renderer: {
+            enable() { enables++; },
+            disable() {},
+            refreshStylesheets(sheets) { refreshed.push(...sheets); },
+        },
+        isCurrent: () => true,
+    });
+
+    assert.equal(effect.refresh([sheet]), true);
+    assert.equal(enables, 1);
+    assert.deepEqual(refreshed, [sheet]);
+    effect.dispose();
+});
+
+test("output suspension exposes website appearance and restores transformed output", (t) => {
+    const window = new JSDOM("<!doctype html><html><head></head><body></body></html>", {runScripts: "outside-only"}).window;
+    t.after(() => window.close());
+    const {createAppliedEffect} = loadRuntime(window);
+    const operations = [];
+    let rendered = false;
+    const renderer = {
+        enable() { rendered = true; operations.push("enable"); },
+        disable() { rendered = false; operations.push("disable"); },
+        refreshStylesheets() {},
+    };
+    const effect = createAppliedEffect({document: window.document, renderer, isCurrent: () => true});
+
+    const websiteAppearance = effect.withOutputSuspended(() => {
+        assert.equal(rendered, false);
+        operations.push("read");
+        return "website-authored";
+    });
+
+    assert.equal(websiteAppearance, "website-authored");
+    assert.equal(rendered, true);
+    assert.deepEqual(operations, ["enable", "disable", "read", "enable"]);
+    effect.dispose();
+});
+
+test("output suspension resumes after a failed website read", (t) => {
+    const window = new JSDOM("<!doctype html><html><head></head><body></body></html>", {runScripts: "outside-only"}).window;
+    t.after(() => window.close());
+    const {createAppliedEffect} = loadRuntime(window);
+    const failure = new Error("website read failed");
+    let enabled = false;
+    const renderer = {
+        enable() { enabled = true; },
+        disable() { enabled = false; },
+        refreshStylesheets() {},
+    };
+    const effect = createAppliedEffect({document: window.document, renderer, isCurrent: () => true});
+
+    assert.throws(() => effect.withOutputSuspended(() => {
+        assert.equal(enabled, false);
+        throw failure;
+    }), (error) => error === failure);
+    assert.equal(enabled, true);
+    effect.dispose();
+});
+
+test("output suspension rejects asynchronous reads and resumes the renderer", (t) => {
+    const window = new JSDOM("<!doctype html><html><head></head><body></body></html>", {runScripts: "outside-only"}).window;
+    t.after(() => window.close());
+    const {createAppliedEffect} = loadRuntime(window);
+    let enabled = false;
+    const renderer = {
+        enable() { enabled = true; },
+        disable() { enabled = false; },
+        refreshStylesheets() {},
+    };
+    const effect = createAppliedEffect({document: window.document, renderer, isCurrent: () => true});
+
+    assert.throws(() => effect.withOutputSuspended(() => Promise.resolve("website appearance")), /synchronous/);
+    assert.equal(enabled, true);
+    effect.dispose();
+});
+
+test("output suspension requires a reader and stays inactive after disposal", (t) => {
+    const window = new JSDOM("<!doctype html><html><head></head><body></body></html>", {runScripts: "outside-only"}).window;
+    t.after(() => window.close());
+    const {createAppliedEffect} = loadRuntime(window);
+    const effect = createAppliedEffect({
+        document: window.document,
+        renderer: {enable() {}, disable() {}, refreshStylesheets() {}},
+        isCurrent: () => true,
+    });
+
+    assert.throws(() => effect.withOutputSuspended(null), TypeError);
+    effect.dispose();
+    assert.equal(effect.withOutputSuspended(() => assert.fail("a disposed effect cannot read the website")), false);
+});
+
+test("reentrant disposal during output suspension never resumes retired output", (t) => {
+    const window = new JSDOM("<!doctype html><html><head></head><body></body></html>", {runScripts: "outside-only"}).window;
+    t.after(() => window.close());
+    const {createAppliedEffect} = loadRuntime(window);
+    let effect;
+    let enables = 0;
+    let disables = 0;
+    const renderer = {
+        enable() { enables++; },
+        disable() { disables++; },
+        refreshStylesheets() {},
+    };
+    effect = createAppliedEffect({document: window.document, renderer, isCurrent: () => true});
+    const read = () => {
+        effect.dispose();
+        return "read";
+    };
+
+    effect.withOutputSuspended(read);
+
+    assert.equal(enables, 1);
+    assert.equal(disables, 2);
+    assert.equal(effect.refresh(), false);
+});
+
+test("authority invalidation during output suspension disposes instead of resuming", (t) => {
+    const window = new JSDOM("<!doctype html><html><head></head><body></body></html>", {runScripts: "outside-only"}).window;
+    t.after(() => window.close());
+    const {createAppliedEffect} = loadRuntime(window);
+    let current = true;
+    let enables = 0;
+    let disables = 0;
+    const renderer = {
+        enable() { enables++; },
+        disable() { disables++; },
+        refreshStylesheets() {},
+    };
+    const effect = createAppliedEffect({document: window.document, renderer, isCurrent: () => current});
+
+    effect.withOutputSuspended(() => { current = false; });
+
+    assert.equal(enables, 1);
+    assert.equal(disables, 2);
+    assert.equal(effect.refresh(), false);
+});
+
+test("nested output suspension rejects a read after outer authority invalidation", (t) => {
+    const window = new JSDOM("<!doctype html><html><head></head><body></body></html>", {runScripts: "outside-only"}).window;
+    t.after(() => window.close());
+    const {createAppliedEffect} = loadRuntime(window);
+    let current = true;
+    let nestedReads = 0;
+    let nestedResult;
+    let enables = 0;
+    let disables = 0;
+    const renderer = {
+        enable() { enables++; },
+        disable() { disables++; },
+        refreshStylesheets() {},
+    };
+    const effect = createAppliedEffect({document: window.document, renderer, isCurrent: () => current});
+
+    const outerResult = effect.withOutputSuspended(() => {
+        current = false;
+        nestedResult = effect.withOutputSuspended(() => {
+            nestedReads++;
+            return "stale website read";
+        });
+        return "outer read";
+    });
+
+    assert.equal(outerResult, "outer read");
+    assert.equal(nestedResult, false);
+    assert.equal(nestedReads, 0);
+    assert.equal(enables, 1);
+    assert.equal(disables, 2);
+    assert.equal(effect.refresh(), false);
+});
+
 test("a failed refresh resumes observation and preserves the thrown error", async (t) => {
     const window = new JSDOM("<!doctype html><html><head></head><body></body></html>", {
         pretendToBeVisual: true,
@@ -84,17 +266,18 @@ test("a failed refresh resumes observation and preserves the thrown error", asyn
     let calls = 0;
     let observed = 0;
     const failure = new Error("renderer refresh failed");
+    let outputStyle;
     const renderer = {
-        enable() {
+        enable() {},
+        refreshStylesheets() {
             calls++;
-            if (calls === 2) {
-                const style = window.document.createElement("style");
-                style.className = "darkreader";
-                window.document.head.append(style);
-                throw failure;
-            }
+            outputStyle = window.document.createElement("style");
+            outputStyle.className = "darkreader";
+            window.document.head.append(outputStyle);
+            throw failure;
         },
         disable() {},
+        outputOwnership: {isOwnedNode: (node) => node === outputStyle},
     };
     const effect = createAppliedEffect({
         document: window.document,
@@ -104,6 +287,7 @@ test("a failed refresh resumes observation and preserves the thrown error", asyn
     });
 
     assert.throws(() => effect.refresh(), (error) => error === failure);
+    assert.equal(calls, 1);
     await nextMutationTurn(window);
     window.document.body.append(window.document.createElement("article"));
     await nextMutationTurn(window);
@@ -119,19 +303,26 @@ test("asynchronous renderer nodes and inline variables do not feed back as websi
     t.after(() => window.close());
     const {createAppliedEffect} = loadRuntime(window);
     let observed = 0;
+    const target = window.document.getElementById("target");
+    let outputStyle;
     const renderer = {
         enable() {
             window.setTimeout(() => {
-                const style = window.document.createElement("style");
-                style.className = "darkreader";
-                window.document.head.append(style);
-                window.document.getElementById("target").style.setProperty(
+                outputStyle = window.document.createElement("style");
+                outputStyle.className = "darkreader";
+                window.document.head.append(outputStyle);
+                target.style.setProperty(
                     "--darkreader-inline-color",
                     "rgb(100, 110, 120)",
                 );
             }, 0);
         },
         disable() {},
+        outputOwnership: {
+            isOwnedNode: (node) => node === outputStyle || node === outputStyle?.firstChild,
+            ownsStyleProperty: (element, propertyName) =>
+                element === target && propertyName === "--darkreader-inline-color",
+        },
     };
     const effect = createAppliedEffect({
         document: window.document,
@@ -204,7 +395,7 @@ test("startup failure keeps its original error after attempting cleanup", (t) =>
     assert.equal(disabled, 1);
 });
 
-test("mutation delivery filters owned output and forwards website records", (t) => {
+test("mutation delivery trusts positive ownership and forwards website marker collisions", (t) => {
     const window = new JSDOM("<!doctype html><html><head></head><body><p id='site'>site</p></body></html>", {
         runScripts: "outside-only",
     }).window;
@@ -212,29 +403,46 @@ test("mutation delivery filters owned output and forwards website records", (t) 
     const getObserver = useManualObserver(window);
     const {createAppliedEffect} = loadRuntime(window);
     const observed = [];
-    const effect = createAppliedEffect({
-        document: window.document,
-        renderer: {enable() {}, disable() {}},
-        isCurrent: () => true,
-        onMutation: (records) => observed.push(...records),
-    });
-    const observer = getObserver();
+    const target = window.document.getElementById("site");
+    const variableTarget = window.document.createElement("p");
+    const attributeOwner = window.document.createElement("p");
     const style = window.document.createElement("style");
     style.className = "darkreader";
     const ownedDescendant = window.document.createElement("span");
     style.append(ownedDescendant);
-    const target = window.document.getElementById("site");
-    const variableTarget = window.document.createElement("p");
+    const ownership = {
+        isOwnedNode: (node) => node === style || node === ownedDescendant ||
+            node?.parentNode === ownedDescendant || node?.parentNode === style,
+        ownsAttribute: (node, name) => node === attributeOwner && name === "data-darkreader-mode",
+        ownsStyleProperty: (node, name) => node === variableTarget && name === "--darkreader-inline-color",
+    };
+    const effect = createAppliedEffect({
+        document: window.document,
+        renderer: {enable() {}, disable() {}, outputOwnership: ownership},
+        isCurrent: () => true,
+        onMutation: (records) => observed.push(...records),
+    });
+    const observer = getObserver();
     variableTarget.style.setProperty("--darkreader-inline-color", "blue");
+    attributeOwner.setAttribute("data-darkreader-mode", "dynamic");
     const ownedVariable = {
         type: "attributes",
         target: variableTarget,
         attributeName: "style",
         oldValue: "--darkreader-inline-color: red",
     };
-    const siteStyle = {type: "attributes", target, attributeName: "style", oldValue: "color: red"};
+    const siteStyle = {type: "attributes", target, attributeName: "style", oldValue: "--darkreader-inline-color: red"};
     target.style.setProperty("--darkreader-inline-color", "blue");
-    target.style.setProperty("color", "blue");
+    const siteStyleAttribute = {type: "attributes", target, attributeName: "data-darkreader-mode", oldValue: null};
+    target.setAttribute("data-darkreader-mode", "dynamic");
+    const collisionStyle = window.document.createElement("style");
+    collisionStyle.className = "darkreader darkreader--fallback";
+    const collisionText = window.document.createTextNode("p { color: red; }");
+    collisionStyle.append(collisionText);
+    const collisionTarget = window.document.createElement("p");
+    collisionTarget.className = "darkreader";
+    collisionTarget.setAttribute("data-darkreader-mode", "dynamic");
+    collisionTarget.style.setProperty("--darkreader-inline-color", "purple");
     const siteChild = window.document.createElement("article");
     const siteText = target.firstChild;
     const darkText = window.document.createTextNode("renderer");
@@ -242,7 +450,7 @@ test("mutation delivery filters owned output and forwards website records", (t) 
     const records = [
         {type: "childList", target: window.document.head, addedNodes: [style], removedNodes: []},
         {type: "childList", target: style, addedNodes: [ownedDescendant], removedNodes: []},
-        {type: "attributes", target, attributeName: "data-darkreader-mode", oldValue: null},
+        {type: "attributes", target: attributeOwner, attributeName: "data-darkreader-mode", oldValue: null},
         ownedVariable,
         siteStyle,
         {type: "attributes", target, attributeName: "title", oldValue: null},
@@ -250,11 +458,29 @@ test("mutation delivery filters owned output and forwards website records", (t) 
         {type: "childList", target: window.document.body, addedNodes: [style, siteChild], removedNodes: []},
         {type: "characterData", target: darkText},
         {type: "characterData", target: siteText},
+        siteStyleAttribute,
+        {type: "childList", target: window.document.head, addedNodes: [collisionStyle], removedNodes: []},
+        {type: "characterData", target: collisionText},
+        {type: "attributes", target: collisionTarget, attributeName: "class", oldValue: null},
+        {type: "attributes", target: collisionTarget, attributeName: "data-darkreader-mode", oldValue: null},
+        {type: "attributes", target: collisionTarget, attributeName: "style", oldValue: "--darkreader-inline-color: red"},
     ];
 
     observer.deliver(records);
 
-    assert.deepEqual(observed, [siteStyle, records[5], records[6], records[7], records[9]]);
+    assert.deepEqual(observed, [
+        siteStyle,
+        records[5],
+        records[6],
+        records[7],
+        records[9],
+        siteStyleAttribute,
+        records[11],
+        records[12],
+        records[13],
+        records[14],
+        records[15],
+    ]);
     effect.dispose();
 });
 
@@ -290,11 +516,12 @@ test("reentrant refresh requests coalesce after output suspension", async (t) =>
     t.after(() => window.close());
     const {createAppliedEffect} = loadRuntime(window);
     let effect;
-    let enables = 0;
+    let refreshes = 0;
     const renderer = {
-        enable() {
-            enables++;
-            if (enables === 2) {
+        enable() {},
+        refreshStylesheets() {
+            refreshes++;
+            if (refreshes === 1) {
                 effect.refresh();
                 effect.refresh();
             }
@@ -306,33 +533,28 @@ test("reentrant refresh requests coalesce after output suspension", async (t) =>
     effect.refresh();
     await Promise.resolve();
 
-    assert.equal(enables, 3);
+    assert.equal(refreshes, 2);
     effect.dispose();
 });
 
-test("reentrant disposal during output never resumes a retired observer", () => {
+test("reentrant disposal during output suspension never resumes a retired observer", () => {
     const window = new JSDOM("<!doctype html><html><head></head><body></body></html>", {runScripts: "outside-only"}).window;
     const {createAppliedEffect} = loadRuntime(window);
     let effect;
-    let calls = 0;
     let suspends = 0;
     let resumes = 0;
     window.document.addEventListener("website-renderer-output-suspend", () => suspends++);
     window.document.addEventListener("website-renderer-output-resume", () => resumes++);
     const renderer = {
-        enable() {
-            calls++;
-            if (calls === 2) effect.dispose();
-        },
+        enable() {},
         disable() {},
+        refreshStylesheets() {},
     };
     effect = createAppliedEffect({document: window.document, renderer, isCurrent: () => true});
 
-    effect.refresh();
-    assert.equal(suspends, 2);
-    assert.equal(resumes, 1);
-    effect.dispose();
-    assert.equal(resumes, 1);
+    effect.withOutputSuspended(() => effect.dispose());
+    assert.equal(suspends, 1);
+    assert.equal(resumes, 0);
     window.close();
 });
 
@@ -351,17 +573,17 @@ test("disposal during the suspend event prevents the renderer from starting afte
     let resumes = 0;
     window.document.addEventListener("website-renderer-output-suspend", () => {
         suspends++;
-        if (suspends === 2) effect.dispose();
+        if (suspends === 1) effect.dispose();
     });
     window.document.addEventListener("website-renderer-output-resume", () => resumes++);
     effect = createAppliedEffect({document: window.document, renderer, isCurrent: () => true});
 
-    effect.refresh();
+    effect.withOutputSuspended(() => assert.fail("the website read must be skipped after disposal"));
 
     assert.equal(enabled, 1);
     assert.equal(disabled, 1);
-    assert.equal(suspends, 2);
-    assert.equal(resumes, 1);
+    assert.equal(suspends, 1);
+    assert.equal(resumes, 0);
 });
 
 test("a failed suspend notification restores output state for a later refresh", (t) => {
@@ -383,16 +605,16 @@ test("a failed suspend notification restores output state for a later refresh", 
     window.document.addEventListener("website-renderer-output-resume", () => resumes++);
     const effect = createAppliedEffect({
         document: window.document,
-        renderer: {enable() { enables++; }, disable() {}},
+        renderer: {enable() { enables++; }, disable() {}, refreshStylesheets() {}},
         isCurrent: () => true,
     });
 
     failNextSuspend = true;
-    assert.throws(() => effect.refresh(), (error) => error === failure);
-    assert.equal(effect.refresh(), true);
+    assert.throws(() => effect.withOutputSuspended(() => "website"), (error) => error === failure);
+    assert.equal(effect.withOutputSuspended(() => "website"), "website");
 
-    assert.equal(enables, 2);
-    assert.equal(resumes, 3);
+    assert.equal(enables, 3);
+    assert.equal(resumes, 2);
     effect.dispose();
 });
 
@@ -413,13 +635,13 @@ test("a failed resume notification does not strand later refreshes", (t) => {
     };
     const effect = createAppliedEffect({
         document: window.document,
-        renderer: {enable() { enables++; }, disable() {}},
+        renderer: {enable() { enables++; }, disable() {}, refreshStylesheets() {}},
         isCurrent: () => true,
     });
 
     failNextResume = true;
-    assert.throws(() => effect.refresh(), (error) => error === failure);
-    assert.equal(effect.refresh(), true);
+    assert.throws(() => effect.withOutputSuspended(() => "website"), (error) => error === failure);
+    assert.equal(effect.withOutputSuspended(() => "website"), "website");
 
     assert.equal(enables, 3);
     effect.dispose();
