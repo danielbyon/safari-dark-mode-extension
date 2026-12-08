@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { runInNewContext } from "node:vm";
 import test from "node:test";
-import { documentEligibility, NativeAccess } from "../src/activation.ts";
+import { documentAuthorityFailure, documentEligibility, NativeAccess } from "../src/activation.ts";
 import { deliverCommittedPreferences, DocumentReceiver } from "../src/receiver.ts";
 
 const active = { active: true, preview: false, useMyTheme: false };
@@ -9,11 +9,22 @@ const authority = {
     grant: "granted",
     access: { status: "valid", evidence: { validity: { kind: "finite", validUntil: 1000 } } },
     paused: false,
-    nativeDark: false,
+    nativeAppearance: "light",
     topDocument: "top",
     navigation: 0,
 };
 let requestSequence = 0;
+
+test("document authority checks do not depend on a synthetic page policy", () => {
+    assert.equal(documentAuthorityFailure(authority, 1), undefined);
+    assert.equal(
+        documentAuthorityFailure({
+            ...authority,
+            access: { status: "valid", evidence: { validity: { kind: "finite", validUntil: 1 } } },
+        }, 1),
+        "access-unknown",
+    );
+});
 
 function observeAccess(access, reply, requestID = nextRequestID()) {
     assert.equal(access.beginRequest(requestID), true);
@@ -24,6 +35,31 @@ function nextRequestID() {
     requestSequence += 1;
     return `00000000-0000-4000-8000-${String(requestSequence).padStart(12, "0")}`;
 }
+
+test("ordinary activation preserves dark and unknown native appearances", () => {
+    for (const nativeAppearance of ["dark", "unknown"]) {
+        assert.equal(
+            documentEligibility(active, { ...authority, nativeAppearance }, 1),
+            "native-dark",
+        );
+        assert.equal(
+            documentEligibility({ ...active, useMyTheme: true }, { ...authority, nativeAppearance }, 1),
+            "active",
+        );
+        assert.equal(
+            documentEligibility({ ...active, active: false, preview: true }, { ...authority, nativeAppearance }, 1),
+            "preview",
+        );
+    }
+    assert.equal(
+        documentEligibility(active, { ...authority, nativeAppearance: "light" }, 1),
+        "active",
+    );
+    assert.equal(
+        documentEligibility({ ...active, preview: true }, { ...authority, paused: true, nativeAppearance: "dark" }, 1),
+        "paused",
+    );
+});
 
 test("a delayed usable entitlement cannot overtake a newer recognized revision with malformed evidence", () => {
     for (const malformed of [

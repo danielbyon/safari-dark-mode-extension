@@ -23,7 +23,7 @@ const local = {
     grant: "granted",
     access: valid,
     paused: false,
-    nativeDark: false,
+    nativeAppearance: "light",
     topDocument: "first",
     navigation: 1,
     editor: "open",
@@ -55,16 +55,17 @@ function receipt(command, revision) {
 test("shared activation and each document's own appearance decide independently", () => {
     const tree = (policy, docs) => docs.map((doc) => documentEligibility(policy, { ...local, ...doc }, 100));
     assert.deepEqual(tree({ ...shared, active: false }, [{}, {}]), ["inactive", "inactive"]);
-    assert.deepEqual(tree(shared, [{ nativeDark: true }, {}]), ["native-dark", "active"]);
-    assert.deepEqual(tree(shared, [{}, { nativeDark: true }]), ["active", "native-dark"]);
-    assert.deepEqual(tree(shared, [{}, { nativeDark: true }, {}]), ["active", "native-dark", "active"]);
+    assert.deepEqual(tree(shared, [{ nativeAppearance: "dark" }, {}]), ["native-dark", "active"]);
+    assert.deepEqual(tree(shared, [{}, { nativeAppearance: "dark" }]), ["active", "native-dark"]);
+    assert.deepEqual(tree(shared, [{}, { nativeAppearance: "dark" }, {}]), ["active", "native-dark", "active"]);
+    assert.deepEqual(tree(shared, [{ nativeAppearance: "unknown" }, {}]), ["native-dark", "active"]);
     assert.deepEqual(tree(shared, [{}, { grant: "denied" }]), ["active", "permission"]);
-    assert.deepEqual(tree({ ...shared, useMyTheme: true }, [{ nativeDark: true }]), ["active"]);
+    assert.deepEqual(tree({ ...shared, useMyTheme: true }, [{ nativeAppearance: "dark" }]), ["active"]);
     assert.deepEqual(tree({ ...shared, active: false, useMyTheme: true }, [{}]), ["inactive"]);
     const preview = { active: false, useMyTheme: false, preview: true };
     assert.deepEqual(
         tree(preview, [
-            { nativeDark: true },
+            { nativeAppearance: "dark" },
             { grant: "unknown" },
             { access: { status: "inactive" } },
             { paused: true },
@@ -591,6 +592,236 @@ function receiverFixture() {
     };
 }
 
+function appearanceSource(initial = "unknown") {
+    let current = initial;
+    const subscriptions = new Set();
+    return {
+        current: () => current,
+        subscriptions,
+        observe(notify, signal) {
+            const subscription = { notify, signal };
+            subscriptions.add(subscription);
+            const stop = () => subscriptions.delete(subscription);
+            signal.addEventListener("abort", stop, { once: true });
+            return stop;
+        },
+        change(value, notice) {
+            current = value;
+            for (const subscription of [...subscriptions]) subscription.notify(notice);
+        },
+    };
+}
+
+test("authorized dark and unknown documents stay observed without rendering and follow their own transitions", () => {
+    const authority = { ...local, nativeAppearance: "light" };
+    const appearance = appearanceSource("unknown");
+    let applications = 0;
+    let releases = 0;
+    const receiver = new DocumentReceiver(
+        id,
+        () => authority,
+        now,
+        () => {
+            applications += 1;
+            return () => { releases += 1; };
+        },
+        () => {},
+        { appearance },
+    );
+    const deliver = (revision, generation) => receiver.deliver({
+        recipient: id,
+        revision,
+        generation,
+        topDocument: "first",
+        navigation: 1,
+        policy: shared,
+    });
+
+    assert.equal(deliver(1, 1), true);
+    assert.equal(applications, 0);
+    assert.equal(appearance.subscriptions.size, 1);
+    appearance.change("dark");
+    assert.equal(applications, 0);
+    appearance.change("light");
+    assert.equal(applications, 1);
+    appearance.change("dark");
+    assert.equal(applications, 1);
+    assert.equal(releases, 1);
+    appearance.change("light");
+    assert.equal(applications, 2);
+    receiver.disconnect();
+    assert.equal(releases, 2);
+    assert.equal(appearance.subscriptions.size, 0);
+});
+
+test("finite expiry, generation replacement, and renderer configuration retire appearance work", () => {
+    let time = 100;
+    let validUntil = 200;
+    let rendererConfiguration = "first";
+    const alarms = [];
+    let applications = 0;
+    let releases = 0;
+    const appearance = appearanceSource("unknown");
+    const receiver = new DocumentReceiver(
+        id,
+        () => ({
+            ...local,
+            nativeAppearance: "light",
+            access: { status: "valid", evidence: { validity: { kind: "finite", validUntil } } },
+        }),
+        () => time,
+        () => {
+            applications += 1;
+            return () => { releases += 1; };
+        },
+        (delay, wake, signal) => alarms.push({ delay, wake, signal }),
+        { appearance, rendererConfiguration: () => rendererConfiguration },
+    );
+    const deliver = (generation) => receiver.deliver({
+        recipient: id,
+        revision: 4,
+        generation,
+        topDocument: "first",
+        navigation: 1,
+        policy: shared,
+    });
+
+    assert.equal(deliver(1), true);
+    assert.equal(appearance.subscriptions.size, 1);
+    const firstSignal = [...appearance.subscriptions][0].signal;
+    assert.equal(deliver(2), true);
+    assert.equal(firstSignal.aborted, true);
+    assert.equal(appearance.subscriptions.size, 1);
+    time = 200;
+    alarms.at(-1).wake();
+    assert.equal(appearance.subscriptions.size, 0);
+    assert.equal(applications, 0);
+
+    validUntil = 400;
+    rendererConfiguration = "second";
+    assert.equal(deliver(3), true);
+    assert.equal(applications, 0);
+    appearance.change("light");
+    assert.equal(applications, 1);
+    rendererConfiguration = "third";
+    receiver.refresh();
+    assert.equal(releases, 1);
+    assert.equal(appearance.subscriptions.size, 0);
+    receiver.disconnect();
+});
+
+test("applied effects schedule the authority deadline verified after application", () => {
+    let validUntil = 300;
+    const deadlines = [];
+    const receiver = new DocumentReceiver(
+        id,
+        () => ({
+            ...local,
+            nativeAppearance: "light",
+            access: { status: "valid", evidence: { validity: { kind: "finite", validUntil } } },
+        }),
+        () => 100,
+        () => {
+            validUntil = 200;
+            return () => {};
+        },
+        (delay, wake, signal) => deadlines.push({ delay, wake, signal }),
+    );
+
+    assert.equal(receiver.deliver({
+        recipient: id,
+        revision: 4,
+        generation: 1,
+        topDocument: "first",
+        navigation: 1,
+        policy: shared,
+    }), true);
+    assert.equal(deadlines.length, 1);
+    assert.equal(deadlines[0].delay, 100);
+    receiver.disconnect();
+});
+
+test("a resource read retires its effect after renderer configuration changes", async () => {
+    let rendererConfiguration = "first";
+    let activeEffect = false;
+    let releases = 0;
+    let reads = 0;
+    const receiver = new DocumentReceiver(
+        id,
+        () => ({ ...local, nativeAppearance: "light" }),
+        () => 100,
+        () => {
+            activeEffect = true;
+            return () => {
+                activeEffect = false;
+                releases += 1;
+            };
+        },
+        () => {},
+        { rendererConfiguration: () => rendererConfiguration },
+    );
+    assert.equal(receiver.deliver({
+        recipient: id,
+        revision: 5,
+        generation: 1,
+        topDocument: "first",
+        navigation: 1,
+        policy: shared,
+    }), true);
+    assert.equal(activeEffect, true);
+
+    rendererConfiguration = "second";
+    const result = await receiver.readResource(
+        "https://books.example/image.png",
+        () => true,
+        async () => {
+            reads += 1;
+            return { value: "stale" };
+        },
+    );
+    assert.equal(result, undefined);
+    assert.equal(reads, 0);
+    assert.equal(activeEffect, false);
+    assert.equal(releases, 1);
+    receiver.disconnect();
+});
+
+test("an untrusted appearance notice cannot grant rendering or resource access", async () => {
+    let authority = { ...local, grant: "granted", nativeAppearance: "light" };
+    const appearance = appearanceSource("dark");
+    let applications = 0;
+    let resourceReads = 0;
+    const receiver = new DocumentReceiver(
+        id,
+        () => authority,
+        now,
+        () => {
+            applications += 1;
+            return () => {};
+        },
+        () => {},
+        { appearance },
+    );
+    assert.equal(receiver.deliver({
+        recipient: id,
+        revision: 1,
+        generation: 1,
+        topDocument: "first",
+        navigation: 1,
+        policy: shared,
+    }), true);
+    assert.equal(applications, 0);
+    authority = { ...authority, grant: "denied" };
+    appearance.change("light", { authority: "granted", access: "valid", resource: "https://example.com/x.css" });
+    assert.equal(applications, 0);
+    assert.equal(await receiver.readResource("https://example.com/x.css", () => {
+        resourceReads += 1;
+        return true;
+    }, async () => ({ value: "css" })), undefined);
+    assert.equal(resourceReads, 0);
+    assert.equal(appearance.subscriptions.size, 0);
+});
+
 test("wrong and obsolete receiver decisions cannot apply to the current document or tear down its owned effect", () => {
     const { receiver, publish, effects, setAuthority } = receiverFixture();
     assert.equal(publish(1), true);
@@ -604,7 +835,7 @@ test("wrong and obsolete receiver decisions cannot apply to the current document
         assert.equal(publish(99, { ...shared, active: false }, { ...id, ...wrong }), false);
     assert.equal(publish(1, { ...shared, active: false }), false);
     assert.equal(effects.size, 2);
-    setAuthority({ nativeDark: true });
+    setAuthority({ nativeAppearance: "dark" });
     receiver.refresh();
     assert.deepEqual([...effects], ["website"]);
     assert.equal(publish(2, { ...shared, preview: true }), true);

@@ -1,4 +1,5 @@
-import { activationAt, documentEligibility, type DocumentAuthority, type PagePolicy } from "./activation.ts";
+import { activationAt, documentAuthorityFailure, documentEligibility, type DocumentAuthority, type PagePolicy } from "./activation.ts";
+import type { NativeAppearanceSource } from "./native-appearance-monitor.ts";
 import { sameReceiver, type ReceiverAddress } from "./popup.ts";
 import { evaluate } from "./resolver.ts";
 
@@ -13,6 +14,15 @@ interface Decision {
 }
 type Effect = "active" | "preview";
 type Deadline = (delay: number, wake: () => void, signal: AbortSignal) => void;
+interface ReceiverEnvironment {
+    appearance?: NativeAppearanceSource;
+    rendererConfiguration?: () => unknown;
+}
+interface Evaluation {
+    effect?: Effect;
+    observe: boolean;
+    validUntil?: number;
+}
 
 const wakeAtExpiry: Deadline = (delay, wake, signal) => {
     const timer = setTimeout(wake, Math.min(2_147_483_647, Math.max(0, delay)));
@@ -90,16 +100,23 @@ export class DocumentReceiver {
     readonly #now: () => number;
     readonly #apply: (effect: Effect) => () => void;
     readonly #deadline: Deadline;
+    readonly #appearance?: NativeAppearanceSource;
+    readonly #rendererConfiguration?: () => unknown;
     #work = new AbortController();
     #release?: () => void;
+    #stopObserving?: () => void;
     #decision?: Decision;
+    #rendererIdentity?: unknown;
+    #hasRendererIdentity = false;
     #revision = -1;
     #generation = -1;
     #closed = false;
     #cancelWork(next?: AbortController): void {
         const previous = this.#work;
         const dispose = this.#release;
+        const stopObserving = this.#stopObserving;
         this.#release = undefined;
+        this.#stopObserving = undefined;
         if (next) this.#work = next;
         try {
             previous.abort();
@@ -111,6 +128,11 @@ export class DocumentReceiver {
         } catch {
             // Keep the receiver closed if a release callback throws.
         }
+        try {
+            stopObserving?.();
+        } catch {
+            // Continue teardown if an observer cleanup callback throws.
+        }
     }
     constructor(
         id: ReceiverAddress,
@@ -118,12 +140,15 @@ export class DocumentReceiver {
         now: () => number,
         apply: (effect: Effect) => () => void,
         deadline: Deadline = wakeAtExpiry,
+        environment: ReceiverEnvironment = {},
     ) {
         this.#id = { ...id };
         this.#authority = authority;
         this.#now = now;
         this.#apply = apply;
         this.#deadline = deadline;
+        this.#appearance = environment.appearance;
+        this.#rendererConfiguration = environment.rendererConfiguration;
     }
     /** Check that a committed read belongs to this receiver and its current document.
      * A stale or malformed identity returns false without cancelling current work.
@@ -196,13 +221,21 @@ export class DocumentReceiver {
             (decision.policy.preview && (!decision.editor || decision.editor !== local.editor))
         )
             return false;
+        let rendererIdentity: unknown;
+        try {
+            rendererIdentity = this.#rendererConfiguration?.();
+        } catch {
+            return false;
+        }
         this.#revision = decision.revision;
         if (decision.generation !== undefined) this.#generation = decision.generation;
         this.#decision = { ...decision, policy: { ...decision.policy } };
+        this.#rendererIdentity = rendererIdentity;
+        this.#hasRendererIdentity = this.#rendererConfiguration !== undefined;
         this.refresh();
         return !this.#closed;
     }
-    #eligible(): Effect | undefined {
+    #evaluate(): Evaluation | undefined {
         try {
             const decision = this.#decision;
             if (this.#closed || !decision) return undefined;
@@ -211,22 +244,53 @@ export class DocumentReceiver {
                 this.disconnect();
                 return undefined;
             }
+            if (this.#hasRendererIdentity && !Object.is(this.#rendererConfiguration?.(), this.#rendererIdentity)) {
+                this.#decision = undefined;
+                return undefined;
+            }
             if (
                 local.topDocument !== decision.topDocument ||
                 local.navigation !== decision.navigation ||
                 (decision.policy.preview && (!decision.editor || decision.editor !== local.editor))
-            )
-                return undefined;
-            const reason = documentEligibility(decision.policy, local, this.#now());
-            if (reason === "access-unknown" || reason === "access-inactive" || reason === "paused") {
+            ) {
                 this.#decision = undefined;
-                this.refresh();
+                return undefined;
             }
-            return reason === "preview" || reason === "active" ? reason : undefined;
+            if (documentAuthorityFailure(local, this.#now())) {
+                this.#decision = undefined;
+                return undefined;
+            }
+            let reason = documentEligibility(
+                decision.policy,
+                { ...local, nativeAppearance: "light" },
+                this.#now(),
+            );
+            if (reason === "active" && !decision.policy.useMyTheme && !decision.policy.preview) {
+                let nativeAppearance = local.nativeAppearance;
+                try {
+                    nativeAppearance = this.#appearance?.current() ?? nativeAppearance;
+                } catch {
+                    nativeAppearance = "unknown";
+                }
+                reason = documentEligibility(decision.policy, { ...local, nativeAppearance }, this.#now());
+            }
+            const validity = local.access.evidence?.validity;
+            return {
+                effect: reason === "preview" || reason === "active" ? reason : undefined,
+                observe: reason === "preview" || reason === "active" || reason === "native-dark",
+                validUntil: validity?.kind === "finite" && Number.isFinite(validity.validUntil)
+                    ? validity.validUntil
+                    : undefined,
+            };
         } catch {
             this.disconnect();
             return undefined;
         }
+    }
+    #eligible(): Effect | undefined {
+        const evaluation = this.#evaluate();
+        if (!this.#decision && !this.#closed) this.refresh();
+        return evaluation?.effect;
     }
     /** Reevaluate after a trusted state change. A website signal may request this check only. */
     refresh(): void {
@@ -235,39 +299,60 @@ export class DocumentReceiver {
                 this.#cancelWork();
                 return;
             }
-            if (this.#authority().grant !== "granted") {
-                this.disconnect();
-                return;
-            }
             const current = new AbortController();
+            const evaluation = this.#evaluate();
+            if (this.#closed) return;
             this.#cancelWork(current);
-            const effect = this.#eligible();
-            if (!effect || current.signal.aborted || this.#work !== current) return;
-            const release = this.#apply(effect);
-            if (current.signal.aborted || this.#work !== current || this.#closed) {
-                release();
-                return;
-            }
-            this.#release = release;
-            if (this.#eligible() !== effect) {
-                if (this.#release === release) {
-                    this.#release = undefined;
-                    release();
-                }
-                return;
-            }
-            const validity = this.#authority().access.evidence?.validity;
-            if (validity?.kind === "finite" && Number.isFinite(validity.validUntil))
-                this.#deadline(
-                    validity.validUntil - this.#now(),
+            if (!evaluation || current.signal.aborted || this.#work !== current) return;
+            const observe = (active: boolean) => {
+                if (!active || !this.#appearance) return;
+                this.#stopObserving = this.#appearance.observe(
                     () => {
                         if (!current.signal.aborted) this.refresh();
                     },
                     current.signal,
                 );
+            };
+            if (!evaluation.effect) {
+                observe(evaluation.observe);
+                this.#scheduleDeadline(current, evaluation.validUntil);
+                return;
+            }
+            const release = this.#apply(evaluation.effect);
+            if (current.signal.aborted || this.#work !== current || this.#closed) {
+                release();
+                return;
+            }
+            this.#release = release;
+            const verified = this.#evaluate();
+            if (verified?.effect !== evaluation.effect) {
+                if (this.#release === release) {
+                    this.#release = undefined;
+                    release();
+                }
+                if (this.#decision) {
+                    observe(verified?.observe === true);
+                    if (verified?.observe) this.#scheduleDeadline(current, verified.validUntil);
+                } else {
+                    this.#cancelWork();
+                }
+                return;
+            }
+            observe(verified.observe);
+            this.#scheduleDeadline(current, verified.validUntil);
         } catch {
             this.disconnect();
         }
+    }
+    #scheduleDeadline(current: AbortController, validUntil: number | undefined): void {
+        if (validUntil === undefined) return;
+        this.#deadline(
+            validUntil - this.#now(),
+            () => {
+                if (!current.signal.aborted) this.refresh();
+            },
+            current.signal,
+        );
     }
     /** Stop pending reads and release the active effect without consulting document authority. */
     disconnect(): void {
