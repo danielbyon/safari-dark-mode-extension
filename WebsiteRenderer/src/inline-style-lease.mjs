@@ -1,5 +1,4 @@
 const CHANGE_EVENT = "website-renderer-inline-style-change";
-const START_EVENT = "website-renderer-inline-style-start";
 const STOP_EVENT = "website-renderer-inline-style-stop";
 
 function dispatch(document, type) {
@@ -27,6 +26,8 @@ function isElement(value) {
  * document provides `AbortController`, one signal removes listeners together.
  * A manual removal path handles documents without it. `outputOwnership`
  * identifies the declarations the renderer may restore.
+ * The extension-controlled MAIN-world bridge must already be installed; lease
+ * creation and disposal cannot install or reactivate a bridge instance.
  *
  * @param {{document: Document, isCurrent?: () => boolean,
  *   outputOwnership?: {ownsStyleProperty?: (element: HTMLElement, name: string) => boolean},
@@ -157,8 +158,6 @@ function createInlineStyleLease({document, isCurrent = () => true, outputOwnersh
     }
 
     document.addEventListener(CHANGE_EVENT, onChange, changeListenerOptions);
-    dispatch(document, START_EVENT);
-
     return {
         restoreLatest() {
             const failures = [];

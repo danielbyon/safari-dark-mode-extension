@@ -1,7 +1,6 @@
 
 (() => {
     const CHANGE_EVENT = "website-renderer-inline-style-change";
-    const START_EVENT = "website-renderer-inline-style-start";
     const STOP_EVENT = "website-renderer-inline-style-stop";
     const OUTPUT_WRITE_START_EVENT = "website-renderer-output-write-start";
     const OUTPUT_WRITE_STOP_EVENT = "website-renderer-output-write-stop";
@@ -280,15 +279,33 @@ function wrapStylesheetReplace(prototype) {
         }
     }
 
-    function start() {
+    function registerListener(type, listener) {
+        document.addEventListener(type, listener);
+        cleanups.push(() => document.removeEventListener(type, listener));
+    }
+
+    // Each execution owns one bridge lifetime. A later host execution creates
+    // the next lifetime; a DOM event cannot reactivate this instance.
+    function install() {
         if (active || typeof WeakRef !== "function") {
             return;
         }
         active = true;
-    bridgeGeneration++;
+        bridgeGeneration++;
         try {
             installWrappers();
             seedOpenTree(document);
+            registerListener(STOP_EVENT, stop);
+            registerListener(OUTPUT_WRITE_START_EVENT, () => {
+                if (active) {
+                    rendererWriteDepth++;
+                }
+            });
+            registerListener(OUTPUT_WRITE_STOP_EVENT, () => {
+                if (active && rendererWriteDepth > 0) {
+                    rendererWriteDepth--;
+                }
+            });
         } catch {
             stop();
         }
@@ -299,7 +316,7 @@ function wrapStylesheetReplace(prototype) {
             return;
         }
         active = false;
-    bridgeGeneration++;
+        bridgeGeneration++;
         rendererWriteDepth = 0;
         for (const cleanup of cleanups.splice(0).reverse()) {
             try {
@@ -310,16 +327,5 @@ function wrapStylesheetReplace(prototype) {
         }
     }
 
-    document.addEventListener(START_EVENT, start);
-    document.addEventListener(STOP_EVENT, stop);
-    document.addEventListener(OUTPUT_WRITE_START_EVENT, () => {
-        if (active) {
-            rendererWriteDepth++;
-        }
-    });
-    document.addEventListener(OUTPUT_WRITE_STOP_EVENT, () => {
-        if (active && rendererWriteDepth > 0) {
-            rendererWriteDepth--;
-        }
-    });
+    install();
 })();

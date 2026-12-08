@@ -14,8 +14,13 @@ const candidateRenderer = process.env.RENDERER_UNDER_TEST
     ? await readFile(process.env.RENDERER_UNDER_TEST, "utf8")
     : null;
 let importId = 0;
+const nativeDescriptorsByWindow = new WeakMap();
 
-async function page(t, url = "http://localhost/bridge.html") {
+async function installBridgeScript() {
+    await import(new URL(`../main-world/inline-style-bridge.js?test=${++importId}`, import.meta.url));
+}
+
+async function page(t, url = "http://localhost/bridge.html", beforeBridgeInstall) {
     const window = new JSDOM("<!doctype html><html><head></head><body><p id='target'></p></body></html>", {
         pretendToBeVisual: true,
         runScripts: "outside-only",
@@ -31,7 +36,12 @@ async function page(t, url = "http://localhost/bridge.html") {
             value: name === "document" ? window.document : window[name],
         });
     }
-    await import(new URL(`../main-world/inline-style-bridge.js?test=${++importId}`, import.meta.url));
+    nativeDescriptorsByWindow.set(window, {
+        setProperty: Object.getOwnPropertyDescriptor(window.CSSStyleDeclaration.prototype, "setProperty").value,
+        replace: Object.getOwnPropertyDescriptor(window.CSSStyleSheet.prototype, "replace"),
+    });
+    beforeBridgeInstall?.(window);
+    await installBridgeScript();
     t.after(() => {
         window.document.dispatchEvent(new window.Event(stopEvent));
         for (const [name, descriptor] of previous) {
@@ -46,14 +56,62 @@ async function page(t, url = "http://localhost/bridge.html") {
     return window;
 }
 
+test("retirement ignores public START until a fresh bridge script is installed", async (t) => {
+    const listenerAdds = [];
+    const listenerRemovals = [];
+    const window = await page(t, undefined, (pageWindow) => {
+        const nativeAdd = pageWindow.document.addEventListener;
+        const nativeRemove = pageWindow.document.removeEventListener;
+        pageWindow.document.addEventListener = function (type, listener, options) {
+            if ([stopEvent, outputWriteStartEvent, outputWriteStopEvent].includes(type)) {
+                listenerAdds.push({type, listener});
+            }
+            return Reflect.apply(nativeAdd, this, [type, listener, options]);
+        };
+        pageWindow.document.removeEventListener = function (type, listener, options) {
+            if ([stopEvent, outputWriteStartEvent, outputWriteStopEvent].includes(type)) {
+                listenerRemovals.push({type, listener});
+            }
+            return Reflect.apply(nativeRemove, this, [type, listener, options]);
+        };
+    });
+    const target = window.document.getElementById("target");
+    const prototype = window.CSSStyleDeclaration.prototype;
+    const nativeSetProperty = nativeDescriptorsByWindow.get(window).setProperty;
+    const initialBridgeSetProperty = Object.getOwnPropertyDescriptor(prototype, "setProperty").value;
+    const notifications = [];
+    target.addEventListener(changeEvent, (event) => notifications.push(event));
+
+    window.document.dispatchEvent(new window.Event(startEvent));
+    window.document.dispatchEvent(new window.Event(stopEvent));
+    assert.equal(Object.getOwnPropertyDescriptor(prototype, "setProperty").value, nativeSetProperty);
+    assert.equal(listenerAdds.length, 3);
+    assert.equal(listenerRemovals.length, 3);
+    assert.deepEqual(listenerRemovals.map(({type}) => type).sort(), listenerAdds.map(({type}) => type).sort());
+    for (const {type, listener} of listenerAdds) {
+        assert.ok(listenerRemovals.some((entry) => entry.type === type && entry.listener === listener));
+    }
+
+    window.document.dispatchEvent(new window.Event(startEvent));
+    assert.equal(Object.getOwnPropertyDescriptor(prototype, "setProperty").value, nativeSetProperty);
+    assert.equal(listenerAdds.length, 3);
+    target.style.setProperty("color", "rgb(1, 2, 3)");
+    assert.equal(notifications.length, 0);
+
+    await installBridgeScript();
+    const freshBridgeSetProperty = Object.getOwnPropertyDescriptor(prototype, "setProperty").value;
+    assert.notEqual(freshBridgeSetProperty, nativeSetProperty);
+    assert.notEqual(freshBridgeSetProperty, initialBridgeSetProperty);
+    assert.equal(listenerAdds.length, 6);
+    target.style.setProperty("color", "rgb(4, 5, 6)");
+    assert.equal(notifications.length, 1);
+});
+
 test("a retained detached owner keeps its latest authored inline value for restoration", async (t) => {
     const window = await page(t);
     const {createInlineStyleLease} = loadRuntime(window);
     const target = window.document.getElementById("target");
-    const nativeSetProperty = Object.getOwnPropertyDescriptor(
-        window.CSSStyleDeclaration.prototype,
-        "setProperty",
-    ).value;
+    const nativeSetProperty = nativeDescriptorsByWindow.get(window).setProperty;
     const nativeAddEventListener = target.addEventListener;
     let changeSignal;
     target.addEventListener = function (type, listener, options) {
@@ -123,11 +181,12 @@ test("CSSStyleSheet.replace chains the native result and notifies after success"
     const window = await page(t);
     const sheet = new window.CSSStyleSheet();
     const prototype = window.CSSStyleSheet.prototype;
-    const original = Object.getOwnPropertyDescriptor(prototype, "replace");
+    const original = nativeDescriptorsByWindow.get(window).replace;
     const value = {completed: true};
     const nativePromise = window.Promise.resolve(value);
     let receiver;
     let argumentsReceived;
+    window.document.dispatchEvent(new window.Event(stopEvent));
     Object.defineProperty(prototype, "replace", {
         configurable: true,
         writable: true,
@@ -137,12 +196,11 @@ test("CSSStyleSheet.replace chains the native result and notifies after success"
             return nativePromise;
         },
     });
+    await installBridgeScript();
     const notifications = [];
     window.document.addEventListener(stylesheetReplacedEvent, (event) => {
         notifications.push(event.detail.sheet);
     });
-    window.document.dispatchEvent(new window.Event(startEvent));
-
     try {
         const returned = sheet.replace("p { color: red; }", "second argument");
         assert.notEqual(returned, nativePromise);
@@ -164,9 +222,10 @@ test("CSSStyleSheet.replace preserves synchronous exceptions and rejection reaso
     const window = await page(t);
     const sheet = new window.CSSStyleSheet();
     const prototype = window.CSSStyleSheet.prototype;
-    const original = Object.getOwnPropertyDescriptor(prototype, "replace");
+    const original = nativeDescriptorsByWindow.get(window).replace;
     const failure = new Error("native replacement failed");
     let nativePromise;
+    window.document.dispatchEvent(new window.Event(stopEvent));
     Object.defineProperty(prototype, "replace", {
         configurable: true,
         writable: true,
@@ -178,10 +237,9 @@ test("CSSStyleSheet.replace preserves synchronous exceptions and rejection reaso
             return nativePromise;
         },
     });
+    await installBridgeScript();
     const notifications = [];
     window.document.addEventListener(stylesheetReplacedEvent, (event) => notifications.push(event));
-    window.document.dispatchEvent(new window.Event(startEvent));
-
     try {
         assert.throws(() => sheet.replace("throw"), (error) => error === failure);
         const returned = sheet.replace("reject");
@@ -202,15 +260,15 @@ test("CSSStyleSheet.replace preserves synchronous exceptions and rejection reaso
 
 test("pending replacement notifications retire with their renderer effect", async (t) => {
     const window = await page(t);
-    const {createAppliedEffect} = loadRuntime(window);
     const sheet = new window.CSSStyleSheet();
     const prototype = window.CSSStyleSheet.prototype;
-    const original = Object.getOwnPropertyDescriptor(prototype, "replace");
+    const original = nativeDescriptorsByWindow.get(window).replace;
     let complete;
     const nativePromise = new window.Promise((resolve) => {
         complete = resolve;
     });
     let refreshCount = 0;
+    window.document.dispatchEvent(new window.Event(stopEvent));
     Object.defineProperty(prototype, "replace", {
         configurable: true,
         writable: true,
@@ -218,6 +276,8 @@ test("pending replacement notifications retire with their renderer effect", asyn
             return nativePromise;
         },
     });
+    await installBridgeScript();
+    const {createAppliedEffect} = loadRuntime(window);
     const effect = createAppliedEffect({
         document: window.document,
         renderer: {
@@ -254,13 +314,13 @@ test("pending replacement notifications retire with their renderer effect", asyn
 
 test("renderer refresh failures do not reject successful website replacement", async (t) => {
     const window = await page(t);
-    const {createAppliedEffect} = loadRuntime(window);
     const sheet = new window.CSSStyleSheet();
     const prototype = window.CSSStyleSheet.prototype;
-    const original = Object.getOwnPropertyDescriptor(prototype, "replace");
+    const original = nativeDescriptorsByWindow.get(window).replace;
     const nativePromise = window.Promise.resolve(sheet);
     const refreshFailure = new Error("renderer refresh failed");
     let refreshCount = 0;
+    window.document.dispatchEvent(new window.Event(stopEvent));
     Object.defineProperty(prototype, "replace", {
         configurable: true,
         writable: true,
@@ -268,6 +328,8 @@ test("renderer refresh failures do not reject successful website replacement", a
             return nativePromise;
         },
     });
+    await installBridgeScript();
+    const {createAppliedEffect} = loadRuntime(window);
     const effect = createAppliedEffect({
         document: window.document,
         renderer: {
@@ -368,10 +430,7 @@ test("a shadow-root owner stays tracked after its latest write detaches it", asy
     const host = window.document.createElement("div");
     const root = host.attachShadow({mode: "open"});
     const target = window.document.createElement("p");
-    const nativeSetProperty = Object.getOwnPropertyDescriptor(
-        window.CSSStyleDeclaration.prototype,
-        "setProperty",
-    ).value;
+    const nativeSetProperty = nativeDescriptorsByWindow.get(window).setProperty;
     root.append(target);
     window.document.body.append(host);
     const lease = createInlineStyleLease({
@@ -395,10 +454,7 @@ test("cached declarations map to their owner and notify listeners synchronously"
     const window = await page(t);
     const target = window.document.getElementById("target");
     const declaration = target.style;
-    const nativeSetProperty = Object.getOwnPropertyDescriptor(
-        window.CSSStyleDeclaration.prototype,
-        "setProperty",
-    ).value;
+    const nativeSetProperty = nativeDescriptorsByWindow.get(window).setProperty;
     let notification;
     target.addEventListener(changeEvent, (event) => {
         notification = event;
@@ -475,14 +531,14 @@ test("direct property setters and cssText replacement send declaration hints", a
     const window = await page(t);
     const target = window.document.getElementById("target");
     const setterValues = new WeakMap();
+    window.document.dispatchEvent(new window.Event(stopEvent));
     Object.defineProperty(window.CSSStyleDeclaration.prototype, "cssFloat", {
         configurable: true,
         set(value) { setterValues.set(this, value); },
     });
+    await installBridgeScript();
     const details = [];
     target.addEventListener(changeEvent, (event) => details.push({...event.detail}));
-    window.document.dispatchEvent(new window.Event(startEvent));
-
     const beforeFloatWrite = target.getAttribute("style");
     target.style.cssFloat = "left";
     const afterFloatWrite = target.getAttribute("style");

@@ -5,6 +5,7 @@ import WebKit
 
 final class BrowserRuntimeControl: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
     private var webView: WKWebView!
+    private var bridgeSource = ""
     private var finished = false
     private var passedControls = Set<String>()
     private var controlResults: [String: Any] = [:]
@@ -12,6 +13,7 @@ final class BrowserRuntimeControl: NSObject, WKNavigationDelegate, WKScriptMessa
     func run() {
         let packageRoot = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
         let bridge = read("main-world/inline-style-bridge.js", from: packageRoot)
+        bridgeSource = bridge
         let renderer = read(".build/vendor/darkreader.js", from: packageRoot)
         let lease = read("src/inline-style-lease.mjs", from: packageRoot)
         let effect = read("src/applied-effect.mjs", from: packageRoot)
@@ -23,6 +25,48 @@ final class BrowserRuntimeControl: NSObject, WKNavigationDelegate, WKScriptMessa
         let isolatedWorld = WKContentWorld.world(name: "WebsiteRendererControl")
         controller.add(self, contentWorld: isolatedWorld, name: "rendererControlReady")
         controller.add(self, contentWorld: .page, name: "rendererNativeControl")
+        let descriptorCapture = """
+        const nativeSetPropertyDescriptor =
+          Object.getOwnPropertyDescriptor(CSSStyleDeclaration.prototype, "setProperty");
+        const nativeReplaceDescriptor =
+          Object.getOwnPropertyDescriptor(CSSStyleSheet.prototype, "replace");
+        if (typeof nativeReplaceDescriptor?.value !== "function") {
+          throw new Error("CSSStyleSheet.replace is unavailable in the WKWebView control");
+        }
+        let releasePendingReplacement;
+        const pendingReplacementMarker = "/* bridge-retirement-pending-replacement */";
+        const nativeReplace = nativeReplaceDescriptor.value;
+        const fixtureReplace = function (...args) {
+          if (args[0] === pendingReplacementMarker) {
+            return new Promise((resolve) => {
+              releasePendingReplacement = () => resolve(this);
+            });
+          }
+          return Reflect.apply(nativeReplace, this, args);
+        };
+        Object.defineProperty(CSSStyleSheet.prototype, "replace", {
+          ...nativeReplaceDescriptor,
+          value: fixtureReplace
+        });
+        globalThis.__websiteRendererNativeDescriptors = {
+          setProperty: nativeSetPropertyDescriptor,
+          replaceBaseline: Object.getOwnPropertyDescriptor(CSSStyleSheet.prototype, "replace"),
+          nativeReplace,
+          pendingReplacementMarker,
+          releasePendingReplacement() {
+            if (!releasePendingReplacement) {
+              throw new Error("The pending replacement was not started");
+            }
+            releasePendingReplacement();
+          }
+        };
+        """
+        controller.addUserScript(WKUserScript(
+            source: descriptorCapture,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: true,
+            in: .page
+        ))
         controller.addUserScript(WKUserScript(
             source: bridge,
             injectionTime: .atDocumentStart,
@@ -76,6 +120,31 @@ final class BrowserRuntimeControl: NSObject, WKNavigationDelegate, WKScriptMessa
             return
         }
         if message.name == "rendererNativeControl" {
+            if body["stage"] as? String == "bridge-retired" {
+                guard body["ok"] as? Bool == true else {
+                    finish("Bridge retirement control failed: \(body)", code: 1)
+                    return
+                }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self else { return }
+                    self.webView.evaluateJavaScript(self.bridgeSource, in: nil, in: .page) { installResult in
+                        if case .failure(let error) = installResult {
+                            self.finish("Host could not install a fresh MAIN-world bridge: \(error)", code: 1)
+                            return
+                        }
+                        self.webView.evaluateJavaScript(
+                            "globalThis.continueRendererNativeControl()",
+                            in: nil,
+                            in: .page
+                        ) { continuationResult in
+                            if case .failure(let error) = continuationResult {
+                                self.finish("Could not resume the bridge lifecycle control: \(error)", code: 1)
+                            }
+                        }
+                    }
+                }
+                return
+            }
             guard body["ok"] as? Bool == true else {
                 let output = (try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys]))
                     .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
@@ -106,11 +175,6 @@ final class BrowserRuntimeControl: NSObject, WKNavigationDelegate, WKScriptMessa
           style.setProperty(property, rendererValue, rendererPriority);
           const synchronousOwner = target.getAttribute("data-inline-bridge-owner");
           document.dispatchEvent(new Event("website-renderer-control-disable", {bubbles: true}));
-          const retained = document.getElementById("retained");
-          document.dispatchEvent(new Event("website-renderer-control-detached-start"));
-          retained.style.setProperty("color", "rgb(30, 40, 50)", "important");
-          retained.remove();
-          retained.style.setProperty("color", "rgb(70, 80, 90)", "important");
           return JSON.stringify({
             ready: root.dataset.rendererControlReady === "yes",
             startupError: root.dataset.rendererControlError ?? null,
@@ -122,10 +186,6 @@ final class BrowserRuntimeControl: NSObject, WKNavigationDelegate, WKScriptMessa
             disabled: root.dataset.rendererControlDisabled === "true",
             finalValue: style.getPropertyValue(property),
             finalPriority: style.getPropertyPriority(property),
-            detachedOwner: retained.isConnected === false,
-            detachedLeaseDisposed: root.dataset.detachedLeaseDisposed === "true",
-            detachedValue: retained.style.getPropertyValue(property),
-            detachedPriority: retained.style.getPropertyPriority(property),
           });
         })()
         """
@@ -157,47 +217,84 @@ final class BrowserRuntimeControl: NSObject, WKNavigationDelegate, WKScriptMessa
                     (result["synchronousOwner"] as? String == "target") &&
                     (result["disabled"] as? Bool == true) &&
                     (result["rendererOutputFeedback"] as? String == "0") &&
-                    generatedValue == finalValue && generatedPriority == finalPriority &&
-                    (result["detachedOwner"] as? Bool == true)
+                    generatedValue == finalValue && generatedPriority == finalPriority
                 let output = (try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]))
                     .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
                 guard valid else {
                     self.finish(output, code: 1)
                     return
                 }
-                self.webView.callAsyncJavaScript(
-                    "return JSON.stringify(globalThis.runDetachedLeaseControl())",
-                    arguments: [:],
-                    in: nil,
-                    in: WKContentWorld.world(name: "WebsiteRendererControl")
-                ) { detachedControl in
-                    guard case .success(let detachedValue) = detachedControl,
-                        let json = detachedValue as? String,
-                        let data = json.data(using: .utf8),
-                        let detachedResult = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-                    else {
-                        self.finish("Detached lease restoration did not return a result", code: 1)
+                self.webView.evaluateJavaScript(self.bridgeSource, in: nil, in: .page) { installResult in
+                    guard case .success = installResult else {
+                        self.finish("Host could not install the bridge for detached-owner control", code: 1)
                         return
                     }
-                    let restoredValue = detachedResult["value"] as? String ?? ""
-                    let restoredPriority = detachedResult["priority"] as? String ?? ""
-                    let restored = (detachedResult["disposed"] as? Bool == true) &&
-                        restoredValue == "rgb(70, 80, 90)" && restoredPriority == "important"
-                    guard restored else {
-                        let output = (try? JSONSerialization.data(withJSONObject: detachedResult, options: [.sortedKeys]))
-                            .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-                        self.finish("Detached lease restoration failed: \(output)", code: 1)
-                        return
-                    }
-                    result["detachedLeaseDisposed"] = true
-                    result["detachedValue"] = restoredValue
-                    result["detachedPriority"] = restoredPriority
-                    self.passedControls.insert("cross-world")
-                    self.controlResults["crossWorld"] = result
-                    self.finishWhenControlsPass()
-                    self.webView.evaluateJavaScript("globalThis.runRendererNativeControl()") { _, error in
-                        if let error {
-                            self.finish("Could not start actual renderer browser control: \(error)", code: 1)
+                    let detachedAction = """
+                    (() => {
+                      const retained = document.getElementById("retained");
+                      document.dispatchEvent(new Event("website-renderer-control-detached-start"));
+                      retained.style.setProperty("color", "rgb(30, 40, 50)", "important");
+                      retained.remove();
+                      retained.style.setProperty("color", "rgb(70, 80, 90)", "important");
+                      return JSON.stringify({detachedOwner: retained.isConnected === false});
+                    })()
+                    """
+                    self.webView.evaluateJavaScript(detachedAction, in: nil, in: .page) { actionResult in
+                        guard case .success(let actionValue) = actionResult,
+                            let json = actionValue as? String,
+                            let data = json.data(using: .utf8),
+                            let actionDetails = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                            actionDetails["detachedOwner"] as? Bool == true
+                        else {
+                            self.finish("Could not run the detached-owner browser action", code: 1)
+                            return
+                        }
+                        result["detachedOwner"] = true
+                        self.webView.callAsyncJavaScript(
+                            "return JSON.stringify(globalThis.runDetachedLeaseControl())",
+                            arguments: [:],
+                            in: nil,
+                            in: WKContentWorld.world(name: "WebsiteRendererControl")
+                        ) { detachedControl in
+                            guard case .success(let detachedValue) = detachedControl,
+                                let json = detachedValue as? String,
+                                let data = json.data(using: .utf8),
+                                let detachedResult = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+                            else {
+                                self.finish("Detached lease restoration did not return a result", code: 1)
+                                return
+                            }
+                            let restoredValue = detachedResult["value"] as? String ?? ""
+                            let restoredPriority = detachedResult["priority"] as? String ?? ""
+                            let restored = (detachedResult["disposed"] as? Bool == true) &&
+                                restoredValue == "rgb(70, 80, 90)" && restoredPriority == "important"
+                            guard restored else {
+                                let output = (try? JSONSerialization.data(withJSONObject: detachedResult, options: [.sortedKeys]))
+                                    .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+                                self.finish("Detached lease restoration failed: \(output)", code: 1)
+                                return
+                            }
+                            result["detachedLeaseDisposed"] = true
+                            result["detachedValue"] = restoredValue
+                            result["detachedPriority"] = restoredPriority
+                            self.passedControls.insert("cross-world")
+                            self.controlResults["crossWorld"] = result
+                            self.finishWhenControlsPass()
+                            self.webView.evaluateJavaScript(self.bridgeSource, in: nil, in: .page) { installResult in
+                                guard case .success = installResult else {
+                                    self.finish("Host could not install the bridge for actual renderer control", code: 1)
+                                    return
+                                }
+                                self.webView.evaluateJavaScript(
+                                    "globalThis.runRendererNativeControl()",
+                                    in: nil,
+                                    in: .page
+                                ) { startResult in
+                                    if case .failure(let error) = startResult {
+                                        self.finish("Could not start actual renderer browser control: \(error)", code: 1)
+                                    }
+                                }
+                            }
                         }
                     }
                 }

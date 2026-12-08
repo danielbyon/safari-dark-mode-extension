@@ -18,7 +18,17 @@
         if (!globalThis.CSSStyleSheet || !("adoptedStyleSheets" in document)) {
             throw new Error("Native adopted stylesheet lists are unavailable in this WebKit runtime");
         }
-        const nativeReplace = CSSStyleSheet.prototype.replace;
+        const nativeDescriptors = globalThis.__websiteRendererNativeDescriptors;
+        const nativeReplace = nativeDescriptors?.nativeReplace;
+        const nativeReplaceBaseline = nativeDescriptors?.replaceBaseline?.value;
+        const nativeSetProperty = nativeDescriptors?.setProperty?.value;
+        if (typeof nativeReplace !== "function" || typeof nativeReplaceBaseline !== "function" ||
+            typeof nativeSetProperty !== "function") {
+            throw new Error("The WebKit fixture did not capture native descriptors before bridge installation");
+        }
+        const initialBridgeReplace = CSSStyleSheet.prototype.replace;
+        const initialBridgeActive = initialBridgeReplace !== nativeReplaceBaseline &&
+            CSSStyleDeclaration.prototype.setProperty !== nativeSetProperty;
         const adoptedSheet = new CSSStyleSheet();
         adoptedSheet.replaceSync("#actual-target { color: #212c37; }");
         document.adoptedStyleSheets = [adoptedSheet];
@@ -65,29 +75,60 @@
             websiteStyle.sheet === websiteSheet &&
             JSON.stringify([...websiteSheet.cssRules].map((rule) => rule.cssText)) === JSON.stringify(websiteRules);
 
-        effect.dispose();
-        const retainedWhileDisabled = retainedList.includes(adoptedSheet);
-        const secondEffect = globalThis.WebsiteRenderer.createAppliedEffect({
-            document,
-            renderer,
-            enableArguments: [{immediateModify: true}],
-            isCurrent: () => true,
-        });
-        const reactivatedList = document.adoptedStyleSheets;
-        const retainedAfterReactivation = retainedList.includes(adoptedSheet);
-        const adoptedListStable = retainedBeforeDisable && retainedWhileDisabled &&
-            retainedAfterReactivation && reactivatedList.includes(adoptedSheet);
-        const adoptedStyleSheetArray = Array.isArray(reactivatedList);
-        const adoptedRendererSheetCount = reactivatedList.filter((sheet) => sheet !== adoptedSheet).length;
-        const rendererMode = document.documentElement.getAttribute("data-darkreader-mode");
-
         let replacementEventCount = 0;
         let replacementEventSheetMatches = false;
         document.addEventListener("website-renderer-stylesheet-replaced", (event) => {
             replacementEventCount++;
             replacementEventSheetMatches ||= event.detail?.sheet === adoptedSheet;
         });
-        const replacementHookInstalled = CSSStyleSheet.prototype.replace !== nativeReplace;
+        let inlineHintCount = 0;
+        target.addEventListener("website-renderer-inline-style-change", () => inlineHintCount++);
+        const retiredPendingReplacement = adoptedSheet.replace(nativeDescriptors.pendingReplacementMarker);
+        effect.dispose();
+        const retainedWhileDisabled = retainedList.includes(adoptedSheet);
+        const nativeMethodsRestored = CSSStyleSheet.prototype.replace === nativeReplaceBaseline &&
+            CSSStyleDeclaration.prototype.setProperty === nativeSetProperty;
+        document.dispatchEvent(new Event("website-renderer-inline-style-start"));
+        const forgedStartIgnored = CSSStyleSheet.prototype.replace === nativeReplaceBaseline &&
+            CSSStyleDeclaration.prototype.setProperty === nativeSetProperty;
+        const hintsBeforeRetiredWrite = inlineHintCount;
+        target.style.setProperty("--website-renderer-retired-control", "1");
+        const retiredInlineListenerInert = inlineHintCount === hintsBeforeRetiredWrite;
+        report({
+            stage: "bridge-retired",
+            ok: initialBridgeActive && nativeMethodsRestored && forgedStartIgnored &&
+                retiredInlineListenerInert && replacementEventCount === 0,
+            initialBridgeActive,
+            nativeMethodsRestored,
+            forgedStartIgnored,
+            retiredInlineListenerInert,
+            retainedWhileDisabled,
+        });
+
+        globalThis.continueRendererNativeControl = () => {
+            (async () => {
+                const reactivatedBridgeReplace = CSSStyleSheet.prototype.replace;
+                const freshBridgeInstalled = reactivatedBridgeReplace !== nativeReplaceBaseline &&
+                    reactivatedBridgeReplace !== initialBridgeReplace &&
+                    CSSStyleDeclaration.prototype.setProperty !== nativeSetProperty;
+                const secondEffect = globalThis.WebsiteRenderer.createAppliedEffect({
+                    document,
+                    renderer,
+                    enableArguments: [{immediateModify: true}],
+                    isCurrent: () => true,
+                });
+                nativeDescriptors.releasePendingReplacement();
+                const retiredReplacementResult = await retiredPendingReplacement;
+                const pendingRetiredReplacementInert = retiredReplacementResult === adoptedSheet &&
+                    replacementEventCount === 0;
+                const reactivatedList = document.adoptedStyleSheets;
+                const retainedAfterReactivation = retainedList.includes(adoptedSheet);
+                const adoptedListStable = retainedBeforeDisable && retainedWhileDisabled &&
+                    retainedAfterReactivation && reactivatedList.includes(adoptedSheet);
+                const adoptedStyleSheetArray = Array.isArray(reactivatedList);
+                const adoptedRendererSheetCount = reactivatedList.filter((sheet) => sheet !== adoptedSheet).length;
+                const rendererMode = document.documentElement.getAttribute("data-darkreader-mode");
+                const replacementHookInstalled = CSSStyleSheet.prototype.replace !== nativeReplaceBaseline;
         const rendererRefreshAvailable = typeof renderer.refreshStylesheets === "function";
         let replacementRefreshCount = 0;
         if (rendererRefreshAvailable) {
@@ -135,10 +176,20 @@
             reportedError !== null && nativeError !== null &&
             reportedError.name === nativeError.name && reportedError.message === nativeError.message;
 
-        secondEffect.dispose();
-        report({
-            ok: suspensionWorked && websiteSheetPreserved && adoptedListStable &&
+                const lifecycleWorked = pendingRetiredReplacementInert && freshBridgeInstalled &&
+                    nativeMethodsRestored && forgedStartIgnored && retiredInlineListenerInert;
+                secondEffect.dispose();
+                delete globalThis.continueRendererNativeControl;
+                report({
+            ok: lifecycleWorked && suspensionWorked && websiteSheetPreserved && adoptedListStable &&
                 asynchronousReplacementWorked && unhandledReplacementReporting,
+            lifecycleWorked,
+            initialBridgeActive,
+            nativeMethodsRestored,
+            forgedStartIgnored,
+            retiredInlineListenerInert,
+            pendingRetiredReplacementInert,
+            freshBridgeInstalled,
             suspensionWorked,
             websiteSheetPreserved,
             adoptedListStable,
@@ -167,7 +218,13 @@
             resumedColor,
             nativeError,
             reportedError,
-        });
+                });
+            })().catch((error) => report({
+                ok: false,
+                error: String(error),
+                stack: error?.stack ?? null,
+            }));
+        };
         })().catch((error) => report({
             ok: false,
             error: String(error),

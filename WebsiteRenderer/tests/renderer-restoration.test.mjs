@@ -527,15 +527,15 @@ test("website writes to renderer-owned style properties remain observable", asyn
 
 test("forged inline-style notifications affect only owned state within the active effect", (t) => {
     const {document, window} = page(t, "", "<p id='target'></p>");
+    const nativeSetProperty = Object.getOwnPropertyDescriptor(
+        window.CSSStyleDeclaration.prototype,
+        "setProperty",
+    ).value;
     window.eval(inlineStyleBridge);
     const target = document.getElementById("target");
     const property = "--renderer-owned-probe";
     const unrelated = "color";
     target.style.setProperty(unrelated, "rgb(1, 2, 3)");
-    const nativeSetProperty = Object.getOwnPropertyDescriptor(
-        window.CSSStyleDeclaration.prototype,
-        "setProperty",
-    ).value;
     let enableCount = 0;
     const renderer = {
         outputOwnership: {
