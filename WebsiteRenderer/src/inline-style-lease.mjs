@@ -18,8 +18,10 @@ function isElement(value) {
  * The main-world bridge sends synchronous, composed notifications after
  * successful CSSOM calls. The lease keeps owner references weak and restores
  * the latest declarations after renderer cleanup, including owners later
- * detached from the document. `outputOwnership.ownsStyleProperty` supplies
- * the ownership check for each declaration the renderer may restore.
+ * detached from the document. When the document provides `AbortController`,
+ * one abort signal removes document and owner listeners together. A manual
+ * removal path handles documents without it. `outputOwnership.ownsStyleProperty`
+ * supplies the ownership check for each declaration the renderer may restore.
  *
  * @param {{document: Document, isCurrent?: () => boolean,
  *   outputOwnership?: {ownsStyleProperty?: (element: HTMLElement, name: string) => boolean}}} options
@@ -33,6 +35,13 @@ function createInlineStyleLease({document, isCurrent = () => true, outputOwnersh
     const records = new Set();
     const ownersWithListener = new WeakSet();
     const handledEvents = new WeakSet();
+    const AbortControllerConstructor = document.defaultView?.AbortController;
+    const listenerController = typeof AbortControllerConstructor === "function"
+        ? new AbortControllerConstructor()
+        : null;
+    const changeListenerOptions = listenerController
+        ? {capture: true, signal: listenerController.signal}
+        : true;
     let state = "active";
 
     function recordFor(element) {
@@ -48,7 +57,7 @@ function createInlineStyleLease({document, isCurrent = () => true, outputOwnersh
         }
         if (!ownersWithListener.has(element)) {
             ownersWithListener.add(element);
-            element.addEventListener(CHANGE_EVENT, onChange, true);
+            element.addEventListener(CHANGE_EVENT, onChange, changeListenerOptions);
         }
         return record;
     }
@@ -112,7 +121,7 @@ function createInlineStyleLease({document, isCurrent = () => true, outputOwnersh
         }
     }
 
-    document.addEventListener(CHANGE_EVENT, onChange, true);
+    document.addEventListener(CHANGE_EVENT, onChange, changeListenerOptions);
     dispatch(document, START_EVENT);
 
     return {
@@ -164,9 +173,13 @@ function createInlineStyleLease({document, isCurrent = () => true, outputOwnersh
                     failures.push(error);
                 }
             };
-            attempt(() => document.removeEventListener(CHANGE_EVENT, onChange, true));
-            for (const record of records) {
-                attempt(() => record.owner.deref()?.removeEventListener(CHANGE_EVENT, onChange, true));
+            if (listenerController) {
+                attempt(() => listenerController.abort());
+            } else {
+                attempt(() => document.removeEventListener(CHANGE_EVENT, onChange, true));
+                for (const record of records) {
+                    attempt(() => record.owner.deref()?.removeEventListener(CHANGE_EVENT, onChange, true));
+                }
             }
             try {
                 dispatch(document, STOP_EVENT);

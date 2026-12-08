@@ -72,12 +72,17 @@
             },
             });
         }, {once: true});
-        document.addEventListener("website-renderer-control-detached-reset", () => {
+        globalThis.runDetachedLeaseControl = () => {
             retained.style.setProperty("color", "rgb(10, 20, 30)", "important");
             detachedLease.restoreLatest();
             detachedLease.dispose();
             document.documentElement.dataset.detachedLeaseDisposed = "true";
-        }, {once: true});
+            return {
+                disposed: document.documentElement.dataset.detachedLeaseDisposed === "true",
+                value: retained.style.getPropertyValue("color"),
+                priority: retained.style.getPropertyPriority("color"),
+            };
+        };
         asyncOutputComplete.then(() => {
             document.documentElement.dataset.rendererOutputFeedback = String(inlineNotifications);
             document.documentElement.dataset.rendererAsyncOutputComplete = "true";

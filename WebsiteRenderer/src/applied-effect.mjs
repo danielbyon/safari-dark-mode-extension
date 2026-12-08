@@ -36,10 +36,11 @@ function runRendererOperation(document, operation) {
     return result;
 }
 
-function changedStyleProperties(document, target, previousText) {
+function changedStyleProperties(document, previousText, currentText) {
     const previous = document.createElement("span").style;
     previous.cssText = previousText ?? "";
-    const current = target.style;
+    const current = document.createElement("span").style;
+    current.cssText = currentText ?? "";
     const names = new Set();
     for (let index = 0; index < previous.length; index++) names.add(previous.item(index));
     for (let index = 0; index < current.length; index++) names.add(current.item(index));
@@ -47,13 +48,13 @@ function changedStyleProperties(document, target, previousText) {
         previous.getPropertyPriority(name) !== current.getPropertyPriority(name));
 }
 
-function isRendererOutputMutation(document, record, ownership) {
+function isRendererOutputMutation(document, record, ownership, currentStyleText) {
     if (ownership?.isOwnedNode?.(record.target)) {
         return true;
     }
     if (record.type === "attributes") {
         if (record.attributeName === "style" && record.target?.nodeType === 1) {
-            const changed = changedStyleProperties(document, record.target, record.oldValue);
+            const changed = changedStyleProperties(document, record.oldValue, currentStyleText);
             return changed.length > 0 && changed.every((name) => ownership?.ownsStyleProperty?.(record.target, name));
         }
         return ownership?.ownsAttribute?.(record.target, record.attributeName) === true;
@@ -84,9 +85,13 @@ function readWebsiteSynchronously(readWebsite) {
  * preview identity, access deadline, and renderer config remain current.
  * `isCurrent` checks authority when work runs; the caller disposes the effect
  * when any listed lifetime value changes. `withOutputSuspended` disables
- * renderer output around one synchronous website read and resumes it while
- * authority remains current. `refresh` sends selected stylesheets to the
- * renderer's incremental refresh API. An empty selection refreshes all sheets.
+ * renderer output, restores the latest authored inline declarations, reads
+ * website appearance synchronously, and resumes only while authority remains
+ * current. Renderer records are filtered by node and property identity.
+ * Website records created during renderer writes are queued until each write
+ * completes, while pending and read-time website mutations remain observable.
+ * `refresh` sends selected stylesheets to the renderer's incremental refresh
+ * API. An empty selection refreshes all sheets.
  *
  * @param {{document: Document, renderer: {
  *   enable: (...args: unknown[]) => unknown, disable: () => unknown,
@@ -128,12 +133,32 @@ function createAppliedEffect({
     let state = "active";
     let generation = 0;
     let suspensionDepth = 0;
+    let notifyingOutputSuspended = false;
     let rendererOperationDepth = 0;
     let refreshQueued = false;
     let refreshAllQueued = false;
     let queuedSheets = new Set();
     let refreshFlushScheduled = false;
-    const observer = MutationObserverConstructor ? new MutationObserverConstructor((records) => {
+    function websiteMutationRecords(records) {
+        const latestStyleByTarget = new Map();
+        const websiteRecords = [];
+        for (let index = records.length - 1; index >= 0; index--) {
+            const record = records[index];
+            let currentStyleText;
+            if (record.type === "attributes" && record.attributeName === "style") {
+                currentStyleText = latestStyleByTarget.has(record.target)
+                    ? latestStyleByTarget.get(record.target)
+                    : record.target.getAttribute("style");
+                latestStyleByTarget.set(record.target, record.oldValue);
+            }
+            if (!isRendererOutputMutation(document, record, renderer.outputOwnership, currentStyleText)) {
+                websiteRecords.push(record);
+            }
+        }
+        return websiteRecords.reverse();
+    }
+
+    function deliverWebsiteMutationRecords(records) {
         if (state !== "active") {
             return;
         }
@@ -141,16 +166,48 @@ function createAppliedEffect({
             dispose();
             return;
         }
-        const websiteRecords = records.filter((record) => !isRendererOutputMutation(
-            document,
-            record,
-            renderer.outputOwnership,
-        ));
-        if (websiteRecords.length > 0) {
-            onMutation?.(websiteRecords);
+        if (records.length > 0) {
+            onMutation?.(records);
         }
-    }) : null;
+    }
+
+    function deliverMutationRecords(records) {
+        deliverWebsiteMutationRecords(websiteMutationRecords(records));
+    }
+
+    function queueSuspensionMutationDelivery(records) {
+        const websiteRecords = websiteMutationRecords(records);
+        if (websiteRecords.length > 0) {
+            document.defaultView.queueMicrotask(() => deliverWebsiteMutationRecords(websiteRecords));
+        }
+    }
+
+    const observer = MutationObserverConstructor
+        ? new MutationObserverConstructor(deliverMutationRecords)
+        : null;
     observer?.observe(document, observeOptions());
+
+    function deliverPendingMutations() {
+        const records = observer?.takeRecords() ?? [];
+        if (records.length > 0) {
+            deliverMutationRecords(records);
+        }
+    }
+
+    function runSuspensionRendererOperation(operation) {
+        let result;
+        let failure;
+        try {
+            result = runRendererOperation(document, operation);
+        } catch (error) {
+            failure = error;
+        }
+        queueSuspensionMutationDelivery(observer?.takeRecords() ?? []);
+        if (failure) {
+            throw failure;
+        }
+        return result;
+    }
 
     function queueRefresh(sheets) {
         if (state !== "active") {
@@ -202,18 +259,23 @@ function createAppliedEffect({
             dispose();
             return false;
         }
+        deliverPendingMutations();
+        if (state !== "active") {
+            return false;
+        }
+        if (!isCurrent()) {
+            dispose();
+            return false;
+        }
 
         const entryGeneration = generation;
         let result;
         let disableAttempted = false;
         let disableSucceeded = false;
+        let authoredInlineStateRestored = false;
+        let suspendNotificationAttempted = false;
         const failures = [];
         suspensionDepth++;
-        try {
-            emit(document, OUTPUT_SUSPEND_EVENT);
-        } catch (error) {
-            failures.push(error);
-        }
 
         if (state === "active" && generation === entryGeneration) {
             try {
@@ -221,7 +283,7 @@ function createAppliedEffect({
                     dispose();
                 } else {
                     disableAttempted = true;
-                    runRendererOperation(document, () => renderer.disable());
+                    runSuspensionRendererOperation(() => renderer.disable());
                     disableSucceeded = true;
                 }
             } catch (error) {
@@ -229,7 +291,37 @@ function createAppliedEffect({
             }
         }
 
-        if (disableSucceeded && state === "active" && generation === entryGeneration) {
+        if (disableAttempted && state === "active" && generation === entryGeneration) {
+            try {
+                if (!isCurrent()) {
+                    dispose();
+                } else {
+                    runSuspensionRendererOperation(() => activeInlineStyles.restoreLatest());
+                    authoredInlineStateRestored = true;
+                }
+            } catch (error) {
+                failures.push(error);
+            }
+        }
+
+        if (disableSucceeded && authoredInlineStateRestored && state === "active" && generation === entryGeneration) {
+            notifyingOutputSuspended = true;
+            try {
+                suspendNotificationAttempted = true;
+                emit(document, OUTPUT_SUSPEND_EVENT);
+            } catch (error) {
+                failures.push(error);
+            } finally {
+                notifyingOutputSuspended = false;
+                try {
+                    deliverPendingMutations();
+                } catch (error) {
+                    failures.push(error);
+                }
+            }
+        }
+
+        if (disableSucceeded && authoredInlineStateRestored && state === "active" && generation === entryGeneration) {
             try {
                 if (!isCurrent()) {
                     dispose();
@@ -238,6 +330,12 @@ function createAppliedEffect({
                 }
             } catch (error) {
                 failures.push(error);
+            } finally {
+                try {
+                    deliverPendingMutations();
+                } catch (error) {
+                    failures.push(error);
+                }
             }
         }
 
@@ -246,7 +344,7 @@ function createAppliedEffect({
                 if (!isCurrent()) {
                     dispose();
                 } else if (disableAttempted) {
-                    runRendererOperation(document, () => renderer.enable(...enableArguments));
+                    runSuspensionRendererOperation(() => renderer.enable(...enableArguments));
                 }
             } catch (error) {
                 failures.push(error);
@@ -258,7 +356,7 @@ function createAppliedEffect({
             }
         }
 
-        if (state === "active" && generation === entryGeneration) {
+        if (suspendNotificationAttempted && state === "active" && generation === entryGeneration) {
             try {
                 emit(document, OUTPUT_RESUME_EVENT);
             } catch (error) {
@@ -324,7 +422,9 @@ function createAppliedEffect({
             attempt(() => emit(document, OUTPUT_SUSPEND_EVENT));
         }
         attempt(() => observer?.disconnect());
-        attempt(() => runRendererOperation(document, () => renderer.disable()));
+        if (!notifyingOutputSuspended) {
+            attempt(() => runRendererOperation(document, () => renderer.disable()));
+        }
         attempt(() => activeInlineStyles.restoreLatest());
         attempt(() => activeInlineStyles.dispose());
         attempt(() => renderer.outputOwnership?.clear?.());

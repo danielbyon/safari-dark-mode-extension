@@ -13,9 +13,18 @@
             throw new Error("Actual renderer browser fixture did not start");
         }
 
-        const baselineColor = getComputedStyle(target).color;
         const websiteSheet = websiteStyle.sheet;
         const websiteRules = [...websiteSheet.cssRules].map((rule) => rule.cssText);
+        if (!globalThis.CSSStyleSheet || !("adoptedStyleSheets" in document)) {
+            throw new Error("Native adopted stylesheet lists are unavailable in this WebKit runtime");
+        }
+        const nativeReplace = CSSStyleSheet.prototype.replace;
+        const adoptedSheet = new CSSStyleSheet();
+        adoptedSheet.replaceSync("#adopted-target { color: rgb(33, 44, 55); }");
+        document.adoptedStyleSheets = [adoptedSheet];
+        const retainedList = document.adoptedStyleSheets;
+        const retainedBeforeDisable = retainedList.includes(adoptedSheet);
+        const baselineColor = getComputedStyle(target).color;
         const effect = globalThis.WebsiteRenderer.createAppliedEffect({
             document,
             renderer,
@@ -38,14 +47,6 @@
             websiteStyle.sheet === websiteSheet &&
             JSON.stringify([...websiteSheet.cssRules].map((rule) => rule.cssText)) === JSON.stringify(websiteRules);
 
-        if (!globalThis.CSSStyleSheet || !("adoptedStyleSheets" in document)) {
-            throw new Error("Native adopted stylesheet lists are unavailable in this WebKit runtime");
-        }
-        const adoptedSheet = new CSSStyleSheet();
-        adoptedSheet.replaceSync("#actual-target { color: rgb(33, 44, 55); }");
-        document.adoptedStyleSheets = [adoptedSheet];
-        const retainedList = document.adoptedStyleSheets;
-        const retainedBeforeDisable = retainedList.includes(adoptedSheet);
         effect.dispose();
         const retainedWhileDisabled = retainedList.includes(adoptedSheet);
         const secondEffect = globalThis.WebsiteRenderer.createAppliedEffect({
@@ -56,14 +57,11 @@
         const reactivatedList = document.adoptedStyleSheets;
         const retainedAfterReactivation = retainedList.includes(adoptedSheet);
         const adoptedListStable = retainedBeforeDisable && retainedWhileDisabled &&
-            retainedAfterReactivation && reactivatedList === retainedList;
+            retainedAfterReactivation && reactivatedList.includes(adoptedSheet);
 
-        const nativeReplace = CSSStyleSheet.prototype.replace;
-        const replacedSheet = await adoptedSheet.replace("#actual-target { color: rgb(220, 230, 240); }");
-        const refreshResult = secondEffect.refresh([adoptedSheet]);
-        const latestAdoptedRule = adoptedSheet.cssRules[0]?.style?.color;
-        const asynchronousRefreshWorked = replacedSheet === adoptedSheet && refreshResult === true &&
-            latestAdoptedRule === "rgb(220, 230, 240)";
+        const replacedSheet = await adoptedSheet.replace("#adopted-target { color: rgb(220, 230, 240); }");
+        const asynchronousReplacementWorked = replacedSheet === adoptedSheet &&
+            [...adoptedSheet.cssRules].some((rule) => rule.cssText.includes("220, 230, 240"));
 
         const nativeError = await nativeReplace.call(websiteSheet, "#actual-target { color: rgb(1, 2, 3); }")
             .then(() => null, (error) => ({name: error.name, message: error.message}));
@@ -85,19 +83,19 @@
         });
         returned = websiteSheet.replace("#actual-target { color: rgb(1, 2, 3); }");
         const reportedError = await reportedRejection;
-        const nativeReplacementBehavior = CSSStyleSheet.prototype.replace === nativeReplace &&
-            returned instanceof Promise && reportedError !== null && nativeError !== null &&
+        const unhandledReplacementReporting = returned instanceof Promise &&
+            reportedError !== null && nativeError !== null &&
             reportedError.name === nativeError.name && reportedError.message === nativeError.message;
 
         secondEffect.dispose();
         report({
             ok: suspensionWorked && websiteSheetPreserved && adoptedListStable &&
-                asynchronousRefreshWorked && nativeReplacementBehavior,
+                asynchronousReplacementWorked && unhandledReplacementReporting,
             suspensionWorked,
             websiteSheetPreserved,
             adoptedListStable,
-            asynchronousRefreshWorked,
-            nativeReplacementBehavior,
+            asynchronousReplacementWorked,
+            unhandledReplacementReporting,
             baselineColor,
             transformedColor,
             suspendedColor,

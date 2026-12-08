@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {spawnSync} from "node:child_process";
 import {readFile} from "node:fs/promises";
 import test from "node:test";
 import vm from "node:vm";
@@ -12,12 +13,7 @@ const end = bundle.indexOf("\n    }", functionStart);
 assert.ok(functionStart >= 0 && end > functionStart);
 const proxy = bundle.slice(functionStart, end + "\n    }".length);
 
-function page() {
-    const scope = vm.createContext({
-        EventTarget: globalThis.EventTarget,
-        CustomEvent: globalThis.CustomEvent,
-    });
-    vm.runInContext(proxy + `
+const fixture = `
         const document = new EventTarget();
         class Element extends EventTarget {
             attachShadow(options) { return {host: this, options}; }
@@ -30,7 +26,12 @@ function page() {
                 if (!rule) throw new SyntaxError("missing rule");
                 return index;
             }
-            replace() { return this.pending; }
+            replace(...args) {
+                if (!(this instanceof CSSStyleSheet)) throw new TypeError("invalid receiver");
+                if (this.synchronousFailure) throw this.synchronousFailure;
+                this.replaceArgs = args;
+                return this.pending;
+            }
         }
         class CSSGroupingRule {
             insertRule(rule, index = 0) {
@@ -75,7 +76,14 @@ function page() {
         const nativeInsert = CSSStyleSheet.prototype.insertRule;
         const nativeAdopted = Object.getOwnPropertyDescriptor(Document.prototype, "adoptedStyleSheets");
         function disable() { document.dispatchEvent(new CustomEvent("__darkreader__cleanUp")); }
-    `, scope);
+    `;
+
+function page() {
+    const scope = vm.createContext({
+        EventTarget: globalThis.EventTarget,
+        CustomEvent: globalThis.CustomEvent,
+    });
+    vm.runInContext(proxy + fixture, scope);
     return (source) => vm.runInContext(source, scope);
 }
 
@@ -206,6 +214,108 @@ test("partial install and individual cleanup errors retire all wrappers", () => 
     `), true);
 });
 
+test("successful asynchronous replacement notifies after fulfillment and preserves its value", async () => {
+    const run = page();
+    assert.equal(await run(`
+        (async () => {
+            let changes = 0;
+            owner.addEventListener("__darkreader__updateSheet", (event) => {
+                if (event.detail?.forceRebuild) changes++;
+            });
+            injectProxy(true, true);
+            const expected = {};
+            let finish;
+            const nativePromise = new Promise((resolve) => { finish = resolve; });
+            sheet.pending = nativePromise;
+            const returned = sheet.replace("p{}", "website-argument");
+            const sameArguments = sheet.replaceArgs.join(",") === "p{},website-argument";
+            const chained = returned !== nativePromise;
+            finish(expected);
+            const value = await returned;
+            return sameArguments && chained && value === expected && changes === 1;
+        })();
+    `), true);
+});
+
+test("replace preserves native receiver, arguments, and synchronous exceptions", () => {
+    const run = page();
+    assert.equal(run(`
+        injectProxy(true, true);
+        const failure = new Error("synchronous native failure");
+        sheet.synchronousFailure = failure;
+        sheet.pending = Promise.resolve("success");
+        let sameFailure = false;
+        try { sheet.replace("p{}", 17); } catch (error) { sameFailure = error === failure; }
+        sheet.synchronousFailure = null;
+        sheet.replace("p{}", 17);
+        let invalidReceiver = false;
+        try { Reflect.apply(CSSStyleSheet.prototype.replace, {}, ["p{}"]); }
+        catch (error) { invalidReceiver = error instanceof TypeError; }
+        sameFailure && invalidReceiver && sheet.replaceArgs.join(",") === "p{},17";
+    `), true);
+});
+
+test("rejected asynchronous replacement preserves its reason without notifying", async () => {
+    const run = page();
+    assert.equal(await run(`
+        (async () => {
+            let changes = 0;
+            owner.addEventListener("__darkreader__updateSheet", () => changes++);
+            injectProxy(true, true);
+            const failure = new Error("site replacement failed");
+            sheet.pending = Promise.reject(failure);
+            const returned = sheet.replace("p{}");
+            let observed;
+            try { await returned; } catch (error) { observed = error; }
+            return observed === failure && changes === 0;
+        })();
+    `), true);
+});
+
+test("a renderer notification failure does not reject successful replacement", async () => {
+    const run = page();
+    assert.equal(await run(`
+        (async () => {
+            injectProxy(true, true);
+            const nativeDispatch = owner.dispatchEvent.bind(owner);
+            owner.dispatchEvent = (event) => {
+                if (event.type === "__darkreader__updateSheet") {
+                    throw new Error("renderer notification failed");
+                }
+                return nativeDispatch(event);
+            };
+            const value = {};
+            sheet.pending = Promise.resolve(value);
+            return await sheet.replace("p{}") === value;
+        })();
+    `), true);
+});
+
+test("an ignored replacement rejection remains an unhandled rejection", async () => {
+    const childSource = `
+        const vm = require("node:vm");
+        const scope = vm.createContext({EventTarget, CustomEvent});
+        vm.runInContext(${JSON.stringify(proxy)} + ${JSON.stringify(fixture)}, scope);
+        let expected;
+        process.on("unhandledRejection", (reason, promise) => {
+            if (promise === expected && /unhandled website replacement/.test(reason.message)) {
+                console.log("unhandled rejection preserved");
+                process.exit(0);
+            }
+        });
+        const result = vm.runInContext(
+            'injectProxy(true, true); const nativePromise = Promise.reject(new Error("unhandled website replacement")); sheet.pending = nativePromise; ({nativePromise, returned: sheet.replace("p{}")});',
+            scope,
+        );
+        if (result.returned === result.nativePromise) process.exit(3);
+        expected = result.returned;
+        setTimeout(() => process.exit(2), 250);
+    `;
+    const result = spawnSync(process.execPath, ["-e", childSource], {encoding: "utf8"});
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, /unhandled rejection preserved/);
+});
+
 test("pending notifications and retained arrays stay quiet after teardown", async () => {
     const run = page();
     assert.equal(await run(`
@@ -222,7 +332,7 @@ test("pending notifications and retained arrays stay quiet after teardown", asyn
             finish(sheet);
             adopted.push(new CSSStyleSheet());
             const resolved = await returned;
-            return resolved === sheet && returned === sheet.pending && doc.sheets.length === 1 && changes === 0;
+            return resolved === sheet && returned !== sheet.pending && doc.sheets.length === 1 && changes === 0;
         })();
     `), true);
 });
@@ -246,29 +356,6 @@ test("a retained adopted stylesheet list stays identical and observed after reac
             return [remainedQuietWhileDisabled, sameReference, changes > beforeWrite, retained.length === 2].join(",");
         })();
     `), "true,true,true,true");
-});
-
-test("replace returns the native promise and leaves its rejection observable", async () => {
-    const run = page();
-    assert.equal(await run(`
-        (async () => {
-            const nativeReplace = CSSStyleSheet.prototype.replace;
-            injectProxy(true, true);
-            const failure = new Error("site replacement failed");
-            const nativePromise = Promise.reject(failure);
-            sheet.pending = nativePromise;
-            const returned = sheet.replace("p{}");
-            disable();
-            let observed;
-            try {
-                await returned;
-            } catch (error) {
-                observed = error;
-            }
-            return CSSStyleSheet.prototype.replace === nativeReplace &&
-                returned === nativePromise && observed === failure;
-        })();
-    `), true);
 });
 
 test("a retired blob check releases its waiters and the next proxy can check again", async () => {

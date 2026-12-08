@@ -111,7 +111,6 @@ final class BrowserRuntimeControl: NSObject, WKNavigationDelegate, WKScriptMessa
           retained.style.setProperty("color", "rgb(30, 40, 50)", "important");
           retained.remove();
           retained.style.setProperty("color", "rgb(70, 80, 90)", "important");
-          document.dispatchEvent(new Event("website-renderer-control-detached-reset"));
           return JSON.stringify({
             ready: root.dataset.rendererControlReady === "yes",
             startupError: root.dataset.rendererControlError ?? null,
@@ -130,50 +129,77 @@ final class BrowserRuntimeControl: NSObject, WKNavigationDelegate, WKScriptMessa
           });
         })()
         """
-        webView.evaluateJavaScript(action) { [weak self] value, error in
+        DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            if let error {
-                self.finish("Page-world control failed: \(error)", code: 1)
-                return
-            }
-            guard let json = value as? String,
-                  let data = json.data(using: .utf8),
-                  let result = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            else {
-                self.finish("WebKit returned no control result", code: 1)
-                return
-            }
-
-            let generatedValue = result["generatedValue"] as? String ?? ""
-            let generatedPriority = result["generatedPriority"] as? String ?? ""
-            let finalValue = result["finalValue"] as? String ?? ""
-            let finalPriority = result["finalPriority"] as? String ?? ""
-            let detachedValue = result["detachedValue"] as? String ?? ""
-            let detachedPriority = result["detachedPriority"] as? String ?? ""
-            let valid = (result["ready"] as? Bool == true) &&
-                (result["startupError"] is NSNull) &&
-                (result["asyncOutputComplete"] as? Bool == true) &&
-                !generatedValue.isEmpty && generatedValue != "red" &&
-                generatedValue == "rgb(100, 110, 120)" && generatedPriority == "important" &&
-                (result["synchronousOwner"] as? String == "target") &&
-                (result["disabled"] as? Bool == true) &&
-                (result["rendererOutputFeedback"] as? String == "0") &&
-                generatedValue == finalValue && generatedPriority == finalPriority &&
-                (result["detachedOwner"] as? Bool == true) &&
-                (result["detachedLeaseDisposed"] as? Bool == true) &&
-                detachedValue == "rgb(70, 80, 90)" && detachedPriority == "important"
-            let output = (try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]))
-                .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-            guard valid else {
-                self.finish(output, code: 1)
-                return
-            }
-            self.passedControls.insert("cross-world")
-            self.controlResults["crossWorld"] = result
-            self.finishWhenControlsPass()
-            self.webView.evaluateJavaScript("globalThis.runRendererNativeControl()") { _, error in
+            self.webView.evaluateJavaScript(action) { [weak self] value, error in
+                guard let self else { return }
                 if let error {
-                    self.finish("Could not start actual renderer browser control: \(error)", code: 1)
+                    self.finish("Page-world control failed: \(error)", code: 1)
+                    return
+                }
+                guard let json = value as? String,
+                      let data = json.data(using: .utf8),
+                var result = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+                else {
+                    self.finish("WebKit returned no control result", code: 1)
+                    return
+                }
+
+                let generatedValue = result["generatedValue"] as? String ?? ""
+                let generatedPriority = result["generatedPriority"] as? String ?? ""
+                let finalValue = result["finalValue"] as? String ?? ""
+                let finalPriority = result["finalPriority"] as? String ?? ""
+                let valid = (result["ready"] as? Bool == true) &&
+                    (result["startupError"] is NSNull) &&
+                    (result["asyncOutputComplete"] as? Bool == true) &&
+                    !generatedValue.isEmpty && generatedValue != "red" &&
+                    generatedValue == "rgb(100, 110, 120)" && generatedPriority == "important" &&
+                    (result["synchronousOwner"] as? String == "target") &&
+                    (result["disabled"] as? Bool == true) &&
+                    (result["rendererOutputFeedback"] as? String == "0") &&
+                    generatedValue == finalValue && generatedPriority == finalPriority &&
+                    (result["detachedOwner"] as? Bool == true)
+                let output = (try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]))
+                    .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+                guard valid else {
+                    self.finish(output, code: 1)
+                    return
+                }
+                self.webView.callAsyncJavaScript(
+                    "return JSON.stringify(globalThis.runDetachedLeaseControl())",
+                    arguments: [:],
+                    in: nil,
+                    in: WKContentWorld.world(name: "WebsiteRendererControl")
+                ) { detachedControl in
+                    guard case .success(let detachedValue) = detachedControl,
+                        let json = detachedValue as? String,
+                        let data = json.data(using: .utf8),
+                        let detachedResult = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+                    else {
+                        self.finish("Detached lease restoration did not return a result", code: 1)
+                        return
+                    }
+                    let restoredValue = detachedResult["value"] as? String ?? ""
+                    let restoredPriority = detachedResult["priority"] as? String ?? ""
+                    let restored = (detachedResult["disposed"] as? Bool == true) &&
+                        restoredValue == "rgb(70, 80, 90)" && restoredPriority == "important"
+                    guard restored else {
+                        let output = (try? JSONSerialization.data(withJSONObject: detachedResult, options: [.sortedKeys]))
+                            .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+                        self.finish("Detached lease restoration failed: \(output)", code: 1)
+                        return
+                    }
+                    result["detachedLeaseDisposed"] = true
+                    result["detachedValue"] = restoredValue
+                    result["detachedPriority"] = restoredPriority
+                    self.passedControls.insert("cross-world")
+                    self.controlResults["crossWorld"] = result
+                    self.finishWhenControlsPass()
+                    self.webView.evaluateJavaScript("globalThis.runRendererNativeControl()") { _, error in
+                        if let error {
+                            self.finish("Could not start actual renderer browser control: \(error)", code: 1)
+                        }
+                    }
                 }
             }
         }

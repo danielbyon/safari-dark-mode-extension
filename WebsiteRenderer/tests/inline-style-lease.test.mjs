@@ -61,6 +61,33 @@ test("cssText replacement records removed and retained declarations", (t) => {
     lease.dispose();
 });
 
+test("a website style-attribute removal stays removed after renderer cleanup", (t) => {
+    const window = new JSDOM("<!doctype html><p id='target'></p>", {runScripts: "outside-only"}).window;
+    t.after(() => window.close());
+    const {createInlineStyleLease} = loadRuntime(window);
+    const target = window.document.getElementById("target");
+    const property = "--darkreader-inline-color";
+    const lease = createInlineStyleLease({
+        document: window.document,
+        isCurrent: () => true,
+        outputOwnership: ownershipFor(target, new Set([property])),
+    });
+
+    target.style.setProperty(property, "rgb(10, 20, 30)", "important");
+    notify(target, property);
+    target.removeAttribute("style");
+    notify(target);
+    target.style.setProperty(property, "rgb(40, 50, 60)", "important");
+    target.style.removeProperty(property);
+
+    assert.equal(target.hasAttribute("style"), true);
+    lease.restoreLatest();
+
+    assert.equal(target.hasAttribute("style"), false);
+    assert.equal(target.style.getPropertyValue(property), "");
+    lease.dispose();
+});
+
 test("events after authority invalidation cannot add restoration work", (t) => {
     const window = new JSDOM("<!doctype html><p id='target'></p>", {runScripts: "outside-only"}).window;
     t.after(() => window.close());
@@ -82,22 +109,16 @@ test("events after authority invalidation cannot add restoration work", (t) => {
     lease.dispose();
 });
 
-test("disposal removes listeners attached to tracked owners", (t) => {
+test("disposal aborts listeners attached to tracked owners", (t) => {
     const window = new JSDOM("<!doctype html><p id='target'></p>", {runScripts: "outside-only"}).window;
     t.after(() => window.close());
     const {createInlineStyleLease} = loadRuntime(window);
     const target = window.document.getElementById("target");
     const added = [];
-    const removed = [];
     const addEventListener = target.addEventListener.bind(target);
-    const removeEventListener = target.removeEventListener.bind(target);
     target.addEventListener = (type, listener, options) => {
         if (type === changeEvent) added.push([listener, options]);
         return addEventListener(type, listener, options);
-    };
-    target.removeEventListener = (type, listener, options) => {
-        if (type === changeEvent) removed.push([listener, options]);
-        return removeEventListener(type, listener, options);
     };
     const lease = createInlineStyleLease({
         document: window.document,
@@ -110,7 +131,7 @@ test("disposal removes listeners attached to tracked owners", (t) => {
     lease.dispose();
 
     assert.equal(added.length, 1);
-    assert.deepEqual(removed, added);
+    assert.equal(added[0][1].signal.aborted, true);
 });
 
 test("a failed stop notification still clears tracked restoration records", (t) => {
@@ -123,13 +144,11 @@ test("a failed stop notification still clears tracked restoration records", (t) 
         window.CSSStyleDeclaration.prototype,
         "setProperty",
     ).value;
-    const ownerRemovals = [];
-    const documentRemovals = [];
-    const removeEventListener = target.removeEventListener.bind(target);
-    const removeDocumentListener = document.removeEventListener.bind(document);
-    target.removeEventListener = (type, listener, options) => {
-        if (type === changeEvent) ownerRemovals.push([listener, options]);
-        return removeEventListener(type, listener, options);
+    let changeSignal;
+    const addEventListener = target.addEventListener.bind(target);
+    target.addEventListener = (type, listener, options) => {
+        if (type === changeEvent) changeSignal = options.signal;
+        return addEventListener(type, listener, options);
     };
     const lease = createInlineStyleLease({
         document,
@@ -137,10 +156,6 @@ test("a failed stop notification still clears tracked restoration records", (t) 
         outputOwnership: ownershipFor(target, new Set(["color"])),
     });
     notify(target, "color");
-    document.removeEventListener = (type, listener, options) => {
-        if (type === changeEvent) documentRemovals.push([listener, options]);
-        return removeDocumentListener(type, listener, options);
-    };
     const dispatch = document.dispatchEvent.bind(document);
     const failure = new Error("stop notification failed");
     let failuresRemaining = 1;
@@ -158,8 +173,7 @@ test("a failed stop notification still clears tracked restoration records", (t) 
 
     try {
         assert.throws(() => lease.dispose(), (error) => error === failure);
-        assert.equal(ownerRemovals.length, 1);
-        assert.equal(documentRemovals.length, 1);
+        assert.equal(changeSignal.aborted, true);
         target.style.setProperty("color", "blue");
         lease.restoreLatest();
         assert.equal(target.style.getPropertyValue("color"), "blue");
@@ -171,6 +185,5 @@ test("a failed stop notification still clears tracked restoration records", (t) 
         assert.equal(stopAttempts, 2);
     } finally {
         document.dispatchEvent = dispatch;
-        document.removeEventListener = removeDocumentListener;
     }
 });

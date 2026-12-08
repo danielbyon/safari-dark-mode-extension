@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {readFile} from "node:fs/promises";
 import test from "node:test";
 import {JSDOM} from "jsdom";
 import {loadRuntime} from "./runtime-helpers.mjs";
@@ -8,12 +9,19 @@ const startEvent = "website-renderer-inline-style-start";
 const stopEvent = "website-renderer-inline-style-stop";
 const outputWriteStartEvent = "website-renderer-output-write-start";
 const outputWriteStopEvent = "website-renderer-output-write-stop";
+const candidateRenderer = process.env.RENDERER_UNDER_TEST
+    ? await readFile(process.env.RENDERER_UNDER_TEST, "utf8")
+    : null;
 let importId = 0;
 
-async function page(t) {
+async function page(t, url = "http://localhost/bridge.html") {
     const window = new JSDOM("<!doctype html><html><head></head><body><p id='target'></p></body></html>", {
+        pretendToBeVisual: true,
         runScripts: "outside-only",
+        url,
     }).window;
+    window.SVGStyleElement ??= class extends window.SVGElement {};
+    window.SVGTextElement ??= class extends window.SVGElement {};
     const names = ["document", "HTMLElement", "SVGElement", "MathMLElement", "CSSStyleDeclaration", "Element", "CustomEvent"];
     const previous = new Map(names.map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]));
     for (const name of names) {
@@ -45,6 +53,14 @@ test("a retained detached owner keeps its latest authored inline value for resto
         window.CSSStyleDeclaration.prototype,
         "setProperty",
     ).value;
+    const nativeAddEventListener = target.addEventListener;
+    let changeSignal;
+    target.addEventListener = function (type, listener, options) {
+        if (type === "website-renderer-inline-style-change" && options && typeof options === "object") {
+            changeSignal = options.signal;
+        }
+        return Reflect.apply(nativeAddEventListener, this, [type, listener, options]);
+    };
     const lease = createInlineStyleLease({
         document: window.document,
         isCurrent: () => true,
@@ -60,6 +76,7 @@ test("a retained detached owner keeps its latest authored inline value for resto
     assert.equal(target.style.getPropertyValue("color"), "rgb(40, 50, 60)");
     assert.equal(target.style.getPropertyPriority("color"), "important");
     lease.dispose();
+    assert.equal(changeSignal?.aborted, true);
 });
 
 test("disable preserves an exact website write and removes untouched renderer output", async (t) => {
@@ -99,6 +116,66 @@ test("disable preserves an exact website write and removes untouched renderer ou
     assert.equal(target.style.getPropertyValue(authoredProperty), authoredValue);
     assert.equal(target.style.getPropertyPriority(authoredProperty), authoredPriority);
     assert.equal(target.style.getPropertyValue(untouchedProperty), "");
+});
+
+const candidateRendererTest = candidateRenderer ? test : test.skip;
+candidateRendererTest("exact-write provenance survives appearance suspension, resumption, and disposal", async (t) => {
+    const window = await page(t);
+    window.eval(candidateRenderer);
+    const {createAppliedEffect} = loadRuntime(window);
+    const target = window.document.getElementById("target");
+    const websiteStyle = window.document.createElement("style");
+    websiteStyle.textContent = "#target { background-color: rgb(240, 240, 240); }";
+    window.document.head.append(websiteStyle);
+    target.style.setProperty("color", "rgb(10, 20, 30)");
+    const websiteSheet = websiteStyle.sheet;
+    const websiteRules = [...websiteSheet.cssRules].map((rule) => rule.cssText);
+    const baseline = window.getComputedStyle(target).color;
+    const renderer = window.DarkReader;
+    const effect = createAppliedEffect({document: window.document, renderer, isCurrent: () => true});
+    await new Promise((resolve) => window.requestAnimationFrame(resolve));
+    const property = "--darkreader-inline-color";
+    const marker = "data-darkreader-inline-color";
+    const authoredValue = target.style.getPropertyValue(property);
+    const authoredPriority = target.style.getPropertyPriority(property);
+    assert.notEqual(authoredValue, "");
+    assert.equal(target.hasAttribute(marker), true);
+    const transformed = window.getComputedStyle(target).color;
+    assert.notEqual(transformed, baseline);
+
+    // This setter call is the only evidence that the page authored this exact value.
+    let changeNotifications = 0;
+    window.document.addEventListener(changeEvent, () => changeNotifications++);
+    target.style.setProperty(property, authoredValue, authoredPriority);
+    let suspended;
+    effect.withOutputSuspended(() => {
+        suspended = {
+            color: window.getComputedStyle(target).color,
+            inlineValue: target.style.getPropertyValue(property),
+            inlinePriority: target.style.getPropertyPriority(property),
+            markerPresent: target.hasAttribute(marker),
+            ownedStyles: [...window.document.querySelectorAll("*")]
+                .filter((node) => renderer.outputOwnership.isOwnedNode(node)).length,
+        };
+    });
+
+    assert.equal(suspended.color, baseline);
+    assert.equal(suspended.inlineValue, authoredValue);
+    assert.equal(suspended.inlinePriority, authoredPriority);
+    assert.equal(suspended.markerPresent, false);
+    assert.equal(suspended.ownedStyles, 0);
+    assert.equal(changeNotifications, 1);
+    assert.equal(window.getComputedStyle(target).color, transformed);
+    assert.equal(target.hasAttribute(marker), true);
+    assert.ok([...window.document.querySelectorAll("*")]
+        .some((node) => renderer.outputOwnership.isOwnedNode(node)));
+
+    effect.dispose();
+    assert.equal(target.style.getPropertyValue(property), authoredValue);
+    assert.equal(target.style.getPropertyPriority(property), authoredPriority);
+    assert.equal(target.hasAttribute(marker), false);
+    assert.equal(changeNotifications, 1);
+    assert.deepEqual([...websiteSheet.cssRules].map((rule) => rule.cssText), websiteRules);
 });
 
 test("a shadow-root owner stays tracked after its latest write detaches it", async (t) => {

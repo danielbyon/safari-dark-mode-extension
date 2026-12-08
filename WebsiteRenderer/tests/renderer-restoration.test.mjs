@@ -26,6 +26,14 @@ function page(t, head = "", body = "", url = "http://localhost/fixture-csp.html"
 }
 
 const themeMeta = '<meta name="theme-color" content="#f4f4f4">';
+const proxyStart = renderer.indexOf("function injectProxy(");
+const proxyEnd = renderer.indexOf("\n    }", proxyStart);
+assert.ok(proxyStart >= 0 && proxyEnd > proxyStart);
+const stylesheetProxy = renderer.slice(proxyStart, proxyEnd + "\n    }".length);
+
+function installStylesheetProxy(window) {
+    window.eval(`${stylesheetProxy}\ninjectProxy(true, true);`);
+}
 
 test("static marker collisions retain their original nodes and contents across enable and disable", (t) => {
     const {document, renderer} = page(t, `
@@ -316,6 +324,67 @@ test("refreshes adopted sheets after nested CSSOM insertion and deletion", async
     renderer.disable();
 });
 
+test("website replace refreshes generated output and effect.refresh updates selected sheets", async (t) => {
+    const {document, renderer, window} = page(
+        t,
+        "<style id='source'>.probe { color: #123456; }</style>",
+        "<p class='probe'>Example</p>",
+    );
+    const prototype = window.CSSStyleSheet.prototype;
+    const originalReplace = Object.getOwnPropertyDescriptor(prototype, "replace");
+    const nativeInsertRule = prototype.insertRule;
+    const nativeDeleteRule = prototype.deleteRule;
+    Object.defineProperty(prototype, "replace", {
+        configurable: true,
+        writable: true,
+        value(cssText) {
+            const sheet = this;
+            return Promise.resolve().then(() => {
+                while (sheet.cssRules.length > 0) {
+                    Reflect.apply(nativeDeleteRule, sheet, [0]);
+                }
+                Reflect.apply(nativeInsertRule, sheet, [cssText]);
+                return sheet;
+            });
+        },
+    });
+    t.after(() => {
+        if (originalReplace) {
+            Object.defineProperty(prototype, "replace", originalReplace);
+        } else {
+            delete prototype.replace;
+        }
+    });
+
+    const source = document.getElementById("source");
+    const sheet = source.sheet;
+    const effect = createAppliedEffect({document, renderer, isCurrent: () => true});
+    installStylesheetProxy(window);
+    const generatedRules = () => [...document.querySelectorAll(".darkreader--sync")]
+        .flatMap((style) => [...(style.sheet?.cssRules ?? [])])
+        .filter((rule) => rule.cssText.includes(".probe"))
+        .map((rule) => rule.cssText)
+        .join("\n");
+    const before = generatedRules();
+
+    const replacedSheet = await sheet.replace(".probe { color: #fedcba; }");
+    await frame(window);
+
+    assert.equal(replacedSheet, sheet);
+    assert.notEqual(generatedRules(), before);
+    assert.match(generatedRules(), /var\(--darkreader-text-fedcba/);
+    assert.doesNotMatch(generatedRules(), /var\(--darkreader-text-123456/);
+
+    const beforeIncrementalRefresh = generatedRules();
+    sheet.cssRules[0].style.setProperty("color", "#13579b");
+    assert.equal(effect.refresh([sheet]), true);
+    await frame(window);
+    assert.notEqual(generatedRules(), beforeIncrementalRefresh);
+    assert.match(generatedRules(), /var\(--darkreader-text-13579b/);
+    assert.doesNotMatch(generatedRules(), /var\(--darkreader-text-fedcba/);
+    effect.dispose();
+});
+
 test("output suspension exposes authored appearance and restores renderer output", (t) => {
     const {document, renderer, window} = page(
         t,
@@ -355,6 +424,154 @@ test("output suspension exposes authored appearance and restores renderer output
     assert.equal(document.getElementById("website"), websiteStyle);
     assert.equal(websiteStyle.sheet, websiteSheet);
     assert.deepEqual([...websiteSheet.cssRules].map((rule) => rule.cssText), authoredRules);
+    effect.dispose();
+});
+
+test("a reentrant suspension read waits until renderer output is removed", (t) => {
+    const {document, renderer, window} = page(
+        t,
+        "<style>.probe { color: rgb(20, 30, 40); }</style>",
+        "<p class='probe'>Example</p>",
+    );
+    const target = document.querySelector(".probe");
+    const baselineColor = window.getComputedStyle(target).color;
+    const effect = createAppliedEffect({document, renderer, isCurrent: () => true});
+    const transformedColor = window.getComputedStyle(target).color;
+    let nestedColor;
+    let reentered = false;
+    document.addEventListener("website-renderer-output-suspend", () => {
+        if (reentered) {
+            return;
+        }
+        reentered = true;
+        effect.withOutputSuspended(() => {
+            nestedColor = window.getComputedStyle(target).color;
+        });
+    });
+
+    effect.withOutputSuspended(() => {});
+
+    assert.notEqual(transformedColor, baselineColor);
+    assert.equal(nestedColor, baselineColor);
+    assert.equal(window.getComputedStyle(target).color, transformedColor);
+    effect.dispose();
+});
+
+test("suspension filters renderer mutations and still forwards website mutations", async (t) => {
+    const {document, renderer, window} = page(
+        t,
+        "<style>.probe { color: rgb(20, 30, 40); }</style>",
+        "<p class='probe'>Example</p>",
+    );
+    const target = document.querySelector(".probe");
+    const observed = [];
+    const effect = createAppliedEffect({
+        document,
+        renderer,
+        isCurrent: () => true,
+        onMutation: (records) => observed.push(...records),
+    });
+
+    await frame(window);
+    observed.length = 0;
+    target.style.setProperty("outline-color", "rgb(80, 90, 100)");
+    effect.withOutputSuspended(() => window.getComputedStyle(target).color);
+
+    const pendingWebsiteMutationCount = observed.length;
+    assert.ok(observed.some((record) => record.target === target));
+    await frame(window);
+    assert.equal(observed.length, pendingWebsiteMutationCount);
+    target.style.setProperty("outline-color", "rgb(90, 100, 110)");
+    await frame(window);
+
+    assert.ok(observed.length > pendingWebsiteMutationCount);
+    assert.ok(observed.some((record) => record.target === target));
+    effect.dispose();
+});
+
+test("suspension forwards website mutations made during renderer writes", async (t) => {
+    const {document, renderer, window} = page(
+        t,
+        "<style>.probe { color: rgb(20, 30, 40); }</style>",
+        "<p class='probe'>Example</p>",
+    );
+    const target = document.querySelector(".probe");
+    const observed = [];
+    const effect = createAppliedEffect({
+        document,
+        renderer,
+        isCurrent: () => true,
+        onMutation: (records) => observed.push(...records),
+    });
+    await frame(window);
+    observed.length = 0;
+
+    let websiteWriteCount = 0;
+    document.addEventListener("website-renderer-output-write-stop", () => {
+        if (websiteWriteCount === 0) {
+            websiteWriteCount++;
+            target.style.setProperty("outline-color", "rgb(80, 90, 100)");
+        }
+    }, {once: true});
+
+    effect.withOutputSuspended(() => window.getComputedStyle(target).color);
+    await frame(window);
+
+    assert.equal(websiteWriteCount, 1);
+    assert.ok(observed.some((record) => record.target === target && record.attributeName === "style"));
+    const observedCount = observed.length;
+    await frame(window);
+    assert.equal(observed.length, observedCount);
+    effect.dispose();
+});
+
+test("suspension resumes output after renderer disable throws", async (t) => {
+    const {document, renderer, window} = page(
+        t,
+        "<style>.probe { color: rgb(20, 30, 40); }</style>",
+        "<p class='probe'>Example</p>",
+    );
+    const target = document.querySelector(".probe");
+    const baselineColor = window.getComputedStyle(target).color;
+    const disableError = new Error("disable failed after removing renderer output");
+    const observed = [];
+    const disable = renderer.disable;
+    let throwOnDisable = false;
+    renderer.disable = () => {
+        disable.call(renderer);
+        if (throwOnDisable) {
+            throwOnDisable = false;
+            throw disableError;
+        }
+    };
+    const effect = createAppliedEffect({
+        document,
+        renderer,
+        isCurrent: () => true,
+        onMutation: (records) => observed.push(...records),
+    });
+    await frame(window);
+    const transformedColor = window.getComputedStyle(target).color;
+
+    let websiteWriteCount = 0;
+    document.addEventListener("website-renderer-output-write-stop", () => {
+        if (websiteWriteCount === 0) {
+            websiteWriteCount++;
+            target.style.setProperty("outline-color", "rgb(80, 90, 100)");
+        }
+    }, {once: true});
+    throwOnDisable = true;
+
+    assert.throws(
+        () => effect.withOutputSuspended(() => window.getComputedStyle(target).color),
+        (error) => error === disableError,
+    );
+
+    assert.equal(websiteWriteCount, 1);
+    assert.notEqual(transformedColor, baselineColor);
+    assert.equal(window.getComputedStyle(target).color, transformedColor);
+    await frame(window);
+    assert.ok(observed.some((record) => record.target === target && record.attributeName === "style"));
     effect.dispose();
 });
 
