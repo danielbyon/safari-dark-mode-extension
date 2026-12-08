@@ -3,6 +3,7 @@
 **Owner amendments:** [approved deployment floors](https://github.com/danielbyon/safari-dark-mode-extension/issues/9#issuecomment-7505352381); [approved transfer of the remaining T7 qualification obligations to Issue #12](https://github.com/danielbyon/safari-dark-mode-extension/issues/9#issuecomment-7505329473).
 
 **Assessment date:** 2026-12-07
+**Documentation correction date:** 2026-12-08
 **Task branch:** `codex/issue-9-minimum-os-support`
 **Task worktree:** `/Users/daniel/.codex/worktrees/issue-9-minimum-os-support/safari-dark-mode-extension`
 **Baseline:** `3dfe24ccf457139eb003873c86ecffd4a6130fd7`
@@ -36,6 +37,12 @@ The baseline contains experimental Swift packages and a StoreKitAccess host proj
 | macOS 14 Safari | No macOS Simulator exists. One saved UTM VM is labeled macOS without a guest version. | No verified macOS 14 L3 environment. Confirming an existing guest or identifying an existing Mac at the floor belongs to Issue #12. |
 | Current Mac host | macOS 27.2.1, Safari 27.2. | Can support later-version Safari checks, including the macOS 15+ Add to Dock boundary, after separate authorization. It does not establish macOS 14 behavior. |
 | Physical devices | No approved-floor device was identified or used in this assessment. | Issue #12 retains the physical configurations needed for hardware-specific L3 and L4 observations. |
+
+## Task worktree MCP enrollment disposition
+
+The exact task root is `/Users/daniel/.codex/worktrees/issue-9-minimum-os-support/safari-dark-mode-extension`. The owner reports that ChatGPT independently checked the GPT Repo MCP inventory on 2026-12-08 and confirmed this root is currently absent. Available session evidence does not establish whether the root was enrolled during bootstrap. Current absence does not establish historical non-enrollment.
+
+Use the conservative **`registered-or-potentially-outstanding`** disposition while historical provenance remains unresolved. This label does not assert that registration is currently present. The distinction follows the [existing bootstrap evidence record](../rendering-feasibility/worktree-bootstrap.md#evidence-only-integration-bootstrap). No enrollment, configuration, or root-registry change was made in this follow-up.
 
 ## L2 checks
 

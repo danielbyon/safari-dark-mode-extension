@@ -43,7 +43,7 @@ No runtime was downloaded, no simulator or VM was provisioned, and no signing, e
 
 | Decision or obligation | Current state | Remaining action |
 |---|---|---|
-| Mac distribution route | **UNDECIDED; L1 assessment documented** | Choose Mac App Store or Developer ID distribution before release. See the capability matrix for signing, notarization, submission, and StoreKit implications. The route does not set the macOS 14.0 runtime floor. |
+| Mac distribution route | **Mac App Store selected for v1 on 2026-12-08** | The route follows accepted ADRs 0001, 0005, and 0009. Direct distribution remains excluded unless the owner separately changes the v1 commerce and release requirements. Production signing, upload, App Review, and route-specific qualification remain **NOT_RUN**; the route does not change the macOS 14.0 runtime floor. |
 | Minimum deployment targets | **APPROVED:** iOS 17.0, iPadOS 17.0, macOS 14.0 | Project build settings are unchanged. Apply them only under the separately authorized implementation work. |
 | Candidate-floor Safari qualification (L3) | **NOT_RUN**; transferred to Issue #12 | Use the available iOS 17.0 simulator runtime after separate installation authorization; identify or confirm an existing macOS 14 environment; record exact Safari builds and qualify the required behaviors. |
 | Optional Add to Dock qualification (L3) | **NOT_RUN**; transferred to Issue #12 | Obtain the specific signing, installation, enablement, and permission authorization before testing on macOS 15 or later. |
