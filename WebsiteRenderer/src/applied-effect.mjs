@@ -2,6 +2,7 @@ const OUTPUT_SUSPEND_EVENT = "website-renderer-output-suspend";
 const OUTPUT_RESUME_EVENT = "website-renderer-output-resume";
 const OUTPUT_WRITE_START_EVENT = "website-renderer-output-write-start";
 const OUTPUT_WRITE_STOP_EVENT = "website-renderer-output-write-stop";
+const INLINE_STYLE_CHANGE_EVENT = "website-renderer-inline-style-change";
 
 function emit(document, type) {
     const EventConstructor = document.defaultView?.Event;
@@ -90,6 +91,8 @@ function readWebsiteSynchronously(readWebsite) {
  * current. Renderer records are filtered by node and property identity.
  * Website records created during renderer writes are queued until each write
  * completes, while pending and read-time website mutations remain observable.
+ * Composed main-world style notifications also preserve website edits to
+ * inline properties that the renderer currently owns.
  * `refresh` sends selected stylesheets to the renderer's incremental refresh
  * API. An empty selection refreshes all sheets.
  *
@@ -139,7 +142,7 @@ function createAppliedEffect({
     let refreshAllQueued = false;
     let queuedSheets = new Set();
     let refreshFlushScheduled = false;
-    function websiteMutationRecords(records) {
+    function websiteMutationRecords(records, authoredStyleRecords = new Set()) {
         const latestStyleByTarget = new Map();
         const websiteRecords = [];
         for (let index = records.length - 1; index >= 0; index--) {
@@ -151,7 +154,8 @@ function createAppliedEffect({
                     : record.target.getAttribute("style");
                 latestStyleByTarget.set(record.target, record.oldValue);
             }
-            if (!isRendererOutputMutation(document, record, renderer.outputOwnership, currentStyleText)) {
+            if (authoredStyleRecords.has(record) ||
+                !isRendererOutputMutation(document, record, renderer.outputOwnership, currentStyleText)) {
                 websiteRecords.push(record);
             }
         }
@@ -175,11 +179,23 @@ function createAppliedEffect({
         deliverWebsiteMutationRecords(websiteMutationRecords(records));
     }
 
-    function queueSuspensionMutationDelivery(records) {
-        const websiteRecords = websiteMutationRecords(records);
-        if (websiteRecords.length > 0) {
-            document.defaultView.queueMicrotask(() => deliverWebsiteMutationRecords(websiteRecords));
+    let queuedWebsiteMutationRecords = [];
+    let websiteMutationDeliveryScheduled = false;
+    function queueWebsiteMutationDelivery(records) {
+        if (records.length === 0) {
+            return;
         }
+        queuedWebsiteMutationRecords.push(...records);
+        if (websiteMutationDeliveryScheduled) {
+            return;
+        }
+        websiteMutationDeliveryScheduled = true;
+        document.defaultView.queueMicrotask(() => {
+            websiteMutationDeliveryScheduled = false;
+            const pending = queuedWebsiteMutationRecords;
+            queuedWebsiteMutationRecords = [];
+            deliverWebsiteMutationRecords(pending);
+        });
     }
 
     const observer = MutationObserverConstructor
@@ -194,6 +210,29 @@ function createAppliedEffect({
         }
     }
 
+    function forwardAuthoredStyleMutation(event) {
+        if (state !== "active") {
+            return;
+        }
+        const owner = event.composedPath?.()[0] ?? event.target;
+        if (owner?.nodeType !== 1) {
+            return;
+        }
+        const records = observer?.takeRecords() ?? [];
+        let authoredRecord = null;
+        for (let index = records.length - 1; index >= 0; index--) {
+            const record = records[index];
+            if (record.type === "attributes" && record.attributeName === "style" && record.target === owner) {
+                authoredRecord = record;
+                break;
+            }
+        }
+        const authoredStyleRecords = authoredRecord ? new Set([authoredRecord]) : new Set();
+        queueWebsiteMutationDelivery(websiteMutationRecords(records, authoredStyleRecords));
+    }
+
+    document.addEventListener(INLINE_STYLE_CHANGE_EVENT, forwardAuthoredStyleMutation, true);
+
     function runSuspensionRendererOperation(operation) {
         let result;
         let failure;
@@ -202,7 +241,7 @@ function createAppliedEffect({
         } catch (error) {
             failure = error;
         }
-        queueSuspensionMutationDelivery(observer?.takeRecords() ?? []);
+        queueWebsiteMutationDelivery(websiteMutationRecords(observer?.takeRecords() ?? []));
         if (failure) {
             throw failure;
         }
@@ -406,6 +445,7 @@ function createAppliedEffect({
         refreshQueued = false;
         refreshAllQueued = false;
         queuedSheets.clear();
+        queuedWebsiteMutationRecords = [];
         const outermost = suspensionDepth === 0;
         if (outermost) {
             suspensionDepth++;
@@ -422,6 +462,7 @@ function createAppliedEffect({
             attempt(() => emit(document, OUTPUT_SUSPEND_EVENT));
         }
         attempt(() => observer?.disconnect());
+        attempt(() => document.removeEventListener(INLINE_STYLE_CHANGE_EVENT, forwardAuthoredStyleMutation, true));
         if (!notifyingOutputSuspended) {
             attempt(() => runRendererOperation(document, () => renderer.disable()));
         }

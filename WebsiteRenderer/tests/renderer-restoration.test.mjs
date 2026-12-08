@@ -10,6 +10,7 @@ const {createAppliedEffect} = globalThis.WebsiteRenderer;
 const renderer = process.env.RENDERER_UNDER_TEST
     ? await readFile(process.env.RENDERER_UNDER_TEST, "utf8")
     : (await readAdaptedRenderer()).toString("utf8");
+const inlineStyleBridge = await readFile(new URL("../main-world/inline-style-bridge.js", import.meta.url), "utf8");
 
 function page(t, head = "", body = "", url = "http://localhost/fixture-csp.html") {
     const window = new JSDOM(`<!doctype html><html><head>${head}</head><body>${body}</body></html>`, {
@@ -487,6 +488,36 @@ test("suspension filters renderer mutations and still forwards website mutations
     assert.ok(observed.length > pendingWebsiteMutationCount);
     assert.ok(observed.some((record) => record.target === target));
     effect.dispose();
+});
+
+test("website writes to renderer-owned style properties remain observable", async (t) => {
+    const {document, renderer, window} = page(
+        t,
+        "<style>.probe { color: rgb(20, 30, 40); }</style>",
+        "<p class='probe' style='outline-color: rgb(80, 90, 100)'>Example</p>",
+    );
+    window.eval(inlineStyleBridge);
+    const target = document.querySelector(".probe");
+    const property = "--darkreader-inline-outline";
+    const observed = [];
+    const effect = createAppliedEffect({
+        document,
+        renderer,
+        isCurrent: () => true,
+        onMutation: (records) => observed.push(...records),
+    });
+    t.after(() => effect.dispose());
+    await frame(window);
+    assert.equal(renderer.outputOwnership.ownsStyleProperty(target, property), true);
+    observed.length = 0;
+
+    target.style.setProperty(property, "site-authored-value", "important");
+    await frame(window);
+
+    assert.ok(observed.some((record) => record.target === target && record.attributeName === "style"));
+    effect.dispose();
+    assert.equal(target.style.getPropertyValue(property), "site-authored-value");
+    assert.equal(target.style.getPropertyPriority(property), "important");
 });
 
 test("suspension forwards website mutations made during renderer writes", async (t) => {
