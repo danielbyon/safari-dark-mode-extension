@@ -6,9 +6,11 @@ import {loadRuntime} from "./runtime-helpers.mjs";
 const changeEvent = "website-renderer-inline-style-change";
 
 function notify(element, propertyName = null) {
+    const styleText = element.getAttribute("style");
     element.dispatchEvent(new element.ownerDocument.defaultView.CustomEvent(changeEvent, {
         bubbles: true,
-        detail: {propertyName},
+        composed: true,
+        detail: {action: "setProperty", propertyName, beforeStyle: styleText, afterStyle: styleText},
     }));
 }
 
@@ -132,6 +134,37 @@ test("disposal aborts listeners attached to tracked owners", (t) => {
 
     assert.equal(added.length, 1);
     assert.equal(added[0][1].signal.aborted, true);
+});
+
+test("manual cleanup removes document and detached-owner listeners without AbortController", (t) => {
+    const window = new JSDOM("<!doctype html><p id='target'></p>", {runScripts: "outside-only"}).window;
+    t.after(() => window.close());
+    Object.defineProperty(window, "AbortController", {configurable: true, value: undefined});
+    const {createInlineStyleLease} = loadRuntime(window);
+    const target = window.document.getElementById("target");
+    const removed = [];
+    const nativeDocumentRemove = window.document.removeEventListener.bind(window.document);
+    const nativeOwnerRemove = target.removeEventListener.bind(target);
+    window.document.removeEventListener = function (type, listener, options) {
+        if (type === changeEvent) removed.push("document");
+        return Reflect.apply(nativeDocumentRemove, this, [type, listener, options]);
+    };
+    target.removeEventListener = function (type, listener, options) {
+        if (type === changeEvent) removed.push("owner");
+        return Reflect.apply(nativeOwnerRemove, this, [type, listener, options]);
+    };
+    const lease = createInlineStyleLease({
+        document: window.document,
+        isCurrent: () => true,
+        outputOwnership: ownershipFor(target, new Set(["color"])),
+    });
+
+    target.style.setProperty("color", "red");
+    notify(target, "color");
+    target.remove();
+    lease.dispose();
+
+    assert.deepEqual(removed.sort(), ["document", "owner"]);
 });
 
 test("a failed stop notification still clears tracked restoration records", (t) => {

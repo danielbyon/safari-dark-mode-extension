@@ -9,6 +9,7 @@ const startEvent = "website-renderer-inline-style-start";
 const stopEvent = "website-renderer-inline-style-stop";
 const outputWriteStartEvent = "website-renderer-output-write-start";
 const outputWriteStopEvent = "website-renderer-output-write-stop";
+const stylesheetReplacedEvent = "website-renderer-stylesheet-replaced";
 const candidateRenderer = process.env.RENDERER_UNDER_TEST
     ? await readFile(process.env.RENDERER_UNDER_TEST, "utf8")
     : null;
@@ -22,7 +23,7 @@ async function page(t, url = "http://localhost/bridge.html") {
     }).window;
     window.SVGStyleElement ??= class extends window.SVGElement {};
     window.SVGTextElement ??= class extends window.SVGElement {};
-    const names = ["document", "HTMLElement", "SVGElement", "MathMLElement", "CSSStyleDeclaration", "Element", "CustomEvent"];
+    const names = ["document", "HTMLElement", "SVGElement", "MathMLElement", "CSSStyleDeclaration", "CSSStyleSheet", "Element", "CustomEvent"];
     const previous = new Map(names.map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]));
     for (const name of names) {
         Object.defineProperty(globalThis, name, {
@@ -116,6 +117,189 @@ test("disable preserves an exact website write and removes untouched renderer ou
     assert.equal(target.style.getPropertyValue(authoredProperty), authoredValue);
     assert.equal(target.style.getPropertyPriority(authoredProperty), authoredPriority);
     assert.equal(target.style.getPropertyValue(untouchedProperty), "");
+});
+
+test("CSSStyleSheet.replace chains the native result and notifies after success", async (t) => {
+    const window = await page(t);
+    const sheet = new window.CSSStyleSheet();
+    const prototype = window.CSSStyleSheet.prototype;
+    const original = Object.getOwnPropertyDescriptor(prototype, "replace");
+    const value = {completed: true};
+    const nativePromise = window.Promise.resolve(value);
+    let receiver;
+    let argumentsReceived;
+    Object.defineProperty(prototype, "replace", {
+        configurable: true,
+        writable: true,
+        value(...args) {
+            receiver = this;
+            argumentsReceived = args;
+            return nativePromise;
+        },
+    });
+    const notifications = [];
+    window.document.addEventListener(stylesheetReplacedEvent, (event) => {
+        notifications.push(event.detail.sheet);
+    });
+    window.document.dispatchEvent(new window.Event(startEvent));
+
+    try {
+        const returned = sheet.replace("p { color: red; }", "second argument");
+        assert.notEqual(returned, nativePromise);
+        assert.equal(await returned, value);
+        assert.equal(receiver, sheet);
+        assert.deepEqual(argumentsReceived, ["p { color: red; }", "second argument"]);
+        assert.deepEqual(notifications, [sheet]);
+    } finally {
+        window.document.dispatchEvent(new window.Event(stopEvent));
+        if (original) {
+            Object.defineProperty(prototype, "replace", original);
+        } else {
+            delete prototype.replace;
+        }
+    }
+});
+
+test("CSSStyleSheet.replace preserves synchronous exceptions and rejection reasons", async (t) => {
+    const window = await page(t);
+    const sheet = new window.CSSStyleSheet();
+    const prototype = window.CSSStyleSheet.prototype;
+    const original = Object.getOwnPropertyDescriptor(prototype, "replace");
+    const failure = new Error("native replacement failed");
+    let nativePromise;
+    Object.defineProperty(prototype, "replace", {
+        configurable: true,
+        writable: true,
+        value(argument) {
+            if (argument === "throw") {
+                throw failure;
+            }
+            nativePromise = window.Promise.reject(failure);
+            return nativePromise;
+        },
+    });
+    const notifications = [];
+    window.document.addEventListener(stylesheetReplacedEvent, (event) => notifications.push(event));
+    window.document.dispatchEvent(new window.Event(startEvent));
+
+    try {
+        assert.throws(() => sheet.replace("throw"), (error) => error === failure);
+        const returned = sheet.replace("reject");
+        const nativeHandled = assert.rejects(nativePromise, (error) => error === failure);
+        const returnedHandled = assert.rejects(returned, (error) => error === failure);
+        assert.notEqual(returned, nativePromise);
+        await Promise.all([nativeHandled, returnedHandled]);
+        assert.deepEqual(notifications, []);
+    } finally {
+        window.document.dispatchEvent(new window.Event(stopEvent));
+        if (original) {
+            Object.defineProperty(prototype, "replace", original);
+        } else {
+            delete prototype.replace;
+        }
+    }
+});
+
+test("pending replacement notifications retire with their renderer effect", async (t) => {
+    const window = await page(t);
+    const {createAppliedEffect} = loadRuntime(window);
+    const sheet = new window.CSSStyleSheet();
+    const prototype = window.CSSStyleSheet.prototype;
+    const original = Object.getOwnPropertyDescriptor(prototype, "replace");
+    let complete;
+    const nativePromise = new window.Promise((resolve) => {
+        complete = resolve;
+    });
+    let refreshCount = 0;
+    Object.defineProperty(prototype, "replace", {
+        configurable: true,
+        writable: true,
+        value() {
+            return nativePromise;
+        },
+    });
+    const effect = createAppliedEffect({
+        document: window.document,
+        renderer: {
+            enable() {},
+            disable() {},
+            refreshStylesheets() {
+                refreshCount++;
+            },
+            outputOwnership: {
+                isOwnedNode: () => false,
+                ownsAttribute: () => false,
+                ownsStyleProperty: () => false,
+                clear() {},
+            },
+        },
+        isCurrent: () => true,
+    });
+
+    try {
+        const returned = sheet.replace("p { color: blue; }");
+        assert.notEqual(returned, nativePromise);
+        effect.dispose();
+        complete(sheet);
+        assert.equal(await returned, sheet);
+        assert.equal(refreshCount, 0);
+    } finally {
+        if (original) {
+            Object.defineProperty(prototype, "replace", original);
+        } else {
+            delete prototype.replace;
+        }
+    }
+});
+
+test("renderer refresh failures do not reject successful website replacement", async (t) => {
+    const window = await page(t);
+    const {createAppliedEffect} = loadRuntime(window);
+    const sheet = new window.CSSStyleSheet();
+    const prototype = window.CSSStyleSheet.prototype;
+    const original = Object.getOwnPropertyDescriptor(prototype, "replace");
+    const nativePromise = window.Promise.resolve(sheet);
+    const refreshFailure = new Error("renderer refresh failed");
+    let refreshCount = 0;
+    Object.defineProperty(prototype, "replace", {
+        configurable: true,
+        writable: true,
+        value() {
+            return nativePromise;
+        },
+    });
+    const effect = createAppliedEffect({
+        document: window.document,
+        renderer: {
+            enable() {},
+            disable() {},
+            refreshStylesheets() {
+                refreshCount++;
+                throw refreshFailure;
+            },
+            outputOwnership: {
+                isOwnedNode: () => false,
+                ownsAttribute: () => false,
+                ownsStyleProperty: () => false,
+                clear() {},
+            },
+        },
+        isCurrent: () => true,
+    });
+
+    try {
+        const returned = sheet.replace("p { color: green; }");
+        assert.notEqual(returned, nativePromise);
+        assert.equal(await returned, sheet);
+        assert.equal(refreshCount, 1);
+    } finally {
+        effect.dispose();
+        if (original) {
+            Object.defineProperty(prototype, "replace", original);
+        } else {
+            delete prototype.replace;
+        }
+    }
 });
 
 const candidateRendererTest = candidateRenderer ? test : test.skip;
@@ -226,7 +410,12 @@ test("cached declarations map to their owner and notify listeners synchronously"
 
     assert.equal(target.dataset.received, "yes");
     assert.equal(notification.target, target);
-    assert.deepEqual({...notification.detail}, {action: "setProperty", propertyName: "color"});
+    assert.deepEqual({...notification.detail}, {
+        action: "setProperty",
+        propertyName: "color",
+        beforeStyle: null,
+        afterStyle: "color: rgb(9, 8, 7) !important;",
+    });
     window.document.dispatchEvent(new window.Event(stopEvent));
     assert.equal(
         Object.getOwnPropertyDescriptor(window.CSSStyleDeclaration.prototype, "setProperty").value,
@@ -260,15 +449,19 @@ test("renderer writes are suppressed while website writes remain visible", async
     window.document.dispatchEvent(new window.Event(startEvent));
     window.document.dispatchEvent(new window.Event("website-renderer-output-suspend"));
 
+    const beforeFirstWrite = target.getAttribute("style");
     target.style.setProperty("--darkreader-inline-color", "rgb(100, 110, 120)", "important");
+    const afterFirstWrite = target.getAttribute("style");
     window.document.dispatchEvent(new window.Event(outputWriteStartEvent));
     target.style.setProperty("--darkreader-inline-color", "rgb(80, 90, 100)", "important");
     window.document.dispatchEvent(new window.Event(outputWriteStopEvent));
+    const beforeColorWrite = target.getAttribute("style");
     target.style.setProperty("color", "rgb(20, 30, 40)", "important");
+    const afterColorWrite = target.getAttribute("style");
 
     assert.deepEqual(details, [
-        {action: "setProperty", propertyName: "--darkreader-inline-color"},
-        {action: "setProperty", propertyName: "color"},
+        {action: "setProperty", propertyName: "--darkreader-inline-color", beforeStyle: beforeFirstWrite, afterStyle: afterFirstWrite},
+        {action: "setProperty", propertyName: "color", beforeStyle: beforeColorWrite, afterStyle: afterColorWrite},
     ]);
     window.document.dispatchEvent(new window.Event("website-renderer-output-resume"));
     window.document.dispatchEvent(new window.Event(outputWriteStartEvent));
@@ -290,12 +483,15 @@ test("direct property setters and cssText replacement send declaration hints", a
     target.addEventListener(changeEvent, (event) => details.push({...event.detail}));
     window.document.dispatchEvent(new window.Event(startEvent));
 
+    const beforeFloatWrite = target.getAttribute("style");
     target.style.cssFloat = "left";
+    const afterFloatWrite = target.getAttribute("style");
     target.style.cssText = "color: rgb(4, 5, 6) !important";
+    const afterCssTextWrite = target.getAttribute("style");
 
     assert.deepEqual(details, [
-        {action: "property", propertyName: "float"},
-        {action: "property", propertyName: null},
+        {action: "property", propertyName: "float", beforeStyle: beforeFloatWrite, afterStyle: afterFloatWrite},
+        {action: "property", propertyName: null, beforeStyle: afterFloatWrite, afterStyle: afterCssTextWrite},
     ]);
     assert.equal(setterValues.get(target.style), "left");
     window.document.dispatchEvent(new window.Event(stopEvent));
@@ -320,18 +516,20 @@ test("style attribute wrappers coerce each name only once", async (t) => {
     }
 
     const setName = changingName();
+    const beforeSet = target.getAttribute("style");
     target.setAttribute(setName, "color: red");
     assert.equal(setName.conversions(), 1);
-    assert.equal(target.getAttribute("style"), "color: red");
-    assert.deepEqual(details, [{action: "setAttribute", propertyName: null}]);
+    const afterSet = target.getAttribute("style");
+    assert.equal(afterSet, "color: red");
+    assert.deepEqual(details, [{action: "setAttribute", propertyName: null, beforeStyle: beforeSet, afterStyle: afterSet}]);
 
     const removeName = changingName();
     target.removeAttribute(removeName);
     assert.equal(removeName.conversions(), 1);
     assert.equal(target.hasAttribute("style"), false);
     assert.deepEqual(details, [
-        {action: "setAttribute", propertyName: null},
-        {action: "removeAttribute", propertyName: null},
+        {action: "setAttribute", propertyName: null, beforeStyle: beforeSet, afterStyle: afterSet},
+        {action: "removeAttribute", propertyName: null, beforeStyle: afterSet, afterStyle: null},
     ]);
     assert.throws(() => target.setAttribute(Symbol("style"), "color: blue"), (error) => error.name === "TypeError");
 
@@ -341,6 +539,25 @@ test("style attribute wrappers coerce each name only once", async (t) => {
         (error) => error.name === "TypeError",
     );
     assert.equal(invalidReceiverName.conversions(), 0);
+});
+
+test("toggleAttribute style changes notify about replacement and removal", async (t) => {
+    const window = await page(t);
+    const target = window.document.getElementById("target");
+    const details = [];
+    target.setAttribute("style", "color: red");
+    target.addEventListener(changeEvent, (event) => details.push({...event.detail}));
+    window.document.dispatchEvent(new window.Event(startEvent));
+
+    const beforeRemove = target.getAttribute("style");
+    target.toggleAttribute("style");
+    assert.equal(target.hasAttribute("style"), false);
+    target.toggleAttribute("style", true);
+    assert.equal(target.getAttribute("style"), "");
+    assert.deepEqual(details, [
+        {action: "toggleAttribute", propertyName: null, beforeStyle: beforeRemove, afterStyle: null},
+        {action: "toggleAttribute", propertyName: null, beforeStyle: null, afterStyle: ""},
+    ]);
 });
 
 test("a page replacement made during the lease is not overwritten on stop", async (t) => {
@@ -424,7 +641,11 @@ test("a website-created empty style attribute survives renderer cleanup", async 
     window.document.dispatchEvent(new window.Event(startEvent));
     const lease = createInlineStyleLease({document: window.document, isCurrent: () => true, outputOwnership: ownership});
 
-    target.dispatchEvent(new window.CustomEvent(changeEvent, {bubbles: true, detail: {propertyName: "color"}}));
+    target.dispatchEvent(new window.CustomEvent(changeEvent, {
+        bubbles: true,
+        composed: true,
+        detail: {action: "setProperty", propertyName: "color", beforeStyle: null, afterStyle: null},
+    }));
     window.document.dispatchEvent(new window.Event(outputWriteStartEvent));
     target.style.setProperty("color", "rgb(1, 2, 3)");
     window.document.dispatchEvent(new window.Event(outputWriteStopEvent));

@@ -20,7 +20,7 @@
         }
         const nativeReplace = CSSStyleSheet.prototype.replace;
         const adoptedSheet = new CSSStyleSheet();
-        adoptedSheet.replaceSync("#adopted-target { color: rgb(33, 44, 55); }");
+        adoptedSheet.replaceSync("#actual-target { color: #212c37; }");
         document.adoptedStyleSheets = [adoptedSheet];
         const retainedList = document.adoptedStyleSheets;
         const retainedBeforeDisable = retainedList.includes(adoptedSheet);
@@ -28,10 +28,28 @@
         const effect = globalThis.WebsiteRenderer.createAppliedEffect({
             document,
             renderer,
+            enableArguments: [{immediateModify: true}],
             isCurrent: () => true,
         });
         const ownedStyles = () => [...document.querySelectorAll("style")].filter((node) =>
             renderer.outputOwnership.isOwnedNode(node));
+    const generatedRules = () => [
+        ...ownedStyles().flatMap((style) => [...(style.sheet?.cssRules ?? [])]),
+        ...[...document.adoptedStyleSheets]
+            .filter((sheet) => sheet !== adoptedSheet)
+            .flatMap((sheet) => [...(sheet.cssRules ?? [])]),
+    ].map((rule) => rule.cssText).join("\n");
+        const generatedTargetRules = () => [
+            ...[...document.styleSheets]
+                .filter((sheet) => sheet !== websiteSheet)
+                .flatMap((sheet) => [...(sheet.cssRules ?? [])]),
+            ...[...document.adoptedStyleSheets]
+                .filter((sheet) => sheet !== adoptedSheet)
+                .flatMap((sheet) => [...(sheet.cssRules ?? [])]),
+        ]
+            .filter((rule) => rule.cssText.includes("#actual-target"))
+            .map((rule) => rule.cssText)
+            .join("\n");
         const transformedColor = getComputedStyle(target).color;
         let suspendedColor;
         let suspendedOwnedStyles;
@@ -52,16 +70,46 @@
         const secondEffect = globalThis.WebsiteRenderer.createAppliedEffect({
             document,
             renderer,
+            enableArguments: [{immediateModify: true}],
             isCurrent: () => true,
         });
         const reactivatedList = document.adoptedStyleSheets;
         const retainedAfterReactivation = retainedList.includes(adoptedSheet);
         const adoptedListStable = retainedBeforeDisable && retainedWhileDisabled &&
             retainedAfterReactivation && reactivatedList.includes(adoptedSheet);
+        const adoptedStyleSheetArray = Array.isArray(reactivatedList);
+        const adoptedRendererSheetCount = reactivatedList.filter((sheet) => sheet !== adoptedSheet).length;
+        const rendererMode = document.documentElement.getAttribute("data-darkreader-mode");
 
-        const replacedSheet = await adoptedSheet.replace("#adopted-target { color: rgb(220, 230, 240); }");
+        let replacementEventCount = 0;
+        let replacementEventSheetMatches = false;
+        document.addEventListener("website-renderer-stylesheet-replaced", (event) => {
+            replacementEventCount++;
+            replacementEventSheetMatches ||= event.detail?.sheet === adoptedSheet;
+        });
+        const replacementHookInstalled = CSSStyleSheet.prototype.replace !== nativeReplace;
+        const rendererRefreshAvailable = typeof renderer.refreshStylesheets === "function";
+        let replacementRefreshCount = 0;
+        if (rendererRefreshAvailable) {
+            const nativeRefreshStylesheets = renderer.refreshStylesheets;
+            renderer.refreshStylesheets = function (sheets) {
+                replacementRefreshCount++;
+                return Reflect.apply(nativeRefreshStylesheets, this, [sheets]);
+            };
+        }
+        const inlineOutputBeforeReplacement = target.style.getPropertyValue("--darkreader-inline-color");
+        const generatedOutputBeforeReplacement = generatedRules();
+        const generatedTargetBeforeReplacement = generatedTargetRules();
+        const replacedSheet = await adoptedSheet.replace("#actual-target { color: #dce6f0; }");
+        const inlineOutputAfterReplacement = target.style.getPropertyValue("--darkreader-inline-color");
+        const generatedOutputAfterReplacement = generatedRules();
+        const generatedTargetAfterReplacement = generatedTargetRules();
         const asynchronousReplacementWorked = replacedSheet === adoptedSheet &&
-            [...adoptedSheet.cssRules].some((rule) => rule.cssText.includes("220, 230, 240"));
+            rendererRefreshAvailable && replacementRefreshCount > 0 &&
+            replacementHookInstalled && replacementEventCount === 1 && replacementEventSheetMatches &&
+            generatedTargetBeforeReplacement.includes("var(--darkreader-text-212c37") &&
+            generatedTargetAfterReplacement.includes("var(--darkreader-text-dce6f0") &&
+            !generatedTargetAfterReplacement.includes("var(--darkreader-text-212c37");
 
         const nativeError = await nativeReplace.call(websiteSheet, "#actual-target { color: rgb(1, 2, 3); }")
             .then(() => null, (error) => ({name: error.name, message: error.message}));
@@ -94,8 +142,25 @@
             suspensionWorked,
             websiteSheetPreserved,
             adoptedListStable,
+            adoptedStyleSheetArray,
+            adoptedRendererSheetCount,
+            rendererMode,
             asynchronousReplacementWorked,
+            rendererRefreshAvailable,
+            replacementHookInstalled,
+            replacementEventCount,
+            replacementEventSheetMatches,
             unhandledReplacementReporting,
+            replacementRefreshCount,
+            inlineOutputBeforeReplacement,
+            inlineOutputAfterReplacement,
+            generatedOutputBeforeHasOld: generatedOutputBeforeReplacement.includes("212c37"),
+            generatedOutputAfterHasOld: generatedOutputAfterReplacement.includes("212c37"),
+            generatedOutputAfterHasNew: generatedOutputAfterReplacement.includes("dce6f0"),
+            generatedOutputChanged: generatedOutputBeforeReplacement !== generatedOutputAfterReplacement,
+            generatedTargetBeforeHasOld: generatedTargetBeforeReplacement.includes("212c37"),
+            generatedTargetAfterHasOld: generatedTargetAfterReplacement.includes("212c37"),
+            generatedTargetAfterHasNew: generatedTargetAfterReplacement.includes("dce6f0"),
             baselineColor,
             transformedColor,
             suspendedColor,

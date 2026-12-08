@@ -5,9 +5,13 @@
     const STOP_EVENT = "website-renderer-inline-style-stop";
     const OUTPUT_WRITE_START_EVENT = "website-renderer-output-write-start";
     const OUTPUT_WRITE_STOP_EVENT = "website-renderer-output-write-stop";
+const STYLESHEET_REPLACED_EVENT = "website-renderer-stylesheet-replaced";
     const declarationOwners = new WeakMap();
+const nativePromiseThen = globalThis.Promise?.prototype?.then;
+    let nativeElementGetAttribute;
     let active = false;
     let rendererWriteDepth = 0;
+let bridgeGeneration = 0;
     let cleanups = [];
 
     function sameDescriptor(current, owned) {
@@ -62,7 +66,7 @@
         }
     }
 
-    function notifyOwner(owner, action, propertyName) {
+    function notifyOwner(owner, action, propertyName, beforeStyle, afterStyle) {
         if (!active || rendererWriteDepth > 0) {
             return;
         }
@@ -73,16 +77,68 @@
             owner.dispatchEvent(new globalThis.CustomEvent(CHANGE_EVENT, {
                 bubbles: true,
                 composed: true,
-                detail: {action, propertyName},
+                detail: {action, propertyName, beforeStyle, afterStyle},
             }));
         } catch {
             // Hints must not change the native CSSOM result.
         }
     }
 
-    function notify(declaration, action, propertyName) {
-        notifyOwner(declarationOwners.get(declaration)?.deref(), action, propertyName);
+    function readStyleAttribute(owner) {
+        if (!owner || typeof nativeElementGetAttribute !== "function") {
+            return undefined;
+        }
+        try {
+            return Reflect.apply(nativeElementGetAttribute, owner, ["style"]);
+        } catch {
+            return undefined;
+        }
     }
+
+    function notify(declaration, action, propertyName, beforeStyle, afterStyle) {
+        notifyOwner(declarationOwners.get(declaration)?.deref(), action, propertyName, beforeStyle, afterStyle);
+    }
+
+function notifyStylesheetReplacement(sheet, invocationGeneration) {
+    if (!active || bridgeGeneration !== invocationGeneration) {
+        return;
+    }
+    try {
+        document.dispatchEvent(new globalThis.CustomEvent(STYLESHEET_REPLACED_EVENT, {
+            detail: {sheet},
+        }));
+    } catch {
+        // Renderer refresh is a hint and cannot change a successful page replacement.
+    }
+}
+
+function wrapStylesheetReplace(prototype) {
+    const descriptor = Object.getOwnPropertyDescriptor(prototype, "replace");
+    if (!descriptor?.configurable || typeof descriptor.value !== "function" ||
+        typeof nativePromiseThen !== "function") {
+        return;
+    }
+    const nativeReplace = descriptor.value;
+    const replace = function (...args) {
+        const notifyOnSuccess = active && rendererWriteDepth === 0;
+        const invocationGeneration = bridgeGeneration;
+        const sheet = this;
+        const nativePromise = Reflect.apply(nativeReplace, this, args);
+        if (!notifyOnSuccess) {
+            return nativePromise;
+        }
+        return Reflect.apply(nativePromiseThen, nativePromise, [
+            (value) => {
+                notifyStylesheetReplacement(sheet, invocationGeneration);
+                return value;
+            },
+            (reason) => {
+                throw reason;
+            },
+        ]);
+    };
+    replaceDescriptor(prototype, "replace", descriptor, {...descriptor, value: replace});
+}
 
     function wrapStyleGetter(prototype) {
         const descriptor = Object.getOwnPropertyDescriptor(prototype, "style");
@@ -107,9 +163,11 @@
         }
         const nativeMethod = descriptor.value;
         const method = function (...args) {
+            const owner = declarationOwners.get(this)?.deref();
+            const beforeStyle = active ? readStyleAttribute(owner) : undefined;
             const result = Reflect.apply(nativeMethod, this, args);
             if (active) {
-                notify(this, action, propertyNameFor(args));
+                notify(this, action, propertyNameFor(args), beforeStyle, readStyleAttribute(owner));
             }
             return result;
         };
@@ -136,8 +194,9 @@
             }
 
             const result = Reflect.apply(nativeMethod, this, args);
-            if (active && previousStyle !== Reflect.apply(nativeGetAttribute, this, ["style"])) {
-                notifyOwner(this, name, null);
+            const currentStyle = Reflect.apply(nativeGetAttribute, this, ["style"]);
+            if (active && previousStyle !== currentStyle) {
+                notifyOwner(this, name, null, previousStyle, currentStyle);
             }
             return result;
         };
@@ -147,9 +206,11 @@
     function wrapSetter(prototype, name, descriptor, propertyName) {
         const nativeSetter = descriptor.set;
         const setter = function (value) {
+            const owner = declarationOwners.get(this)?.deref();
+            const beforeStyle = active ? readStyleAttribute(owner) : undefined;
             const result = Reflect.apply(nativeSetter, this, [value]);
             if (active) {
-                notify(this, "property", propertyName);
+                notify(this, "property", propertyName, beforeStyle, readStyleAttribute(owner));
             }
             return result;
         };
@@ -176,8 +237,10 @@
 
         const elementPrototype = globalThis.Element?.prototype;
         if (elementPrototype) {
+            nativeElementGetAttribute = Object.getOwnPropertyDescriptor(elementPrototype, "getAttribute")?.value;
             wrapStyleAttributeMethod(elementPrototype, "setAttribute");
             wrapStyleAttributeMethod(elementPrototype, "removeAttribute");
+            wrapStyleAttributeMethod(elementPrototype, "toggleAttribute");
         }
 
         const declarationPrototype = globalThis.CSSStyleDeclaration?.prototype;
@@ -200,6 +263,8 @@
             }
         }
 
+    wrapStylesheetReplace(globalThis.CSSStyleSheet?.prototype);
+
         const shadowDescriptor = Object.getOwnPropertyDescriptor(globalThis.Element.prototype, "attachShadow");
         if (shadowDescriptor?.value) {
             const nativeAttachShadow = shadowDescriptor.value;
@@ -220,6 +285,7 @@
             return;
         }
         active = true;
+    bridgeGeneration++;
         try {
             installWrappers();
             seedOpenTree(document);
@@ -233,6 +299,7 @@
             return;
         }
         active = false;
+    bridgeGeneration++;
         rendererWriteDepth = 0;
         for (const cleanup of cleanups.splice(0).reverse()) {
             try {

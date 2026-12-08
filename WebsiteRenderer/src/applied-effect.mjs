@@ -3,6 +3,7 @@ const OUTPUT_RESUME_EVENT = "website-renderer-output-resume";
 const OUTPUT_WRITE_START_EVENT = "website-renderer-output-write-start";
 const OUTPUT_WRITE_STOP_EVENT = "website-renderer-output-write-stop";
 const INLINE_STYLE_CHANGE_EVENT = "website-renderer-inline-style-change";
+const STYLESHEET_REPLACED_EVENT = "website-renderer-stylesheet-replaced";
 
 function emit(document, type) {
     const EventConstructor = document.defaultView?.Event;
@@ -11,7 +12,7 @@ function emit(document, type) {
     }
 }
 
-function runRendererOperation(document, operation) {
+function runRendererOperation(document, operation, beforeOutputWriteStop) {
     let result;
     let failure;
     try {
@@ -23,6 +24,11 @@ function runRendererOperation(document, operation) {
         if (!failure) {
             result = operation();
         }
+    } catch (error) {
+        failure ??= error;
+    }
+    try {
+        beforeOutputWriteStop?.();
     } catch (error) {
         failure ??= error;
     }
@@ -86,9 +92,10 @@ function readWebsiteSynchronously(readWebsite) {
  * preview identity, access deadline, and renderer config remain current.
  * `isCurrent` checks authority when work runs; the caller disposes the effect
  * when any listed lifetime value changes. `withOutputSuspended` disables
- * renderer output, restores the latest authored inline declarations, reads
- * website appearance synchronously, and resumes only while authority remains
- * current. Renderer records are filtered by node and property identity.
+ * renderer output, restores the latest authored values and priorities for
+ * affected inline properties, reads website appearance synchronously, and
+ * resumes only while authority and generation remain current. Renderer records
+ * are filtered by node and property identity.
  * Website records created during renderer writes are queued until each write
  * completes, while pending and read-time website mutations remain observable.
  * Composed main-world style notifications also preserve website edits to
@@ -125,13 +132,7 @@ function createAppliedEffect({
         return {refresh: () => false, dispose() {}};
     }
 
-    const activeInlineStyles = inlineStyles ??
-        globalThis.WebsiteRenderer.createInlineStyleLease({document, isCurrent, outputOwnership: renderer.outputOwnership});
-    if (!isCurrent()) {
-        activeInlineStyles.dispose();
-        return {refresh: () => false, dispose() {}};
-    }
-
+    let activeInlineStyles;
     const MutationObserverConstructor = document.defaultView.MutationObserver;
     let state = "active";
     let generation = 0;
@@ -210,42 +211,103 @@ function createAppliedEffect({
         }
     }
 
+    const acceptedAuthoredEvents = new WeakSet();
+    const styleActions = new Set(["property", "removeProperty", "setProperty", "setAttribute", "removeAttribute", "toggleAttribute"]);
+
     function forwardAuthoredStyleMutation(event) {
         if (state !== "active") {
             return;
         }
         const owner = event.composedPath?.()[0] ?? event.target;
-        if (owner?.nodeType !== 1) {
+        const detail = event.detail;
+        if (owner?.nodeType !== 1 || !detail || !styleActions.has(detail.action) ||
+            (detail.beforeStyle !== null && typeof detail.beforeStyle !== "string") ||
+            (detail.afterStyle !== null && typeof detail.afterStyle !== "string")) {
+            return;
+        }
+        let currentStyleText;
+        try {
+            currentStyleText = owner.getAttribute("style");
+        } catch {
+            return;
+        }
+        if (currentStyleText !== detail.afterStyle) {
             return;
         }
         const records = observer?.takeRecords() ?? [];
+        let afterStyle = currentStyleText;
         let authoredRecord = null;
         for (let index = records.length - 1; index >= 0; index--) {
             const record = records[index];
             if (record.type === "attributes" && record.attributeName === "style" && record.target === owner) {
-                authoredRecord = record;
-                break;
+                if (record.oldValue === detail.beforeStyle && afterStyle === detail.afterStyle) {
+                    authoredRecord = record;
+                    break;
+                }
+                afterStyle = record.oldValue;
             }
+        }
+        const accepted = authoredRecord !== null ||
+            (detail.beforeStyle === detail.afterStyle && rendererOperationDepth === 0);
+        if (accepted) {
+            acceptedAuthoredEvents.add(event);
         }
         const authoredStyleRecords = authoredRecord ? new Set([authoredRecord]) : new Set();
         queueWebsiteMutationDelivery(websiteMutationRecords(records, authoredStyleRecords));
     }
 
     document.addEventListener(INLINE_STYLE_CHANGE_EVENT, forwardAuthoredStyleMutation, true);
+    document.addEventListener(STYLESHEET_REPLACED_EVENT, onStylesheetReplaced, true);
 
-    function runSuspensionRendererOperation(operation) {
+    try {
+        activeInlineStyles = inlineStyles ?? globalThis.WebsiteRenderer.createInlineStyleLease({
+            document,
+            isCurrent,
+            outputOwnership: renderer.outputOwnership,
+            isAuthoredChange: (event) => acceptedAuthoredEvents.has(event),
+        });
+    } catch (error) {
+        observer?.disconnect();
+        document.removeEventListener(INLINE_STYLE_CHANGE_EVENT, forwardAuthoredStyleMutation, true);
+        document.removeEventListener(STYLESHEET_REPLACED_EVENT, onStylesheetReplaced, true);
+        throw error;
+    }
+    if (!isCurrent()) {
+        activeInlineStyles.dispose();
+        observer?.disconnect();
+        document.removeEventListener(INLINE_STYLE_CHANGE_EVENT, forwardAuthoredStyleMutation, true);
+        document.removeEventListener(STYLESHEET_REPLACED_EVENT, onStylesheetReplaced, true);
+        return {refresh: () => false, dispose() {}};
+    }
+
+    function runTrackedRendererOperation(operation) {
         let result;
         let failure;
+        rendererOperationDepth++;
         try {
-            result = runRendererOperation(document, operation);
-        } catch (error) {
-            failure = error;
+            try {
+                result = runRendererOperation(document, operation, () => {
+                    queueWebsiteMutationDelivery(websiteMutationRecords(observer?.takeRecords() ?? []));
+                });
+            } catch (error) {
+                failure = error;
+            }
+            try {
+                queueWebsiteMutationDelivery(websiteMutationRecords(observer?.takeRecords() ?? []));
+            } catch (error) {
+                failure ??= error;
+            }
+        } finally {
+            rendererOperationDepth--;
         }
-        queueWebsiteMutationDelivery(websiteMutationRecords(observer?.takeRecords() ?? []));
         if (failure) {
             throw failure;
         }
         return result;
+    }
+
+    function runSuspensionRendererOperation(operation) {
+        return runTrackedRendererOperation(operation);
     }
 
     function queueRefresh(sheets) {
@@ -427,13 +489,27 @@ function createAppliedEffect({
             queueRefresh(sheets);
             return false;
         }
-        rendererOperationDepth++;
-        try {
-            runRendererOperation(document, () => renderer.refreshStylesheets(Array.from(sheets ?? [])));
-        } finally {
-            rendererOperationDepth--;
-        }
+        runTrackedRendererOperation(() => renderer.refreshStylesheets(Array.from(sheets ?? [])));
         return state === "active";
+    }
+
+    function onStylesheetReplaced(event) {
+        if (state !== "active") {
+            return;
+        }
+        if (!isCurrent()) {
+            dispose();
+            return;
+        }
+        const sheet = event.detail?.sheet;
+        if (!sheet) {
+            return;
+        }
+        try {
+            refresh([sheet]);
+        } catch {
+            // Renderer refresh failure must not reject the website's replace() promise.
+        }
     }
 
     function dispose() {
@@ -463,8 +539,9 @@ function createAppliedEffect({
         }
         attempt(() => observer?.disconnect());
         attempt(() => document.removeEventListener(INLINE_STYLE_CHANGE_EVENT, forwardAuthoredStyleMutation, true));
+        attempt(() => document.removeEventListener(STYLESHEET_REPLACED_EVENT, onStylesheetReplaced, true));
         if (!notifyingOutputSuspended) {
-            attempt(() => runRendererOperation(document, () => renderer.disable()));
+            attempt(() => runTrackedRendererOperation(() => renderer.disable()));
         }
         attempt(() => activeInlineStyles.restoreLatest());
         attempt(() => activeInlineStyles.dispose());
@@ -479,7 +556,7 @@ function createAppliedEffect({
     }
 
     try {
-        runRendererOperation(document, () => renderer.enable(...enableArguments));
+        runTrackedRendererOperation(() => renderer.enable(...enableArguments));
     } catch (error) {
         try {
             dispose();

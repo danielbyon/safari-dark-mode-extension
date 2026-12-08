@@ -726,6 +726,74 @@ test("stale authority at construction does not start the renderer or observation
     effect.dispose();
 });
 
+test("authority expiring during inline lease setup retires the partial effect", (t) => {
+    const window = new JSDOM("<!doctype html><html><head></head><body></body></html>", {runScripts: "outside-only"}).window;
+    t.after(() => window.close());
+    const getObserver = useManualObserver(window);
+    const {createAppliedEffect} = loadRuntime(window);
+    const originalLeaseFactory = globalThis.WebsiteRenderer.createInlineStyleLease;
+    let current = true;
+    let disposed = 0;
+    let enabled = 0;
+    let disabled = 0;
+    let refreshed = 0;
+    globalThis.WebsiteRenderer.createInlineStyleLease = () => {
+        current = false;
+        return {dispose() { disposed++; }};
+    };
+    t.after(() => {
+        globalThis.WebsiteRenderer.createInlineStyleLease = originalLeaseFactory;
+    });
+
+    const effect = createAppliedEffect({
+        document: window.document,
+        renderer: {
+            enable() { enabled++; },
+            disable() { disabled++; },
+            refreshStylesheets() { refreshed++; },
+        },
+        isCurrent: () => current,
+    });
+
+    assert.equal(disposed, 1);
+    assert.equal(getObserver().disconnected, true);
+    assert.equal(enabled, 0);
+    assert.equal(disabled, 0);
+    assert.equal(effect.refresh(), false);
+    assert.equal(refreshed, 0);
+    effect.dispose();
+});
+
+test("inline lease setup failure disconnects partial observation", (t) => {
+    const window = new JSDOM("<!doctype html><html><head></head><body></body></html>", {runScripts: "outside-only"}).window;
+    t.after(() => window.close());
+    const getObserver = useManualObserver(window);
+    const {createAppliedEffect} = loadRuntime(window);
+    const originalLeaseFactory = globalThis.WebsiteRenderer.createInlineStyleLease;
+    const failure = new Error("inline lease setup failed");
+    let enabled = 0;
+    let disabled = 0;
+    globalThis.WebsiteRenderer.createInlineStyleLease = () => {
+        throw failure;
+    };
+    t.after(() => {
+        globalThis.WebsiteRenderer.createInlineStyleLease = originalLeaseFactory;
+    });
+
+    assert.throws(() => createAppliedEffect({
+        document: window.document,
+        renderer: {
+            enable() { enabled++; },
+            disable() { disabled++; },
+        },
+        isCurrent: () => true,
+    }), (error) => error === failure);
+
+    assert.equal(getObserver().disconnected, true);
+    assert.equal(enabled, 0);
+    assert.equal(disabled, 0);
+});
+
 test("effect construction requires an explicit authority predicate", (t) => {
     const window = new JSDOM("<!doctype html><html><head></head><body></body></html>", {runScripts: "outside-only"}).window;
     t.after(() => window.close());

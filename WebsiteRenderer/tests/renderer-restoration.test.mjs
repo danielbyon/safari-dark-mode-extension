@@ -27,14 +27,6 @@ function page(t, head = "", body = "", url = "http://localhost/fixture-csp.html"
 }
 
 const themeMeta = '<meta name="theme-color" content="#f4f4f4">';
-const proxyStart = renderer.indexOf("function injectProxy(");
-const proxyEnd = renderer.indexOf("\n    }", proxyStart);
-assert.ok(proxyStart >= 0 && proxyEnd > proxyStart);
-const stylesheetProxy = renderer.slice(proxyStart, proxyEnd + "\n    }".length);
-
-function installStylesheetProxy(window) {
-    window.eval(`${stylesheetProxy}\ninjectProxy(true, true);`);
-}
 
 test("static marker collisions retain their original nodes and contents across enable and disable", (t) => {
     const {document, renderer} = page(t, `
@@ -325,12 +317,8 @@ test("refreshes adopted sheets after nested CSSOM insertion and deletion", async
     renderer.disable();
 });
 
-test("website replace refreshes generated output and effect.refresh updates selected sheets", async (t) => {
-    const {document, renderer, window} = page(
-        t,
-        "<style id='source'>.probe { color: #123456; }</style>",
-        "<p class='probe'>Example</p>",
-    );
+test("website replace refreshes generated output through the effect bridge", async (t) => {
+    const {document, renderer, window} = page(t, "", "<p class='probe'>Example</p>");
     const prototype = window.CSSStyleSheet.prototype;
     const originalReplace = Object.getOwnPropertyDescriptor(prototype, "replace");
     const nativeInsertRule = prototype.insertRule;
@@ -357,12 +345,26 @@ test("website replace refreshes generated output and effect.refresh updates sele
         }
     });
 
-    const source = document.getElementById("source");
-    const sheet = source.sheet;
+    const sheet = new window.CSSStyleSheet();
+    sheet.insertRule(".probe { color: #123456; }");
+    document.adoptedStyleSheets = [sheet];
+    window.eval(inlineStyleBridge);
+    const replacementNotifications = [];
+    document.addEventListener("website-renderer-stylesheet-replaced", (event) => {
+        replacementNotifications.push(event.detail.sheet);
+    });
     const effect = createAppliedEffect({document, renderer, isCurrent: () => true});
-    installStylesheetProxy(window);
-    const generatedRules = () => [...document.querySelectorAll(".darkreader--sync")]
-        .flatMap((style) => [...(style.sheet?.cssRules ?? [])])
+    const refreshStylesheets = renderer.refreshStylesheets;
+    let refreshCount = 0;
+    let refreshedSheets = [];
+    renderer.refreshStylesheets = function (sheets) {
+        refreshCount++;
+        refreshedSheets.push(...sheets);
+        return Reflect.apply(refreshStylesheets, this, [sheets]);
+    };
+    const generatedRules = () => [...(document.adoptedStyleSheets ?? [])]
+        .filter((candidate) => candidate !== sheet)
+        .flatMap((candidate) => [...(candidate.cssRules ?? [])])
         .filter((rule) => rule.cssText.includes(".probe"))
         .map((rule) => rule.cssText)
         .join("\n");
@@ -371,6 +373,9 @@ test("website replace refreshes generated output and effect.refresh updates sele
     const replacedSheet = await sheet.replace(".probe { color: #fedcba; }");
     await frame(window);
 
+    assert.deepEqual(replacementNotifications, [sheet]);
+    assert.ok(refreshCount > 0);
+    assert.ok(refreshedSheets.includes(sheet));
     assert.equal(replacedSheet, sheet);
     assert.notEqual(generatedRules(), before);
     assert.match(generatedRules(), /var\(--darkreader-text-fedcba/);
@@ -518,6 +523,145 @@ test("website writes to renderer-owned style properties remain observable", asyn
     effect.dispose();
     assert.equal(target.style.getPropertyValue(property), "site-authored-value");
     assert.equal(target.style.getPropertyPriority(property), "important");
+});
+
+test("forged inline-style notifications affect only owned state within the active effect", (t) => {
+    const {document, window} = page(t, "", "<p id='target'></p>");
+    window.eval(inlineStyleBridge);
+    const target = document.getElementById("target");
+    const property = "--renderer-owned-probe";
+    const unrelated = "color";
+    target.style.setProperty(unrelated, "rgb(1, 2, 3)");
+    const nativeSetProperty = Object.getOwnPropertyDescriptor(
+        window.CSSStyleDeclaration.prototype,
+        "setProperty",
+    ).value;
+    let enableCount = 0;
+    const renderer = {
+        outputOwnership: {
+            ownsStyleProperty: (element, name) => element === target && name === property,
+            clear() {},
+        },
+        enable() {
+            enableCount++;
+            target.style.setProperty(property, "renderer-generated");
+        },
+        disable() {
+            target.style.removeProperty(property);
+        },
+    };
+    const effect = createAppliedEffect({document, renderer, isCurrent: () => true});
+
+    const styleText = target.getAttribute("style");
+    target.dispatchEvent(new window.CustomEvent("website-renderer-inline-style-change", {
+        bubbles: true,
+        composed: true,
+        detail: {
+            action: "setProperty",
+            propertyName: property,
+            beforeStyle: null,
+            afterStyle: "stale",
+            value: "forged-value",
+        },
+    }));
+    for (const propertyName of [property, unrelated]) {
+        target.dispatchEvent(new window.CustomEvent("website-renderer-inline-style-change", {
+            bubbles: true,
+            composed: true,
+            detail: {
+                action: "setProperty",
+                propertyName,
+                beforeStyle: styleText,
+                afterStyle: styleText,
+                value: "forged-value",
+                priority: "important",
+            },
+        }));
+    }
+    target.style.setProperty(unrelated, "rgb(10, 20, 30)");
+    effect.dispose();
+
+    // A forged no-op hint may preserve the existing owned declaration in v1.
+    assert.equal(target.style.getPropertyValue(property), "renderer-generated");
+    assert.equal(target.style.getPropertyPriority(property), "");
+    assert.equal(target.style.getPropertyValue(unrelated), "rgb(10, 20, 30)");
+    assert.equal(Object.getOwnPropertyDescriptor(
+        window.CSSStyleDeclaration.prototype,
+        "setProperty",
+    ).value, nativeSetProperty);
+    assert.equal(effect.refresh(), false);
+    assert.equal(effect.withOutputSuspended(() => null), false);
+    assert.equal(enableCount, 1);
+
+    const retiredStyleText = target.getAttribute("style");
+    target.dispatchEvent(new window.CustomEvent("website-renderer-inline-style-change", {
+        bubbles: true,
+        composed: true,
+        detail: {
+            action: "setProperty",
+            propertyName: property,
+            beforeStyle: retiredStyleText,
+            afterStyle: retiredStyleText,
+        },
+    }));
+    assert.equal(enableCount, 1);
+    assert.equal(target.getAttribute("style"), retiredStyleText);
+});
+
+test("website inline writes during renderer hooks remain restorable", (t) => {
+    const {document, window} = page(t, "", "<p id='target'></p>");
+    window.eval(inlineStyleBridge);
+    const target = document.getElementById("target");
+    const property = "--renderer-owned-hook-probe";
+    const renderer = {
+        outputOwnership: {
+            ownsStyleProperty: (element, name) => element === target && name === property,
+            clear() {},
+        },
+        enable() {
+            target.style.setProperty(property, "renderer-output");
+        },
+        disable() {
+            target.style.removeProperty(property);
+        },
+    };
+    let writeCount = 0;
+    document.addEventListener("website-renderer-output-write-stop", () => {
+        if (writeCount === 0) {
+            writeCount++;
+            target.style.setProperty(property, "site-authored", "important");
+        }
+    });
+
+    const effect = createAppliedEffect({document, renderer, isCurrent: () => true});
+    effect.dispose();
+
+    assert.equal(writeCount, 1);
+    assert.equal(target.style.getPropertyValue(property), "site-authored");
+    assert.equal(target.style.getPropertyPriority(property), "important");
+});
+
+test("toggleAttribute removal becomes the latest authored inline state", (t) => {
+    const {document, window} = page(t, "", "<p id='target'></p>");
+    window.eval(inlineStyleBridge);
+    const target = document.getElementById("target");
+    target.style.setProperty("color", "rgb(1, 2, 3)", "important");
+    const lease = globalThis.WebsiteRenderer.createInlineStyleLease({
+        document,
+        isCurrent: () => true,
+        outputOwnership: {ownsStyleProperty: (element, name) => element === target && name === "color"},
+    });
+
+    target.style.setProperty("color", "rgb(40, 50, 60)", "important");
+    target.toggleAttribute("style");
+    document.dispatchEvent(new window.Event("website-renderer-output-write-start"));
+    target.style.setProperty("color", "rgb(70, 80, 90)");
+    document.dispatchEvent(new window.Event("website-renderer-output-write-stop"));
+    lease.restoreLatest();
+
+    assert.equal(target.style.getPropertyValue("color"), "");
+    assert.equal(target.hasAttribute("style"), false);
+    lease.dispose();
 });
 
 test("suspension forwards website mutations made during renderer writes", async (t) => {

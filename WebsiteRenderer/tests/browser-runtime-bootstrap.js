@@ -42,6 +42,12 @@
                 target.style.removeProperty("--darkreader-inline-color");
                 target.style.setProperty("color", "rgb(10, 20, 30)", "important");
             },
+    refreshStylesheets(sheets) {
+      const root = document.documentElement;
+      const count = Number(root.dataset.rendererReplacementRefreshCount ?? "0") + 1;
+      root.dataset.rendererReplacementRefreshCount = String(count);
+      root.dataset.rendererReplacementSheetCount = String(sheets.length);
+    },
             isEnabled() {
                 return enabled;
             },
