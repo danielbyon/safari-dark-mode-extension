@@ -87,9 +87,14 @@ function createInlineStyleLease({document, isCurrent = () => true, outputOwnersh
         }
     }
 
-    function saveAffected(element, record) {
+    function saveAffected(element, record, additionalPropertyNames = []) {
         const style = element.style;
         const affected = new Set(record.declarations.keys());
+        for (const propertyName of additionalPropertyNames) {
+            if (ownsStyleProperty(element, propertyName)) {
+                affected.add(propertyName);
+            }
+        }
         for (let index = 0; index < style.length; index++) {
             const propertyName = style.item(index);
             if (ownsStyleProperty(element, propertyName)) {
@@ -135,14 +140,19 @@ function createInlineStyleLease({document, isCurrent = () => true, outputOwnersh
             saveProperty(owner, record, propertyName);
         } else if (propertyName === null) {
             const existing = recordsByElement.get(owner);
+            // The event snapshot identifies candidate names; saved values come from the live element.
+            const previousStyle = document.createElement("span").style;
+            previousStyle.cssText = detail.beforeStyle ?? "";
+            const previouslyOwnedProperties = Array.from({length: previousStyle.length}, (_, index) => previousStyle.item(index))
+                .filter((name) => ownsStyleProperty(owner, name));
             const hasOwnedDeclaration = Array.from({length: owner.style.length}, (_, index) => owner.style.item(index))
                 .some((name) => ownsStyleProperty(owner, name));
-            if (!hasOwnedDeclaration && !existing?.declarations.size) {
+            if (!hasOwnedDeclaration && !existing?.declarations.size && previouslyOwnedProperties.length === 0) {
                 return;
             }
             const record = recordFor(owner);
             record.styleAttributePresent = owner.hasAttribute("style");
-            saveAffected(owner, record);
+            saveAffected(owner, record, previouslyOwnedProperties);
         }
     }
 
@@ -151,7 +161,7 @@ function createInlineStyleLease({document, isCurrent = () => true, outputOwnersh
 
     return {
         restoreLatest() {
-            let failure;
+            const failures = [];
             restorationDepth++;
             try {
                 for (const record of records) {
@@ -172,22 +182,22 @@ function createInlineStyleLease({document, isCurrent = () => true, outputOwnersh
                                 }
                             }
                         } catch (error) {
-                            failure ??= error;
+                            failures.push(error);
                         }
                     }
                     if (!record.styleAttributePresent && element.style.length === 0 && element.hasAttribute("style")) {
                         try {
                             element.removeAttribute("style");
                         } catch (error) {
-                            failure ??= error;
+                            failures.push(error);
                         }
                     }
                 }
             } finally {
                 restorationDepth--;
             }
-            if (failure) {
-                throw failure;
+            if (failures.length > 0) {
+                throw failures[0];
             }
         },
         dispose() {

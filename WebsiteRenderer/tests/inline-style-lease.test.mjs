@@ -63,6 +63,74 @@ test("cssText replacement records removed and retained declarations", (t) => {
     lease.dispose();
 });
 
+test("a first whole-style removal records absence for owned declarations", (t) => {
+    const window = new JSDOM("<!doctype html><p id='target'></p>", {runScripts: "outside-only"}).window;
+    t.after(() => window.close());
+    const {createInlineStyleLease} = loadRuntime(window);
+    const target = window.document.getElementById("target");
+    const property = "--darkreader-inline-color";
+    target.style.setProperty(property, "renderer-generated");
+    const lease = createInlineStyleLease({
+        document: window.document,
+        isCurrent: () => true,
+        outputOwnership: ownershipFor(target, new Set([property])),
+    });
+    const beforeStyle = target.getAttribute("style");
+
+    target.toggleAttribute("style");
+    target.dispatchEvent(new window.CustomEvent(changeEvent, {
+        bubbles: true,
+        composed: true,
+        detail: {action: "toggleAttribute", propertyName: null, beforeStyle, afterStyle: null},
+    }));
+    window.document.dispatchEvent(new window.Event("website-renderer-output-write-start"));
+    target.style.setProperty(property, "renderer-generated");
+    window.document.dispatchEvent(new window.Event("website-renderer-output-write-stop"));
+    lease.restoreLatest();
+
+    assert.equal(target.style.getPropertyValue(property), "");
+    assert.equal(target.hasAttribute("style"), false);
+    lease.dispose();
+});
+
+test("restoreLatest rethrows an undefined DOM restoration failure", (t) => {
+    const window = new JSDOM("<!doctype html><p id='target'></p>", {runScripts: "outside-only"}).window;
+    t.after(() => window.close());
+    const {createInlineStyleLease} = loadRuntime(window);
+    const target = window.document.getElementById("target");
+    target.style.setProperty("color", "red");
+    const lease = createInlineStyleLease({
+        document: window.document,
+        isCurrent: () => true,
+        outputOwnership: ownershipFor(target, new Set(["color"])),
+    });
+    notify(target, "color");
+    target.style.setProperty("color", "blue");
+    notify(target, "color");
+    target.style.setProperty("color", "red");
+    const stylePrototype = window.CSSStyleDeclaration.prototype;
+    const originalDescriptor = Object.getOwnPropertyDescriptor(stylePrototype, "setProperty");
+    Object.defineProperty(stylePrototype, "setProperty", {
+        ...originalDescriptor,
+        value() { throw undefined; },
+    });
+
+    let didThrow = false;
+    let thrown;
+    try {
+        lease.restoreLatest();
+    } catch (error) {
+        didThrow = true;
+        thrown = error;
+    } finally {
+        Object.defineProperty(stylePrototype, "setProperty", originalDescriptor);
+    }
+
+    assert.equal(didThrow, true);
+    assert.equal(thrown, undefined);
+    lease.dispose();
+});
+
 test("a website style-attribute removal stays removed after renderer cleanup", (t) => {
     const window = new JSDOM("<!doctype html><p id='target'></p>", {runScripts: "outside-only"}).window;
     t.after(() => window.close());

@@ -145,6 +145,44 @@ test("output suspension resumes after a failed website read", (t) => {
     effect.dispose();
 });
 
+test("output suspension preserves falsy renderer failures", (t) => {
+    const window = new JSDOM("<!doctype html><html><head></head><body></body></html>", {runScripts: "outside-only"}).window;
+    t.after(() => window.close());
+    const {createAppliedEffect} = loadRuntime(window);
+    let failDisable = true;
+    let reads = 0;
+    let enabled = false;
+    const renderer = {
+        enable() { enabled = true; },
+        disable() {
+            enabled = false;
+            if (failDisable) {
+                failDisable = false;
+                throw false;
+            }
+        },
+        refreshStylesheets() {},
+    };
+    const effect = createAppliedEffect({document: window.document, renderer, isCurrent: () => true});
+    let didThrow = false;
+    let thrown;
+
+    try {
+        effect.withOutputSuspended(() => {
+            reads++;
+        });
+    } catch (error) {
+        didThrow = true;
+        thrown = error;
+    }
+
+    assert.equal(didThrow, true);
+    assert.equal(thrown, false);
+    assert.equal(reads, 0);
+    assert.equal(enabled, true);
+    effect.dispose();
+});
+
 test("output suspension rejects asynchronous reads and resumes the renderer", (t) => {
     const window = new JSDOM("<!doctype html><html><head></head><body></body></html>", {runScripts: "outside-only"}).window;
     t.after(() => window.close());

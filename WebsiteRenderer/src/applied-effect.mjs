@@ -14,30 +14,41 @@ function emit(document, type) {
 
 function runRendererOperation(document, operation, beforeOutputWriteStop) {
     let result;
+    let failed = false;
     let failure;
     try {
         emit(document, OUTPUT_WRITE_START_EVENT);
     } catch (error) {
+        failed = true;
         failure = error;
     }
     try {
-        if (!failure) {
+        if (!failed) {
             result = operation();
         }
     } catch (error) {
-        failure ??= error;
+        if (!failed) {
+            failed = true;
+            failure = error;
+        }
     }
     try {
         beforeOutputWriteStop?.();
     } catch (error) {
-        failure ??= error;
+        if (!failed) {
+            failed = true;
+            failure = error;
+        }
     }
     try {
         emit(document, OUTPUT_WRITE_STOP_EVENT);
     } catch (error) {
-        failure ??= error;
+        if (!failed) {
+            failed = true;
+            failure = error;
+        }
     }
-    if (failure) {
+    if (failed) {
         throw failure;
     }
     return result;
@@ -282,7 +293,7 @@ function createAppliedEffect({
 
     function runTrackedRendererOperation(operation) {
         let result;
-        let failure;
+        const failures = [];
         rendererOperationDepth++;
         try {
             try {
@@ -290,18 +301,18 @@ function createAppliedEffect({
                     queueWebsiteMutationDelivery(websiteMutationRecords(observer?.takeRecords() ?? []));
                 });
             } catch (error) {
-                failure = error;
+                failures.push(error);
             }
             try {
                 queueWebsiteMutationDelivery(websiteMutationRecords(observer?.takeRecords() ?? []));
             } catch (error) {
-                failure ??= error;
+                failures.push(error);
             }
         } finally {
             rendererOperationDepth--;
         }
-        if (failure) {
-            throw failure;
+        if (failures.length > 0) {
+            throw failures[0];
         }
         return result;
     }
