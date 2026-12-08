@@ -4,6 +4,8 @@ import test from "node:test";
 
 const cssomModule = await import("../src/cssom-notifications.ts").catch(() => undefined);
 const observeCSSOM = cssomModule?.observeCSSOM;
+const resolveStylesheetAddress = cssomModule?.resolveStylesheetAddress;
+const resolveOpenShadowRoot = cssomModule?.resolveOpenShadowRoot;
 
 function cssomFixture() {
     const rendererNode = {};
@@ -114,6 +116,19 @@ function cssomFixture() {
             this.defaultView = view;
             this.styleSheets = [websiteSheet, rendererSheet];
             this.currentAdoptedStyleSheets = [adoptedSheet];
+            this.listeners = new Map();
+        }
+        addEventListener(type, listener) {
+            const listeners = this.listeners.get(type) ?? new Set();
+            listeners.add(listener);
+            this.listeners.set(type, listeners);
+        }
+        removeEventListener(type, listener) {
+            this.listeners.get(type)?.delete(listener);
+        }
+        dispatchEvent(event) {
+            for (const listener of this.listeners.get(event.type) ?? []) listener(event);
+            return true;
         }
         get adoptedStyleSheets() {
             return this.currentAdoptedStyleSheets;
@@ -122,7 +137,7 @@ function cssomFixture() {
             this.currentAdoptedStyleSheets = [...sheets];
         }
     }
-    const view = { CSSStyleSheet, CSSGroupingRule, CSSStyleDeclaration, CSSStyleRule, Document };
+    const view = { CSSStyleSheet, CSSGroupingRule, CSSStyleDeclaration, CSSStyleRule, Document, Array };
     const document = new Document();
     return { document, websiteSheet, rendererSheet, adoptedSheet, CSSStyleSheet, CSSGroupingRule, CSSStyleDeclaration, CSSStyleRule, rendererNode };
 }
@@ -233,6 +248,53 @@ test("adopting an existing website sheet requests reevaluation and filters rende
     stop();
 });
 
+test("adopted sheet list edits and reordering notify across observation lifetimes", async () => {
+    assert.equal(typeof observeCSSOM, "function", "the CSSOM observer is exported");
+    if (!observeCSSOM) return;
+
+    const fixture = cssomFixture();
+    const secondSheet = new fixture.CSSStyleSheet(null);
+    fixture.document.adoptedStyleSheets = [fixture.adoptedSheet, secondSheet];
+    const retainedList = fixture.document.adoptedStyleSheets;
+    let notices = 0;
+    let stop = observeCSSOM(fixture.document, () => notices++);
+
+    retainedList.reverse();
+    await Promise.resolve();
+    assert.equal(notices, 1);
+
+    stop();
+    const thirdSheet = new fixture.CSSStyleSheet(null);
+    retainedList.push(thirdSheet);
+    assert.equal(fixture.document.adoptedStyleSheets.includes(thirdSheet), true);
+
+    stop = observeCSSOM(fixture.document, () => notices++);
+    retainedList.reverse();
+    await Promise.resolve();
+    assert.equal(notices, 2);
+    stop();
+});
+
+test("CSSOM edits in an open shadow root request an appearance refresh", () => {
+    assert.equal(typeof observeCSSOM, "function", "the CSSOM observer is exported");
+    if (!observeCSSOM) return;
+
+    const fixture = cssomFixture();
+    const shadowSheet = new fixture.CSSStyleSheet(null);
+    const shadowRoot = {
+        mode: "open",
+        adoptedStyleSheets: [shadowSheet],
+        querySelectorAll: () => [{ sheet: shadowSheet }],
+    };
+    fixture.document.querySelectorAll = () => [{ shadowRoot }];
+    let notices = 0;
+    const stop = observeCSSOM(fixture.document, () => notices++);
+
+    shadowSheet.insertRule("html { color-scheme: dark }");
+    assert.equal(notices, 1);
+    stop();
+});
+
 test("a pending replacement cannot notify a successor after its observer retires", async () => {
     assert.equal(typeof observeCSSOM, "function", "the CSSOM observer is exported");
     if (!observeCSSOM) return;
@@ -295,6 +357,8 @@ test("an unhandled replacement rejection remains observable", () => {
             defaultView: { CSSStyleSheet },
             styleSheets: [sheet],
             adoptedStyleSheets: [],
+            addEventListener() {},
+            removeEventListener() {},
         };
         const stop = observeCSSOM(document, () => {});
         process.on("unhandledRejection", (reason) => {
@@ -313,4 +377,109 @@ test("an unhandled replacement rejection remains observable", () => {
     });
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, /UNHANDLED_REJECTION_PRESERVED/);
+});
+
+test("cross-world stylesheet addresses resolve against current document and open-root state", () => {
+    assert.equal(typeof resolveStylesheetAddress, "function", "the address resolver is exported");
+    if (!resolveStylesheetAddress) return;
+
+    const elements = (root) => {
+        const result = [];
+        const visit = (node) => {
+            for (const child of node.childNodes ?? []) {
+                if (child.nodeType === 1) result.push(child);
+                visit(child);
+            }
+        };
+        visit(root);
+        return result;
+    };
+    const document = {
+        nodeType: 9,
+        childNodes: [],
+        styleSheets: [],
+        adoptedStyleSheets: [],
+        querySelectorAll(selector) {
+            const all = elements(this);
+            return selector === "style,link" ? all.filter((node) => node.localName === "style" || node.localName === "link") : all;
+        },
+    };
+    const element = (localName) => ({ nodeType: 1, localName, childNodes: [], shadowRoot: null });
+    const append = (parent, child) => {
+        parent.childNodes.push(child);
+        child.parentNode = parent;
+        child.ownerDocument = document;
+        return child;
+    };
+    const html = append(document, element("html"));
+    const head = append(html, element("head"));
+    const body = append(html, element("body"));
+    const style = append(head, element("style"));
+    const siteSheet = {};
+    style.sheet = siteSheet;
+    document.styleSheets.push(siteSheet);
+    const pathTo = (root, node) => {
+        const path = [];
+        for (let current = node; current !== root; current = current.parentNode) {
+            const parent = current.parentNode;
+            assert.ok(parent, "the addressed node must remain under its root");
+            path.unshift(Array.prototype.indexOf.call(parent.childNodes, current));
+        }
+        return path;
+    };
+
+    assert.equal(resolveStylesheetAddress(document, {
+        root: "document",
+        ownerPath: pathTo(document, style),
+    }), siteSheet);
+
+    const adoptedSheet = {};
+    document.adoptedStyleSheets = [adoptedSheet];
+    assert.equal(resolveStylesheetAddress(document, { root: "document", adoptedIndex: 0 }), adoptedSheet);
+    assert.equal(resolveStylesheetAddress(document, { root: "document", adoptedIndex: 4 }), undefined);
+
+    const host = append(body, element("section"));
+    const shadow = {
+        nodeType: 11,
+        mode: "open",
+        host,
+        ownerDocument: document,
+        childNodes: [],
+        querySelectorAll(selector) {
+            const all = elements(this);
+            return selector === "style,link" ? all.filter((node) => node.localName === "style" || node.localName === "link") : all;
+        },
+    };
+    host.shadowRoot = shadow;
+    const shadowAddress = { root: "shadow", hostPath: pathTo(document, host) };
+    assert.equal(resolveOpenShadowRoot(document, shadowAddress), shadow);
+    assert.equal(resolveOpenShadowRoot(document, { root: "document", hostPath: shadowAddress.hostPath }), undefined);
+    const shadowSheet = {};
+    shadow.adoptedStyleSheets = [shadowSheet];
+    assert.equal(resolveStylesheetAddress(document, {
+        root: "shadow",
+        hostPath: pathTo(document, host),
+        adoptedIndex: 0,
+    }), shadowSheet);
+    assert.equal(resolveStylesheetAddress(document, {
+        root: "shadow",
+        hostPath: pathTo(document, host),
+        adoptedIndex: 1,
+    }), undefined);
+});
+
+test("renderer CSSOM writes do not feed back into website refresh", () => {
+    assert.equal(typeof observeCSSOM, "function", "the CSSOM observer is exported");
+    if (!observeCSSOM) return;
+
+    const fixture = cssomFixture();
+    const notices = [];
+    const stop = observeCSSOM(fixture.document, (sheet) => notices.push(sheet));
+    fixture.document.dispatchEvent({ type: "website-renderer-output-write-start" });
+    fixture.websiteSheet.insertRule("renderer output rule");
+    assert.deepEqual(notices, []);
+    fixture.document.dispatchEvent({ type: "website-renderer-output-write-stop" });
+    fixture.websiteSheet.insertRule("website rule");
+    assert.deepEqual(notices, [fixture.websiteSheet]);
+    stop();
 });

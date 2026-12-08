@@ -1,5 +1,5 @@
 import type { NativeAppearance } from "./activation.ts";
-import { observeCSSOM } from "./cssom-notifications.ts";
+import { isStylesheetAttached, observeCSSOM, resolveOpenShadowRoot, resolveStylesheetAddress } from "./cssom-notifications.ts";
 
 type RGB = { red: number; green: number; blue: number; alpha: number };
 
@@ -109,8 +109,7 @@ export interface AppearanceOutputOwnership {
     ownsAttribute?(element: Element, name: string): boolean;
 }
 
-/** Reads website appearance through Foundation F's existing output suspension operation. */
-/** Supplies the frozen renderer hooks used while observing one authorized document. */
+/** Supplies renderer ownership and output-suspension hooks for one authorized document. */
 export interface NativeAppearanceEnvironment {
     outputOwnership: AppearanceOutputOwnership;
     withOutputSuspended<T>(readWebsite: () => T): T | false;
@@ -119,8 +118,12 @@ export interface NativeAppearanceEnvironment {
 /** Provides a page appearance sample and bounded invalidation hooks to a receiver. */
 export interface NativeAppearanceSource {
     current(): NativeAppearance;
-    observe(notify: () => void, signal: AbortSignal): () => void;
+    observe(notify: (change?: AppearanceChange) => void, signal: AbortSignal): () => void;
 }
+
+export type AppearanceChange =
+    | { kind: "stylesheets"; sheets: readonly CSSStyleSheet[] }
+    | { kind: "all-stylesheets" };
 
 function isRendererOwnedNode(node: Node, ownership: AppearanceOutputOwnership): boolean {
     let current: Node | null = node;
@@ -154,7 +157,7 @@ function websiteMutation(record: MutationRecord, ownership: AppearanceOutputOwne
 
 function observeDocument(
     document: Document,
-    notify: () => void,
+    notify: (change?: AppearanceChange) => void,
     signal: AbortSignal,
     ownership: AppearanceOutputOwnership,
     isRendererOwnedSheet: (sheet: CSSStyleSheet) => boolean,
@@ -162,15 +165,31 @@ function observeDocument(
     if (signal.aborted) return () => {};
     let stopped = false;
     let refreshQueued = false;
+    let refreshAllStylesheets = false;
+    const changedStylesheets = new Set<CSSStyleSheet>();
     const cleanup: Array<() => void> = [];
-    const requestRefresh = () => {
-        if (signal.aborted || stopped || refreshQueued) return;
+    const requestRefresh = (change?: AppearanceChange) => {
+        if (signal.aborted || stopped) return;
+        if (change?.kind === "all-stylesheets") {
+            refreshAllStylesheets = true;
+            changedStylesheets.clear();
+        } else if (change?.kind === "stylesheets" && !refreshAllStylesheets) {
+            for (const sheet of change.sheets) changedStylesheets.add(sheet);
+        }
+        if (refreshQueued) return;
         refreshQueued = true;
         queueMicrotask(() => {
             refreshQueued = false;
             if (signal.aborted || stopped) return;
+            const changed = refreshAllStylesheets
+                ? { kind: "all-stylesheets" } as const
+                : changedStylesheets.size > 0
+                    ? { kind: "stylesheets", sheets: [...changedStylesheets] } as const
+                    : undefined;
+            refreshAllStylesheets = false;
+            changedStylesheets.clear();
             try {
-                notify();
+                notify(changed);
             } catch {
                 // Page notifications request reevaluation and carry no authority.
             }
@@ -178,14 +197,37 @@ function observeDocument(
     };
     const view = document.defaultView;
     const Observer = view?.MutationObserver;
-    if (Observer && document.documentElement) {
+    const observeRoot = (root: Node) => {
+        if (!Observer) return;
         try {
             const observer = new Observer((records) => {
-                if (records.some((record) => websiteMutation(record, ownership))) requestRefresh();
+                let websiteChanged = false;
+                let stylesheetChanged = false;
+                for (const record of records) {
+                    if (!websiteMutation(record, ownership)) continue;
+                    websiteChanged = true;
+                    if (record.type === "attributes" && record.target.nodeType === 1) {
+                        const element = record.target as Element;
+                        if (element.localName === "style" || element.localName === "link") stylesheetChanged = true;
+                    } else if (record.type === "childList") {
+                        const changed = [...record.addedNodes, ...record.removedNodes];
+                        if (changed.some((node) => node.nodeType === 1 &&
+                            ((node as Element).localName === "style" || (node as Element).localName === "link" ||
+                                (node as Element).querySelector?.("style,link[rel~='stylesheet']")))) {
+                            stylesheetChanged = true;
+                        }
+                    } else if (record.type === "characterData" &&
+                        (record.target as CharacterData).parentElement?.localName === "style") {
+                        stylesheetChanged = true;
+                    }
+                }
+                if (records.some((record) => record.type === "childList")) observeOpenRoots(document);
+                if (stylesheetChanged) requestRefresh({ kind: "all-stylesheets" });
+                else if (websiteChanged) requestRefresh();
             });
-            observer.observe(document.documentElement, {
+            observer.observe(root, {
                 attributes: true,
-                attributeFilter: ["class", "content", "disabled", "media", "rel", "style"],
+                attributeFilter: ["class", "content", "disabled", "href", "media", "rel", "style", "title", "type"],
                 characterData: true,
                 childList: true,
                 subtree: true,
@@ -194,11 +236,26 @@ function observeDocument(
         } catch {
             // CSSOM and media-query signals remain available if DOM observation is unsupported.
         }
+    };
+    const observedRoots = new WeakSet<ShadowRoot>();
+    const observeOpenRoots = (root: ParentNode) => {
+        if (!document.defaultView) return;
+        for (const host of root.querySelectorAll?.("*") ?? []) {
+            const shadow = (host as Element).shadowRoot;
+            if (shadow?.mode !== "open" || observedRoots.has(shadow)) continue;
+            observedRoots.add(shadow);
+            observeRoot(shadow);
+            observeOpenRoots(shadow);
+        }
+    };
+    if (document.documentElement) {
+        observeRoot(document.documentElement);
+        observeOpenRoots(document);
     }
     cleanup.push(
         observeCSSOM(
             document,
-            requestRefresh,
+            (sheet) => requestRefresh(sheet ? { kind: "stylesheets", sheets: [sheet] } : { kind: "all-stylesheets" }),
             (node) => isRendererOwnedNode(node, ownership),
             isRendererOwnedSheet,
         ),
@@ -206,11 +263,13 @@ function observeDocument(
 
     const media = view?.matchMedia?.("(prefers-color-scheme: dark)");
     if (media?.addEventListener) {
-        media.addEventListener("change", requestRefresh);
-        cleanup.push(() => media.removeEventListener("change", requestRefresh));
+        const onMediaChange = () => requestRefresh();
+        media.addEventListener("change", onMediaChange);
+        cleanup.push(() => media.removeEventListener("change", onMediaChange));
     } else if (media?.addListener) {
-        media.addListener(requestRefresh);
-        cleanup.push(() => media.removeListener(requestRefresh));
+        const onMediaChange = () => requestRefresh();
+        media.addListener(onMediaChange);
+        cleanup.push(() => media.removeListener(onMediaChange));
     }
 
     const onPageLoad = (event: Event) => {
@@ -218,16 +277,54 @@ function observeDocument(
         if (target?.nodeType !== 1) return;
         const element = target as HTMLLinkElement;
         if (element.localName.toLowerCase() !== "link" || !element.relList.contains("stylesheet")) return;
-        requestRefresh();
+        requestRefresh({ kind: "all-stylesheets" });
     };
-    const onPageNotice = () => requestRefresh();
+    const onPageNotice = (event: Event) => {
+        if (event.type === "website-renderer-inline-style-change") {
+            requestRefresh();
+            return;
+        }
+        try {
+            const detail = (event as CustomEvent<{ sheet?: CSSStyleSheet; address?: unknown }>).detail;
+            const suppliedSheet = detail?.sheet;
+            const sheet = suppliedSheet && isStylesheetAttached(document, suppliedSheet)
+                ? suppliedSheet
+                : resolveStylesheetAddress(document, detail?.address);
+            if (sheet) {
+                requestRefresh({ kind: "stylesheets", sheets: [sheet] });
+                return;
+            }
+            if (suppliedSheet || detail?.address) return;
+            requestRefresh({ kind: "all-stylesheets" });
+        } catch {
+            // A malformed page event cannot authorize work or interrupt observation.
+        }
+    };
+    const onOpenShadowRoot = (event: Event) => {
+        try {
+            const detail = (event as CustomEvent<{ address?: unknown }>).detail;
+            const root = resolveOpenShadowRoot(document, detail?.address);
+            if (root?.mode !== "open" || root.host?.ownerDocument !== document || root.host.shadowRoot !== root ||
+                observedRoots.has(root)) return;
+            observedRoots.add(root);
+            observeRoot(root);
+            observeOpenRoots(root);
+            requestRefresh({ kind: "all-stylesheets" });
+        } catch {
+            // A malformed page event cannot add a root to the receiver's observation scope.
+        }
+    };
     document.addEventListener("load", onPageLoad, true);
     document.addEventListener("website-renderer-inline-style-change", onPageNotice, true);
     document.addEventListener("website-renderer-stylesheet-replaced", onPageNotice);
+    document.addEventListener("website-renderer-cssom-change", onPageNotice);
+    document.addEventListener("website-renderer-open-shadow-root", onOpenShadowRoot);
     cleanup.push(() => {
         document.removeEventListener("load", onPageLoad, true);
         document.removeEventListener("website-renderer-inline-style-change", onPageNotice, true);
         document.removeEventListener("website-renderer-stylesheet-replaced", onPageNotice);
+        document.removeEventListener("website-renderer-cssom-change", onPageNotice);
+        document.removeEventListener("website-renderer-open-shadow-root", onOpenShadowRoot);
     });
 
     const stop = () => {
@@ -274,9 +371,9 @@ export class NativeAppearanceMonitor implements NativeAppearanceSource {
         }
     }
 
-    observe(notify: () => void, signal: AbortSignal): () => void {
+    observe(notify: (change?: AppearanceChange) => void, signal: AbortSignal): () => void {
         return observeDocument(
-            this.#document,
+        this.#document,
             notify,
             signal,
             this.#environment.outputOwnership,

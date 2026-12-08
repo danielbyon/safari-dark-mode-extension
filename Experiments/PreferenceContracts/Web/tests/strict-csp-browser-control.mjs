@@ -1,26 +1,34 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { build } from "esbuild";
 
-const directory = await mkdtemp(join(tmpdir(), "issue16-strict-csp-"));
+const packageRoot = fileURLToPath(new URL("../", import.meta.url));
+const repositoryRoot = resolve(packageRoot, "../../..");
+const rendererRoot = join(repositoryRoot, "WebsiteRenderer");
+const directory = await mkdtemp(join(tmpdir(), "renderer-strict-csp-"));
 try {
+    const rendererPath = join(rendererRoot, ".build/vendor/darkreader.js");
+    const bridgePath = join(rendererRoot, "main-world/inline-style-bridge.js");
+    await access(rendererPath);
+    await access(bridgePath);
+
     const bundle = await build({
-        entryPoints: ["src/native-appearance-monitor.ts"],
+        entryPoints: [join(packageRoot, "tests/strict-csp-integration.mjs")],
         bundle: true,
         format: "iife",
-        globalName: "NativeAppearanceBundle",
+        globalName: "StrictCSPIntegration",
         platform: "browser",
         target: "safari17",
         write: false,
     });
-    const bundlePath = join(directory, "native-appearance.js");
-    await writeFile(bundlePath, bundle.outputFiles[0].text);
+    const integrationPath = join(directory, "strict-csp-integration.js");
+    await writeFile(integrationPath, bundle.outputFiles[0].text);
     const controlPath = fileURLToPath(new URL("./StrictCSPBrowserControl.swift", import.meta.url));
-    const control = spawnSync("swift", [controlPath, bundlePath], {
-        cwd: process.cwd(),
+    const control = spawnSync("swift", [controlPath, rendererPath, integrationPath, bridgePath], {
+        cwd: packageRoot,
         encoding: "utf8",
         timeout: 45_000,
     });

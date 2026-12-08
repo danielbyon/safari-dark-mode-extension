@@ -185,3 +185,62 @@ test("appearance monitoring coalesces page notices and retires pending refreshes
     await Promise.resolve();
     assert.equal(notifications, 1);
 });
+
+test("a primitive open-shadow notice starts observation on the live root", () => {
+    assert.equal(typeof NativeAppearanceMonitor, "function", "the appearance monitor is exported");
+    if (!NativeAppearanceMonitor) return;
+
+    const observedRoots = [];
+    const listeners = new Map();
+    const document = { nodeType: 9, childNodes: [], styleSheets: [], adoptedStyleSheets: [] };
+    const host = { nodeType: 1, ownerDocument: document, childNodes: [], shadowRoot: null };
+    const html = {
+        nodeType: 1,
+        childNodes: [host],
+        querySelectorAll: () => [host],
+    };
+    document.childNodes.push(html);
+    document.documentElement = html;
+    document.body = { nodeType: 1, parentNode: html };
+    html.parentNode = document;
+    host.parentNode = html;
+    document.querySelectorAll = () => [host];
+    document.addEventListener = (name, listener) => {
+        const values = listeners.get(name) ?? new Set();
+        values.add(listener);
+        listeners.set(name, values);
+    };
+    document.removeEventListener = (name, listener) => listeners.get(name)?.delete(listener);
+    class MutationObserver {
+        observe(root) {
+            observedRoots.push(root);
+        }
+        disconnect() {}
+    }
+    document.defaultView = {
+        MutationObserver,
+        getComputedStyle: () => ({ colorScheme: "normal", backgroundColor: "rgb(255, 255, 255)" }),
+    };
+    const monitor = new NativeAppearanceMonitor(document, {
+        outputOwnership: { isOwnedNode: () => false },
+        withOutputSuspended: (readWebsite) => readWebsite(),
+    });
+    const controller = new AbortController();
+    const stop = monitor.observe(() => {}, controller.signal);
+    const shadow = {
+        mode: "open",
+        host,
+        ownerDocument: document,
+        childNodes: [],
+        querySelectorAll: () => [],
+        adoptedStyleSheets: [],
+    };
+    host.shadowRoot = shadow;
+    for (const listener of listeners.get("website-renderer-open-shadow-root") ?? []) {
+        listener({ detail: { address: { root: "shadow", hostPath: [0, 0] } } });
+    }
+
+    assert.ok(observedRoots.includes(shadow));
+    controller.abort();
+    stop();
+});

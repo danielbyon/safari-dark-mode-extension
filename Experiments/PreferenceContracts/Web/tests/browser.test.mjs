@@ -710,6 +710,155 @@ test("finite expiry, generation replacement, and renderer configuration retire a
     receiver.disconnect();
 });
 
+test("stylesheet invalidation refreshes the active effect without cancelling its resource work", async () => {
+    const appearance = appearanceSource("light");
+    const stylesheet = {};
+    const refreshes = [];
+    let applications = 0;
+    let disposals = 0;
+    let resourceSignal;
+    const receiver = new DocumentReceiver(
+        id,
+        () => ({ ...local, nativeAppearance: "light" }),
+        now,
+        () => {
+            applications += 1;
+            return {
+                refresh(sheets) { refreshes.push(sheets ? [...sheets] : "all"); },
+                dispose() { disposals += 1; },
+            };
+        },
+        () => {},
+        { appearance },
+    );
+    assert.equal(receiver.deliver({
+        recipient: id,
+        revision: 4,
+        generation: 1,
+        topDocument: "first",
+        navigation: 1,
+        policy: shared,
+    }), true);
+
+    const pendingRead = receiver.readResource("https://cdn.example.com/theme.css", () => true, (_url, signal) => {
+        resourceSignal = signal;
+        return new Promise((resolve) => signal.addEventListener("abort", () => resolve({ value: "late" }), {
+            once: true,
+        }));
+    });
+    appearance.change("light", { kind: "stylesheets", sheets: [stylesheet] });
+
+    assert.equal(applications, 1);
+    assert.equal(disposals, 0);
+    assert.equal(resourceSignal.aborted, false);
+    assert.deepEqual(refreshes, [[stylesheet]]);
+
+    receiver.disconnect();
+    assert.equal(disposals, 1);
+    assert.equal(resourceSignal.aborted, true);
+    assert.equal(await pendingRead, undefined);
+});
+
+test("appearance reentrancy cannot apply a superseded decision or retire its newer effect", () => {
+    let receiver;
+    let reenter = true;
+    const applications = [];
+    const disposals = [];
+    const appearance = {
+        current() {
+            if (reenter) {
+                reenter = false;
+                assert.equal(receiver.deliver({
+                    recipient: id,
+                    revision: 4,
+                    generation: 2,
+                    topDocument: "first",
+                    navigation: 1,
+                    editor: "preview-editor",
+                    policy: { ...shared, preview: true },
+                }), true);
+            }
+            return "light";
+        },
+        observe(_notify, signal) {
+            const stop = () => {};
+            signal.addEventListener("abort", stop, { once: true });
+            return stop;
+        },
+    };
+    receiver = new DocumentReceiver(
+        id,
+        () => ({ ...local, nativeAppearance: "light", editor: "preview-editor" }),
+        now,
+        (effect) => {
+            applications.push(effect);
+            return { refresh() {}, dispose() { disposals.push(effect); } };
+        },
+        () => {},
+        { appearance },
+    );
+
+    assert.equal(receiver.deliver({
+        recipient: id,
+        revision: 4,
+        generation: 1,
+        topDocument: "first",
+        navigation: 1,
+        policy: shared,
+    }), true);
+    assert.deepEqual(applications, ["preview"]);
+    assert.deepEqual(disposals, []);
+
+    receiver.disconnect();
+    assert.deepEqual(disposals, ["preview"]);
+});
+
+test("authority revoked during appearance sampling cannot reapply a retired effect", () => {
+    let currentAuthority = { ...local, nativeAppearance: "light" };
+    let revokeDuringSample = false;
+    let applications = 0;
+    let disposals = 0;
+    const appearance = {
+        current() {
+            if (revokeDuringSample) currentAuthority = { ...currentAuthority, grant: "denied" };
+            return "light";
+        },
+        observe(_notify, signal) {
+            const stop = () => {};
+            signal.addEventListener("abort", stop, { once: true });
+            return stop;
+        },
+    };
+    const receiver = new DocumentReceiver(
+        id,
+        () => currentAuthority,
+        now,
+        () => {
+            applications += 1;
+            return { refresh() {}, dispose() { disposals += 1; } };
+        },
+        () => {},
+        { appearance },
+    );
+    const decision = {
+        recipient: id,
+        revision: 4,
+        generation: 1,
+        topDocument: "first",
+        navigation: 1,
+        policy: shared,
+    };
+
+    assert.equal(receiver.deliver(decision), true);
+    assert.equal(applications, 1);
+    assert.equal(disposals, 0);
+    revokeDuringSample = true;
+    receiver.refresh();
+    assert.equal(applications, 1);
+    assert.equal(disposals, 1);
+    assert.equal(receiver.deliver({ ...decision, generation: 2 }), false);
+});
+
 test("applied effects schedule the authority deadline verified after application", () => {
     let validUntil = 300;
     const deadlines = [];
