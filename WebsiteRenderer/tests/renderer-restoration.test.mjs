@@ -105,6 +105,24 @@ test("disable removes inline renderer contributions and preserves authored inlin
     assert.equal(target.style.getPropertyValue("--darkreader-inline-color"), "");
 });
 
+test("bridge retirement disposes the renderer before later website inline writes", (t) => {
+    const {document, renderer, window} = page(t, "", "<p id='target' style='color: #fff'>Text</p>");
+    window.eval(inlineStyleBridge);
+    const target = document.getElementById("target");
+    const effect = createAppliedEffect({document, renderer, isCurrent: () => true});
+    const property = "--darkreader-inline-color";
+    assert.equal(target.hasAttribute("data-darkreader-inline-color"), true);
+
+    document.dispatchEvent(new window.Event("website-renderer-inline-style-stop"));
+    assert.equal(target.hasAttribute("data-darkreader-inline-color"), false);
+    target.style.setProperty(property, "site-authored", "important");
+    effect.dispose();
+
+    assert.equal(target.style.getPropertyValue(property), "site-authored");
+    assert.equal(target.style.getPropertyPriority(property), "important");
+    assert.equal(target.hasAttribute("data-darkreader-inline-color"), false);
+});
+
 test("an unchanged theme-color is restored after repeated enable and disable", (t) => {
     const {document, renderer} = page(t, themeMeta);
     const meta = document.querySelector('meta[name="theme-color"]');

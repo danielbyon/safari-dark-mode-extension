@@ -174,7 +174,11 @@ final class BrowserRuntimeControl: NSObject, WKNavigationDelegate, WKScriptMessa
           const rendererPriority = style.getPropertyPriority(property);
           style.setProperty(property, rendererValue, rendererPriority);
           const synchronousOwner = target.getAttribute("data-inline-bridge-owner");
+          document.dispatchEvent(new Event("website-renderer-inline-style-stop"));
+          style.setProperty(property, "rgb(70, 80, 90)", "important");
           document.dispatchEvent(new Event("website-renderer-control-disable", {bubbles: true}));
+          const retiredWritePreserved = style.getPropertyValue(property) === "rgb(70, 80, 90)" &&
+            style.getPropertyPriority(property) === "important";
           return JSON.stringify({
             ready: root.dataset.rendererControlReady === "yes",
             startupError: root.dataset.rendererControlError ?? null,
@@ -184,6 +188,7 @@ final class BrowserRuntimeControl: NSObject, WKNavigationDelegate, WKScriptMessa
             generatedPriority: rendererPriority,
             synchronousOwner,
             disabled: root.dataset.rendererControlDisabled === "true",
+            retiredWritePreserved,
             finalValue: style.getPropertyValue(property),
             finalPriority: style.getPropertyPriority(property),
           });
@@ -215,9 +220,10 @@ final class BrowserRuntimeControl: NSObject, WKNavigationDelegate, WKScriptMessa
                     !generatedValue.isEmpty && generatedValue != "red" &&
                     generatedValue == "rgb(100, 110, 120)" && generatedPriority == "important" &&
                     (result["synchronousOwner"] as? String == "target") &&
+                    (result["retiredWritePreserved"] as? Bool == true) &&
                     (result["disabled"] as? Bool == true) &&
                     (result["rendererOutputFeedback"] as? String == "0") &&
-                    generatedValue == finalValue && generatedPriority == finalPriority
+                    finalValue == "rgb(70, 80, 90)" && finalPriority == "important"
                 let output = (try? JSONSerialization.data(withJSONObject: result, options: [.sortedKeys]))
                     .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
                 guard valid else {

@@ -3,6 +3,7 @@ const OUTPUT_RESUME_EVENT = "website-renderer-output-resume";
 const OUTPUT_WRITE_START_EVENT = "website-renderer-output-write-start";
 const OUTPUT_WRITE_STOP_EVENT = "website-renderer-output-write-stop";
 const INLINE_STYLE_CHANGE_EVENT = "website-renderer-inline-style-change";
+const INLINE_STYLE_STOP_EVENT = "website-renderer-inline-style-stop";
 const STYLESHEET_REPLACED_EVENT = "website-renderer-stylesheet-replaced";
 
 function emit(document, type) {
@@ -111,6 +112,7 @@ function readWebsiteSynchronously(readWebsite) {
  * completes, while pending and read-time website mutations remain observable.
  * Composed main-world style notifications also preserve website edits to
  * inline properties that the renderer currently owns.
+ * The MAIN-world bridge stop event disposes the effect before event dispatch returns.
  * `refresh` sends selected stylesheets to the renderer's incremental refresh
  * API. An empty selection refreshes all sheets.
  *
@@ -523,6 +525,12 @@ function createAppliedEffect({
         }
     }
 
+    function onBridgeRetired() {
+        if (state === "active") {
+            dispose();
+        }
+    }
+
     function dispose() {
         if (state !== "active") {
             return;
@@ -551,6 +559,7 @@ function createAppliedEffect({
         attempt(() => observer?.disconnect());
         attempt(() => document.removeEventListener(INLINE_STYLE_CHANGE_EVENT, forwardAuthoredStyleMutation, true));
         attempt(() => document.removeEventListener(STYLESHEET_REPLACED_EVENT, onStylesheetReplaced, true));
+        attempt(() => document.removeEventListener(INLINE_STYLE_STOP_EVENT, onBridgeRetired));
         if (!notifyingOutputSuspended) {
             attempt(() => runTrackedRendererOperation(() => renderer.disable()));
         }
@@ -566,6 +575,7 @@ function createAppliedEffect({
         }
     }
 
+    document.addEventListener(INLINE_STYLE_STOP_EVENT, onBridgeRetired);
     try {
         runTrackedRendererOperation(() => renderer.enable(...enableArguments));
     } catch (error) {
