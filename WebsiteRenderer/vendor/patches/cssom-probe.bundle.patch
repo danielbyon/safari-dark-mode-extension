@@ -1,0 +1,99 @@
+--- a/darkreader.js
++++ b/darkreader.js
+@@ -7397,8 +7397,12 @@
+             return {rules};
+         }
+         let forceRenderStyle = false;
+-        function render(theme, ignoreImageAnalysis) {
+-            const rules = getRulesSync();
++        let lastProbeSnapshot = null;
++        function render(theme, ignoreImageAnalysis, probe) {
++            if (probe && (!syncStyle || probe.snapshot === lastProbeSnapshot)) {
++                return;
++            }
++            const rules = probe?.rules ?? getRulesSync();
+             if (!rules) {
+                 return;
+             }
+@@ -7437,7 +7441,7 @@
+                 return syncStyle.sheet;
+             }
+             function buildOverrides() {
+-                const force = forceRenderStyle;
++                const force = forceRenderStyle || probe != null;
+                 forceRenderStyle = false;
+                 sheetModifier.modifySheet({
+                     prepareSheet: prepareOverridesSheet,
+@@ -7449,6 +7453,7 @@
+                 });
+                 isOverrideEmpty =
+                     !syncStyle.sheet || syncStyle.sheet.cssRules.length === 0;
++                lastProbeSnapshot = probe?.snapshot ?? null;
+                 if (sheetModifier.shouldRebuildStyle()) {
+                     addReadyStateCompleteListener(() => update());
+                 }
+@@ -8998,6 +9003,44 @@
+             styleManagers.delete(element);
+         }
+     }
++    function refreshCSSOMProbeStyle$1(source) {
++        const manager = styleManagers.get(source);
++        if (
++            !manager ||
++            !theme ||
++            source.getRootNode() !== document ||
++            ownedStyleNodes.has(source)
++        ) {
++            return;
++        }
++        const rules = source.sheet?.cssRules;
++        if (!rules || rules.length > 32) {
++            return;
++        }
++        let snapshot = "";
++        for (let index = 0; index < rules.length; index++) {
++            const rule = rules[index];
++            if (
++                rule.type !== CSSRule.STYLE_RULE ||
++                rule.cssRules?.length ||
++                rule.style.length > 2
++            ) {
++                return;
++            }
++            for (let property = 0; property < rule.style.length; property++) {
++                const name = rule.style.item(property);
++                if (name !== "background-color" && name !== "color") {
++                    return;
++                }
++            }
++            const text = rule.cssText;
++            if (snapshot.length + text.length >= 4096) {
++                return;
++            }
++            snapshot += text + "\n";
++        }
++        manager.render(theme, ignoredImageAnalysisSelectors, {rules, snapshot});
++    }
+     function onDOMReady() {
+         if (loadingStyles.size === 0) {
+             cleanFallbackStyle();
+@@ -9758,6 +9801,11 @@
+     function isEnabled() {
+         return isDarkReaderEnabled;
+     }
++    function refreshCSSOMProbeStyle(source) {
++        if (isDarkReaderEnabled) {
++            refreshCSSOMProbeStyle$1(source);
++        }
++    }
+     function disable() {
+         removeDynamicTheme();
+         isDarkReaderEnabled = false;
+@@ -9805,6 +9853,7 @@
+     exports.enable = enable;
+     exports.exportGeneratedCSS = exportGeneratedCSS;
+     exports.isEnabled = isEnabled;
++    exports.refreshCSSOMProbeStyle = refreshCSSOMProbeStyle;
+     exports.setFetchMethod = setFetchMethod;
+ 
+     Object.defineProperty(exports, "__esModule", {value: true});

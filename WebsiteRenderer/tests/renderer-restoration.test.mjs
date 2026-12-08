@@ -1,0 +1,1031 @@
+import assert from "node:assert/strict";
+import {readFile} from "node:fs/promises";
+import test from "node:test";
+import {JSDOM} from "jsdom";
+import "../src/inline-style-lease.mjs";
+import "../src/applied-effect.mjs";
+import {readAdaptedRenderer} from "../scripts/adapted-renderer.mjs";
+
+const {createAppliedEffect} = globalThis.WebsiteRenderer;
+const renderer = process.env.RENDERER_UNDER_TEST
+    ? await readFile(process.env.RENDERER_UNDER_TEST, "utf8")
+    : (await readAdaptedRenderer()).toString("utf8");
+const inlineStyleBridge = await readFile(new URL("../main-world/inline-style-bridge.js", import.meta.url), "utf8");
+
+function page(t, head = "", body = "", url = "http://localhost/fixture-csp.html") {
+    const window = new JSDOM(`<!doctype html><html><head>${head}</head><body>${body}</body></html>`, {
+        pretendToBeVisual: true,
+        runScripts: "outside-only",
+        url,
+    }).window;
+    // The fixtures use HTML only. jsdom omits these SVG interfaces.
+    window.SVGStyleElement ??= class extends window.SVGElement {};
+    window.SVGTextElement ??= class extends window.SVGElement {};
+    t.after(() => window.close());
+    window.eval(renderer);
+    return {document: window.document, renderer: window.DarkReader, window};
+}
+
+const themeMeta = '<meta name="theme-color" content="#f4f4f4">';
+
+test("static marker collisions retain their original nodes and contents across enable and disable", (t) => {
+    const {document, renderer} = page(t, `
+        <style class="darkreader darkreader--fallback" id="site-fallback">p { color: red; }</style>
+        <style class="darkreader darkreader--user-agent" id="site-agent">p { color: blue; }</style>
+        <script class="darkreader--proxy" id="site-script">void 0;</script>
+    `);
+    const siteNodes = [...document.head.children];
+    const original = siteNodes.map((node) => node.outerHTML);
+    const verifySiteNodes = () => {
+        siteNodes.forEach((node, i) => {
+            assert.equal(document.getElementById(node.id), node, node.id);
+            assert.equal(node.outerHTML, original[i], node.id);
+        });
+    };
+    renderer.enable();
+    verifySiteNodes();
+    assert.ok([...document.querySelectorAll("style")].some((node) => !siteNodes.includes(node)));
+    renderer.disable();
+    verifySiteNodes();
+    assert.deepEqual([...document.head.children], siteNodes);
+});
+
+test("site instance metadata stays authored without preventing this renderer from starting", (t) => {
+    const {document, renderer} = page(t, '<meta name="darkreader" content="site-sentinel" id="site-meta">');
+    const authored = document.getElementById("site-meta");
+    renderer.enable();
+    assert.equal(document.documentElement.getAttribute("data-darkreader-mode"), "dynamic");
+    renderer.disable();
+    assert.deepEqual([...document.head.children], [authored]);
+    assert.equal(authored.content, "site-sentinel");
+});
+
+test("a neighboring website sync marker stays authored when the source style is managed", (t) => {
+    const {document, renderer} = page(t, `
+        <style id="source">p { color: black; }</style>
+        <style class="darkreader darkreader--sync" id="authored">p { color: red; }</style>
+    `);
+    const authored = document.getElementById("authored");
+    const original = authored.sheet.cssRules[0].cssText;
+    renderer.enable();
+    assert.equal(authored.sheet.cssRules[0].cssText, original);
+    renderer.disable();
+    assert.equal(document.getElementById("authored"), authored);
+    assert.equal(authored.sheet.cssRules[0].cssText, original);
+});
+
+test("shadow collision stays authored and pending shadow recovery cannot restore renderer styles after disable", async (t) => {
+    const {document, renderer, window} = page(t, "", "<div id='host'></div><div id='empty'></div>");
+    const root = document.getElementById("host").attachShadow({mode: "open"});
+    const authored = document.createElement("style");
+    authored.className = "darkreader darkreader--invert";
+    authored.textContent = "p { color: red; }";
+    root.append(authored);
+    const empty = document.getElementById("empty").attachShadow({mode: "open"});
+
+    renderer.enable();
+    assert.ok(empty.children.length > 0);
+    assert.equal(authored.textContent, "p { color: red; }");
+    empty.replaceChildren();
+    renderer.disable();
+    await new Promise((resolve) => window.requestAnimationFrame(resolve));
+    assert.deepEqual([...root.children], [authored]);
+    assert.equal(empty.children.length, 0);
+});
+
+test("disable removes inline renderer contributions and preserves authored inline changes", (t) => {
+    const {document, renderer} = page(t, "", '<p style="color: #fff" id="target">Text</p>');
+    const target = document.getElementById("target");
+    renderer.enable();
+    assert.ok(target.hasAttribute("data-darkreader-inline-color"));
+    target.style.color = "red";
+    renderer.disable();
+    assert.equal(target.style.color, "red");
+    assert.equal(target.hasAttribute("data-darkreader-inline-color"), false);
+    assert.equal(target.style.getPropertyValue("--darkreader-inline-color"), "");
+});
+
+test("bridge retirement disposes the renderer before later website inline writes", (t) => {
+    const {document, renderer, window} = page(t, "", "<p id='target' style='color: #fff'>Text</p>");
+    window.eval(inlineStyleBridge);
+    const target = document.getElementById("target");
+    const effect = createAppliedEffect({document, renderer, isCurrent: () => true});
+    const property = "--darkreader-inline-color";
+    assert.equal(target.hasAttribute("data-darkreader-inline-color"), true);
+
+    document.dispatchEvent(new window.Event("website-renderer-inline-style-stop"));
+    assert.equal(target.hasAttribute("data-darkreader-inline-color"), false);
+    target.style.setProperty(property, "site-authored", "important");
+    effect.dispose();
+
+    assert.equal(target.style.getPropertyValue(property), "site-authored");
+    assert.equal(target.style.getPropertyPriority(property), "important");
+    assert.equal(target.hasAttribute("data-darkreader-inline-color"), false);
+});
+
+test("bridge retirement preserves website writes during output suspension", (t) => {
+    const {document, window} = page(t, "", "<p id='target'></p><p id='forged-target'></p>");
+    const nativeSetProperty = window.CSSStyleDeclaration.prototype.setProperty;
+    window.eval(inlineStyleBridge);
+    const target = document.getElementById("target");
+    const forgedTarget = document.getElementById("forged-target");
+    const property = "--renderer-owned-inline-color";
+    const websiteValue = "rgb(70, 80, 90)";
+    let current = true;
+    const effect = createAppliedEffect({
+        document,
+        renderer: {
+            enable() {
+                target.style.setProperty(property, "renderer-output", "important");
+            },
+            disable() {
+                target.style.removeProperty(property);
+                forgedTarget.style.removeProperty(property);
+            },
+            outputOwnership: {
+                ownsStyleProperty: (element, name) =>
+                    (element === target || element === forgedTarget) && name === property,
+            },
+        },
+        isCurrent: () => current,
+    });
+    document.addEventListener("website-renderer-output-suspend", () => {
+        target.style.setProperty(property, websiteValue, "important");
+        nativeSetProperty.call(forgedTarget.style, property, "forged-value", "important");
+        forgedTarget.dispatchEvent(new window.CustomEvent("website-renderer-inline-style-change", {
+            bubbles: true,
+            composed: true,
+            detail: {
+                action: "setProperty",
+                propertyName: property,
+                beforeStyle: "forged-before-style",
+                afterStyle: forgedTarget.getAttribute("style"),
+            },
+        }));
+    }, {once: true});
+
+    current = false;
+    document.dispatchEvent(new window.Event("website-renderer-inline-style-stop"));
+    effect.dispose();
+
+    assert.equal(target.style.getPropertyValue(property), websiteValue);
+    assert.equal(target.style.getPropertyPriority(property), "important");
+    assert.equal(forgedTarget.style.getPropertyValue(property), "");
+});
+
+test("an unchanged theme-color is restored after repeated enable and disable", (t) => {
+    const {document, renderer} = page(t, themeMeta);
+    const meta = document.querySelector('meta[name="theme-color"]');
+    for (let i = 0; i < 2; i++) {
+        renderer.enable();
+        renderer.enable();
+        assert.notEqual(meta.content, "#f4f4f4");
+        renderer.disable();
+        renderer.disable();
+        assert.equal(meta.content, "#f4f4f4");
+    }
+    meta.content = "#ffd8a8";
+    renderer.enable();
+    renderer.disable();
+    assert.equal(meta.content, "#ffd8a8");
+});
+
+for (const [description, mutate] of [
+    ["website change", (meta) => { meta.content = "#ffd8a8"; return meta; }],
+    ["website replacement", (meta) => {
+        const replacement = meta.cloneNode();
+        replacement.content = "#ffd8a8";
+        meta.replaceWith(replacement);
+        return replacement;
+    }],
+]) {
+    test(`theme-color preserves a ${description} through disable`, (t) => {
+        const {document, renderer} = page(t, themeMeta);
+        const meta = document.querySelector('meta[name="theme-color"]');
+        renderer.enable();
+        const authored = mutate(meta);
+        renderer.disable();
+        assert.equal(document.querySelector('meta[name="theme-color"]'), authored);
+        assert.equal(authored.content, "#ffd8a8");
+    });
+}
+
+test("theme-color restores the latest authored baseline when enable writes again", (t) => {
+    const {document, renderer} = page(t, themeMeta);
+    const meta = document.querySelector('meta[name="theme-color"]');
+    renderer.enable();
+    meta.content = "#ffd8a8";
+    renderer.enable({brightness: 88});
+    assert.notEqual(meta.content, "#ffd8a8");
+    renderer.disable();
+    assert.equal(meta.content, "#ffd8a8");
+});
+
+test("theme-color keeps a website write even when it matches the renderer's value", (t) => {
+    const {document, renderer} = page(t, themeMeta);
+    const meta = document.querySelector('meta[name="theme-color"]');
+    renderer.enable();
+    const rendered = meta.content;
+    meta.content = rendered;
+    renderer.disable();
+    assert.equal(meta.content, rendered);
+});
+
+test("theme-color removal stays removed and disabling before a late addition leaves it untouched", async (t) => {
+    const {document, renderer, window} = page(t, themeMeta);
+    const meta = document.querySelector('meta[name="theme-color"]');
+    renderer.enable();
+    meta.remove();
+    renderer.disable();
+    assert.equal(document.querySelector('meta[name="theme-color"]'), null);
+    renderer.enable();
+    const replacement = meta.cloneNode();
+    replacement.content = "#ffee88";
+    document.head.append(replacement);
+    renderer.disable();
+    await new Promise((resolve) => window.requestAnimationFrame(resolve));
+    assert.equal(replacement.content, "#ffee88");
+    assert.equal(document.querySelectorAll('meta[name="theme-color"]').length, 1);
+});
+
+test("theme-color added by the website during rendering keeps its identity and authored value", async (t) => {
+    const {document, renderer, window} = page(t);
+    renderer.enable();
+    assert.equal(document.querySelector('meta[name="theme-color"]'), null);
+    const meta = document.createElement("meta");
+    meta.name = "theme-color";
+    meta.content = "#ffeebb";
+    document.head.append(meta);
+    await new Promise((resolve) => window.requestAnimationFrame(resolve));
+    assert.notEqual(meta.content, "#ffeebb");
+    renderer.disable();
+    assert.equal(document.querySelector('meta[name="theme-color"]'), meta);
+    assert.equal(meta.content, "#ffeebb");
+});
+
+test("disable preserves a site change to the priority of a colliding inline property", (t) => {
+    const {document, renderer} = page(t, "", '<p id="target" style="color: #fff; --darkreader-inline-color: red">Text</p>');
+    const target = document.getElementById("target");
+    const name = "--darkreader-inline-color";
+    renderer.enable();
+    const rendered = target.style.getPropertyValue(name);
+    assert.notEqual(rendered, "red");
+    target.style.setProperty(name, rendered, "important");
+    renderer.disable();
+    assert.equal(target.style.getPropertyValue(name), rendered);
+    assert.equal(target.style.getPropertyPriority(name), "important");
+});
+
+test("disable removes a style attribute created solely for renderer declarations", (t) => {
+    const {document, renderer} = page(t, "", '<p id="target" bgcolor="#fff">Text</p>');
+    const target = document.getElementById("target");
+    renderer.enable();
+    assert.ok(target.style.getPropertyValue("--darkreader-inline-bgcolor"));
+    renderer.disable();
+    assert.equal(target.hasAttribute("style"), false);
+    assert.equal(target.getAttribute("bgcolor"), "#fff");
+});
+
+function frame(window) {
+    return new Promise((resolve) => window.requestAnimationFrame(resolve));
+}
+
+test("reattaches the owned style container with its original rules and accepts a later stylesheet", async (t) => {
+    const {document, renderer, window} = page(
+        t, "<style>p { color: #1234ab }</style>",
+        '<div id="site" class="darkreader-style-container"></div><p>Example</p>',
+        "http://www.bloomberg.com",
+    );
+    const site = document.getElementById("site");
+    renderer.enable();
+    const container = [...document.querySelectorAll(".darkreader-style-container")].find((node) => node !== site);
+    const rules = () => [...container.querySelectorAll(".darkreader--sync")].flatMap((node) =>
+        [...(node.sheet?.cssRules ?? [])].map((rule) => rule.cssText));
+    assert.ok(rules().some((rule) => rule.includes("1234ab")));
+
+    container.remove();
+    await frame(window);
+    assert.equal(container.parentNode, document.body);
+    assert.ok(rules().some((rule) => rule.includes("1234ab")));
+
+    const authored = document.createElement("style");
+    authored.textContent = "p { background: #eefaff }";
+    document.head.append(authored);
+    await frame(window);
+    assert.ok(rules().some((rule) => rule.includes("eefaff")));
+
+    container.remove();
+    renderer.disable();
+    await frame(window);
+    assert.equal(container.isConnected, false);
+    assert.equal(document.getElementById("site"), site);
+    assert.equal(authored.isConnected, true);
+});
+
+test("refreshes ordinary sheets after nested CSSOM insertion and deletion", async (t) => {
+    const {document, renderer, window} = page(
+        t,
+        "<style id='ordinary'>@media screen { .probe { color: #123456; } }</style>",
+        "<p class='probe'>Example</p>",
+    );
+    const sheet = document.getElementById("ordinary").sheet;
+    const nested = sheet.cssRules[0];
+    const generatedProbeRules = () => [...document.querySelectorAll(".darkreader--sync")]
+        .flatMap((style) => [...(style.sheet?.cssRules ?? [])])
+        .filter((rule) => rule.cssText.includes(".probe"))
+        .map((rule) => rule.cssText)
+        .join("\n");
+
+    renderer.enable();
+    assert.equal(typeof renderer.refreshStylesheets, "function");
+    renderer.refreshStylesheets([sheet]);
+    await frame(window);
+    assert.match(generatedProbeRules(), /var\(--darkreader-text-123456/);
+    nested.insertRule(".probe { background-color: #aabbcc; }", 0);
+    renderer.refreshStylesheets([sheet]);
+    await frame(window);
+    assert.match(generatedProbeRules(), /background-color/);
+
+    nested.deleteRule(0);
+    renderer.refreshStylesheets([sheet]);
+    await frame(window);
+    assert.doesNotMatch(generatedProbeRules(), /background-color/);
+    assert.equal(sheet.cssRules[0].cssRules.length, 1);
+    renderer.disable();
+});
+
+test("refreshes adopted sheets after nested CSSOM insertion and deletion", async (t) => {
+    const {document, renderer, window} = page(t, "", "<p class='probe'>Example</p>");
+    const sheet = new window.CSSStyleSheet();
+    sheet.insertRule("@media screen { .probe { color: #123456; } }");
+    document.adoptedStyleSheets = [sheet];
+    const nested = sheet.cssRules[0];
+    const generatedProbeRules = () => [...(document.adoptedStyleSheets ?? [])]
+        .filter((candidate) => candidate !== sheet)
+        .flatMap((candidate) => [...(candidate.cssRules ?? [])])
+        .filter((rule) => rule.cssText.includes(".probe"))
+        .map((rule) => rule.cssText)
+        .join("\n");
+
+    renderer.enable();
+    assert.equal(typeof renderer.refreshStylesheets, "function");
+    renderer.refreshStylesheets([sheet]);
+    await frame(window);
+    assert.match(generatedProbeRules(), /var\(--darkreader-text-123456/);
+    nested.insertRule(".probe { background-color: #aabbcc; }", 0);
+    renderer.refreshStylesheets([sheet]);
+    await frame(window);
+    assert.match(generatedProbeRules(), /background-color/);
+
+    nested.deleteRule(0);
+    renderer.refreshStylesheets([sheet]);
+    await frame(window);
+    assert.doesNotMatch(generatedProbeRules(), /background-color/);
+    assert.equal(sheet.cssRules[0].cssRules.length, 1);
+    renderer.disable();
+});
+
+test("website replace refreshes generated output through the effect bridge", async (t) => {
+    const {document, renderer, window} = page(t, "", "<p class='probe'>Example</p>");
+    const prototype = window.CSSStyleSheet.prototype;
+    const originalReplace = Object.getOwnPropertyDescriptor(prototype, "replace");
+    const nativeInsertRule = prototype.insertRule;
+    const nativeDeleteRule = prototype.deleteRule;
+    Object.defineProperty(prototype, "replace", {
+        configurable: true,
+        writable: true,
+        value(cssText) {
+            const sheet = this;
+            return Promise.resolve().then(() => {
+                while (sheet.cssRules.length > 0) {
+                    Reflect.apply(nativeDeleteRule, sheet, [0]);
+                }
+                Reflect.apply(nativeInsertRule, sheet, [cssText]);
+                return sheet;
+            });
+        },
+    });
+    t.after(() => {
+        if (originalReplace) {
+            Object.defineProperty(prototype, "replace", originalReplace);
+        } else {
+            delete prototype.replace;
+        }
+    });
+
+    const sheet = new window.CSSStyleSheet();
+    sheet.insertRule(".probe { color: #123456; }");
+    document.adoptedStyleSheets = [sheet];
+    window.eval(inlineStyleBridge);
+    const replacementNotifications = [];
+    document.addEventListener("website-renderer-stylesheet-replaced", (event) => {
+        replacementNotifications.push(event.detail.sheet);
+    });
+    const effect = createAppliedEffect({document, renderer, isCurrent: () => true});
+    const refreshStylesheets = renderer.refreshStylesheets;
+    let refreshCount = 0;
+    let refreshedSheets = [];
+    renderer.refreshStylesheets = function (sheets) {
+        refreshCount++;
+        refreshedSheets.push(...sheets);
+        return Reflect.apply(refreshStylesheets, this, [sheets]);
+    };
+    const generatedRules = () => [...(document.adoptedStyleSheets ?? [])]
+        .filter((candidate) => candidate !== sheet)
+        .flatMap((candidate) => [...(candidate.cssRules ?? [])])
+        .filter((rule) => rule.cssText.includes(".probe"))
+        .map((rule) => rule.cssText)
+        .join("\n");
+    const before = generatedRules();
+
+    const replacedSheet = await sheet.replace(".probe { color: #fedcba; }");
+    await frame(window);
+
+    assert.deepEqual(replacementNotifications, [sheet]);
+    assert.ok(refreshCount > 0);
+    assert.ok(refreshedSheets.includes(sheet));
+    assert.equal(replacedSheet, sheet);
+    assert.notEqual(generatedRules(), before);
+    assert.match(generatedRules(), /var\(--darkreader-text-fedcba/);
+    assert.doesNotMatch(generatedRules(), /var\(--darkreader-text-123456/);
+
+    const beforeIncrementalRefresh = generatedRules();
+    sheet.cssRules[0].style.setProperty("color", "#13579b");
+    assert.equal(effect.refresh([sheet]), true);
+    await frame(window);
+    assert.notEqual(generatedRules(), beforeIncrementalRefresh);
+    assert.match(generatedRules(), /var\(--darkreader-text-13579b/);
+    assert.doesNotMatch(generatedRules(), /var\(--darkreader-text-fedcba/);
+    effect.dispose();
+});
+
+test("output suspension exposes authored appearance and restores renderer output", (t) => {
+    const {document, renderer, window} = page(
+        t,
+        "<style id='website'>.probe { color: rgb(20, 30, 40); }</style>",
+        "<p class='probe' style='background-color: rgb(250, 250, 250)'>Example</p>",
+    );
+    const websiteStyle = document.getElementById("website");
+    const websiteSheet = websiteStyle.sheet;
+    const authoredRules = [...websiteSheet.cssRules].map((rule) => rule.cssText);
+    const target = document.querySelector(".probe");
+    const marker = "data-darkreader-inline-bgcolor";
+    const inlineProperty = "--darkreader-inline-bgcolor";
+    const baselineColor = window.getComputedStyle(target).color;
+    const effect = createAppliedEffect({document, renderer, isCurrent: () => true});
+    const generatedNodes = () => [...document.querySelectorAll("*")].filter((node) =>
+        renderer.outputOwnership.isOwnedNode(node));
+    const transformedColor = window.getComputedStyle(target).color;
+
+    assert.notEqual(transformedColor, baselineColor);
+    assert.ok(generatedNodes().length > 0);
+    assert.equal(target.hasAttribute(marker), true);
+
+    let suspendedColor;
+    assert.equal(effect.withOutputSuspended(() => {
+        suspendedColor = window.getComputedStyle(target).color;
+        assert.deepEqual(generatedNodes(), []);
+        assert.equal(target.hasAttribute(marker), false);
+        assert.equal(target.style.getPropertyValue(inlineProperty), "");
+        return "measured";
+    }), "measured");
+
+    assert.equal(suspendedColor, baselineColor);
+    assert.notEqual(window.getComputedStyle(target).color, baselineColor);
+    assert.ok(generatedNodes().length > 0);
+    assert.equal(target.hasAttribute(marker), true);
+    assert.equal(target.style.getPropertyValue(inlineProperty) !== "", true);
+    assert.equal(document.getElementById("website"), websiteStyle);
+    assert.equal(websiteStyle.sheet, websiteSheet);
+    assert.deepEqual([...websiteSheet.cssRules].map((rule) => rule.cssText), authoredRules);
+    effect.dispose();
+});
+
+test("rendering preserves website form values and focus through suspension, disposal, and reactivation", (t) => {
+    const {document, renderer} = page(
+        t,
+        "<style>input, textarea { color: rgb(20, 30, 40); }</style>",
+        "<form><input id='name' value='initial'><textarea id='notes'>initial notes</textarea></form>",
+    );
+    const input = document.getElementById("name");
+    const notes = document.getElementById("notes");
+    const effect = createAppliedEffect({document, renderer, isCurrent: () => true});
+    const generatedNodes = () => [...document.querySelectorAll("*")].filter((node) =>
+        renderer.outputOwnership.isOwnedNode(node));
+    assert.ok(generatedNodes().length > 0);
+    input.value = "latest typed value";
+    notes.value = "latest authored notes";
+    input.focus();
+    input.setSelectionRange(7, 12);
+
+    const assertWebsiteFormState = () => {
+        assert.equal(input.value, "latest typed value");
+        assert.equal(notes.value, "latest authored notes");
+        assert.equal(document.activeElement, input);
+        assert.equal(input.selectionStart, 7);
+        assert.equal(input.selectionEnd, 12);
+    };
+    assertWebsiteFormState();
+    assert.equal(effect.withOutputSuspended(() => {
+        assert.deepEqual(generatedNodes(), []);
+        assertWebsiteFormState();
+        return "website appearance read";
+    }), "website appearance read");
+    assertWebsiteFormState();
+    assert.ok(generatedNodes().length > 0);
+
+    effect.dispose();
+    assertWebsiteFormState();
+    assert.deepEqual(generatedNodes(), []);
+    const reactivated = createAppliedEffect({document, renderer, isCurrent: () => true});
+    assertWebsiteFormState();
+    assert.ok(generatedNodes().length > 0);
+    reactivated.dispose();
+    assertWebsiteFormState();
+    assert.deepEqual(generatedNodes(), []);
+});
+
+test("a reentrant suspension read waits until renderer output is removed", (t) => {
+    const {document, renderer, window} = page(
+        t,
+        "<style>.probe { color: rgb(20, 30, 40); }</style>",
+        "<p class='probe'>Example</p>",
+    );
+    const target = document.querySelector(".probe");
+    const baselineColor = window.getComputedStyle(target).color;
+    const effect = createAppliedEffect({document, renderer, isCurrent: () => true});
+    const transformedColor = window.getComputedStyle(target).color;
+    let nestedColor;
+    let reentered = false;
+    document.addEventListener("website-renderer-output-suspend", () => {
+        if (reentered) {
+            return;
+        }
+        reentered = true;
+        effect.withOutputSuspended(() => {
+            nestedColor = window.getComputedStyle(target).color;
+        });
+    });
+
+    effect.withOutputSuspended(() => {});
+
+    assert.notEqual(transformedColor, baselineColor);
+    assert.equal(nestedColor, baselineColor);
+    assert.equal(window.getComputedStyle(target).color, transformedColor);
+    effect.dispose();
+});
+
+test("suspension filters renderer mutations and still forwards website mutations", async (t) => {
+    const {document, renderer, window} = page(
+        t,
+        "<style>.probe { color: rgb(20, 30, 40); }</style>",
+        "<p class='probe'>Example</p>",
+    );
+    const target = document.querySelector(".probe");
+    const observed = [];
+    const effect = createAppliedEffect({
+        document,
+        renderer,
+        isCurrent: () => true,
+        onMutation: (records) => observed.push(...records),
+    });
+
+    await frame(window);
+    observed.length = 0;
+    target.style.setProperty("outline-color", "rgb(80, 90, 100)");
+    effect.withOutputSuspended(() => window.getComputedStyle(target).color);
+
+    const pendingWebsiteMutationCount = observed.length;
+    assert.ok(observed.some((record) => record.target === target));
+    await frame(window);
+    assert.equal(observed.length, pendingWebsiteMutationCount);
+    target.style.setProperty("outline-color", "rgb(90, 100, 110)");
+    await frame(window);
+
+    assert.ok(observed.length > pendingWebsiteMutationCount);
+    assert.ok(observed.some((record) => record.target === target));
+    effect.dispose();
+});
+
+test("website writes to renderer-owned style properties remain observable", async (t) => {
+    const {document, renderer, window} = page(
+        t,
+        "<style>.probe { color: rgb(20, 30, 40); }</style>",
+        "<p class='probe' style='outline-color: rgb(80, 90, 100)'>Example</p>",
+    );
+    window.eval(inlineStyleBridge);
+    const target = document.querySelector(".probe");
+    const property = "--darkreader-inline-outline";
+    const observed = [];
+    const effect = createAppliedEffect({
+        document,
+        renderer,
+        isCurrent: () => true,
+        onMutation: (records) => observed.push(...records),
+    });
+    t.after(() => effect.dispose());
+    await frame(window);
+    assert.equal(renderer.outputOwnership.ownsStyleProperty(target, property), true);
+    observed.length = 0;
+
+    target.style.setProperty(property, "site-authored-value", "important");
+    await frame(window);
+
+    assert.ok(observed.some((record) => record.target === target && record.attributeName === "style"));
+    effect.dispose();
+    assert.equal(target.style.getPropertyValue(property), "site-authored-value");
+    assert.equal(target.style.getPropertyPriority(property), "important");
+});
+
+test("forged inline-style notifications affect only owned state within the active effect", (t) => {
+    const {document, window} = page(t, "", "<p id='target'></p>");
+    const nativeSetProperty = Object.getOwnPropertyDescriptor(
+        window.CSSStyleDeclaration.prototype,
+        "setProperty",
+    ).value;
+    window.eval(inlineStyleBridge);
+    const target = document.getElementById("target");
+    const property = "--renderer-owned-probe";
+    const unrelated = "color";
+    target.style.setProperty(unrelated, "rgb(1, 2, 3)");
+    let enableCount = 0;
+    const renderer = {
+        outputOwnership: {
+            ownsStyleProperty: (element, name) => element === target && name === property,
+            clear() {},
+        },
+        enable() {
+            enableCount++;
+            target.style.setProperty(property, "renderer-generated");
+        },
+        disable() {
+            target.style.removeProperty(property);
+        },
+    };
+    const effect = createAppliedEffect({document, renderer, isCurrent: () => true});
+
+    const styleText = target.getAttribute("style");
+    target.dispatchEvent(new window.CustomEvent("website-renderer-inline-style-change", {
+        bubbles: true,
+        composed: true,
+        detail: {
+            action: "setProperty",
+            propertyName: property,
+            beforeStyle: null,
+            afterStyle: "stale",
+            value: "forged-value",
+        },
+    }));
+    for (const propertyName of [property, unrelated]) {
+        target.dispatchEvent(new window.CustomEvent("website-renderer-inline-style-change", {
+            bubbles: true,
+            composed: true,
+            detail: {
+                action: "setProperty",
+                propertyName,
+                beforeStyle: styleText,
+                afterStyle: styleText,
+                value: "forged-value",
+                priority: "important",
+            },
+        }));
+    }
+    target.style.setProperty(unrelated, "rgb(10, 20, 30)");
+    effect.dispose();
+
+    // A forged no-op hint may preserve the existing owned declaration in v1.
+    assert.equal(target.style.getPropertyValue(property), "renderer-generated");
+    assert.equal(target.style.getPropertyPriority(property), "");
+    assert.equal(target.style.getPropertyValue(unrelated), "rgb(10, 20, 30)");
+    assert.equal(Object.getOwnPropertyDescriptor(
+        window.CSSStyleDeclaration.prototype,
+        "setProperty",
+    ).value, nativeSetProperty);
+    assert.equal(effect.refresh(), false);
+    assert.equal(effect.withOutputSuspended(() => null), false);
+    assert.equal(enableCount, 1);
+
+    const retiredStyleText = target.getAttribute("style");
+    target.dispatchEvent(new window.CustomEvent("website-renderer-inline-style-change", {
+        bubbles: true,
+        composed: true,
+        detail: {
+            action: "setProperty",
+            propertyName: property,
+            beforeStyle: retiredStyleText,
+            afterStyle: retiredStyleText,
+        },
+    }));
+    assert.equal(enableCount, 1);
+    assert.equal(target.getAttribute("style"), retiredStyleText);
+});
+
+test("website inline writes during renderer hooks remain restorable", (t) => {
+    const {document, window} = page(t, "", "<p id='target'></p>");
+    window.eval(inlineStyleBridge);
+    const target = document.getElementById("target");
+    const property = "--renderer-owned-hook-probe";
+    const renderer = {
+        outputOwnership: {
+            ownsStyleProperty: (element, name) => element === target && name === property,
+            clear() {},
+        },
+        enable() {
+            target.style.setProperty(property, "renderer-output");
+        },
+        disable() {
+            target.style.removeProperty(property);
+        },
+    };
+    let writeCount = 0;
+    document.addEventListener("website-renderer-output-write-stop", () => {
+        if (writeCount === 0) {
+            writeCount++;
+            target.style.setProperty(property, "site-authored", "important");
+        }
+    });
+
+    const effect = createAppliedEffect({document, renderer, isCurrent: () => true});
+    effect.dispose();
+
+    assert.equal(writeCount, 1);
+    assert.equal(target.style.getPropertyValue(property), "site-authored");
+    assert.equal(target.style.getPropertyPriority(property), "important");
+});
+
+test("toggleAttribute removal becomes the latest authored inline state", (t) => {
+    const {document, window} = page(t, "", "<p id='target'></p>");
+    window.eval(inlineStyleBridge);
+    const target = document.getElementById("target");
+    target.style.setProperty("color", "rgb(1, 2, 3)", "important");
+    const lease = globalThis.WebsiteRenderer.createInlineStyleLease({
+        document,
+        isCurrent: () => true,
+        outputOwnership: {ownsStyleProperty: (element, name) => element === target && name === "color"},
+    });
+
+    target.style.setProperty("color", "rgb(40, 50, 60)", "important");
+    target.toggleAttribute("style");
+    document.dispatchEvent(new window.Event("website-renderer-output-write-start"));
+    target.style.setProperty("color", "rgb(70, 80, 90)");
+    document.dispatchEvent(new window.Event("website-renderer-output-write-stop"));
+    lease.restoreLatest();
+
+    assert.equal(target.style.getPropertyValue("color"), "");
+    assert.equal(target.hasAttribute("style"), false);
+    lease.dispose();
+});
+
+test("suspension forwards website mutations made during renderer writes", async (t) => {
+    const {document, renderer, window} = page(
+        t,
+        "<style>.probe { color: rgb(20, 30, 40); }</style>",
+        "<p class='probe'>Example</p>",
+    );
+    const target = document.querySelector(".probe");
+    const observed = [];
+    const effect = createAppliedEffect({
+        document,
+        renderer,
+        isCurrent: () => true,
+        onMutation: (records) => observed.push(...records),
+    });
+    await frame(window);
+    observed.length = 0;
+
+    let websiteWriteCount = 0;
+    document.addEventListener("website-renderer-output-write-stop", () => {
+        if (websiteWriteCount === 0) {
+            websiteWriteCount++;
+            target.style.setProperty("outline-color", "rgb(80, 90, 100)");
+        }
+    }, {once: true});
+
+    effect.withOutputSuspended(() => window.getComputedStyle(target).color);
+    await frame(window);
+
+    assert.equal(websiteWriteCount, 1);
+    assert.ok(observed.some((record) => record.target === target && record.attributeName === "style"));
+    const observedCount = observed.length;
+    await frame(window);
+    assert.equal(observed.length, observedCount);
+    effect.dispose();
+});
+
+test("suspension resumes output after renderer disable throws", async (t) => {
+    const {document, renderer, window} = page(
+        t,
+        "<style>.probe { color: rgb(20, 30, 40); }</style>",
+        "<p class='probe'>Example</p>",
+    );
+    const target = document.querySelector(".probe");
+    const baselineColor = window.getComputedStyle(target).color;
+    const disableError = new Error("disable failed after removing renderer output");
+    const observed = [];
+    const disable = renderer.disable;
+    let throwOnDisable = false;
+    renderer.disable = () => {
+        disable.call(renderer);
+        if (throwOnDisable) {
+            throwOnDisable = false;
+            throw disableError;
+        }
+    };
+    const effect = createAppliedEffect({
+        document,
+        renderer,
+        isCurrent: () => true,
+        onMutation: (records) => observed.push(...records),
+    });
+    await frame(window);
+    const transformedColor = window.getComputedStyle(target).color;
+
+    let websiteWriteCount = 0;
+    document.addEventListener("website-renderer-output-write-stop", () => {
+        if (websiteWriteCount === 0) {
+            websiteWriteCount++;
+            target.style.setProperty("outline-color", "rgb(80, 90, 100)");
+        }
+    }, {once: true});
+    throwOnDisable = true;
+
+    assert.throws(
+        () => effect.withOutputSuspended(() => window.getComputedStyle(target).color),
+        (error) => error === disableError,
+    );
+
+    assert.equal(websiteWriteCount, 1);
+    assert.notEqual(transformedColor, baselineColor);
+    assert.equal(window.getComputedStyle(target).color, transformedColor);
+    await frame(window);
+    assert.ok(observed.some((record) => record.target === target && record.attributeName === "style"));
+    effect.dispose();
+});
+
+test("restores a detached site element, then renders it again on reinsertion", async (t) => {
+    const {document, renderer, window} = page(t, "", '<main><p style="color: #555">Text</p></main>');
+    const host = document.querySelector("main");
+    const element = host.firstElementChild;
+    const marker = "data-darkreader-inline-color";
+    const property = "--darkreader-inline-color";
+    renderer.enable();
+    assert.equal(element.hasAttribute(marker), true);
+
+    element.remove();
+    await frame(window);
+    assert.equal(element.hasAttribute(marker), false);
+    assert.equal(element.style.getPropertyValue(property), "");
+    element.style.color = "red";
+    host.append(element);
+    await frame(window);
+    assert.equal(element.hasAttribute(marker), true);
+
+    element.remove();
+    renderer.disable();
+    await frame(window);
+    assert.equal(element.hasAttribute(marker), false);
+    assert.equal(element.style.getPropertyValue(property), "");
+    assert.equal(element.style.color, "red");
+});
+
+test("disable cancels a queued inline update and leaves the authored color", async (t) => {
+    const {document, renderer, window} = page(t, "", '<p style="color: #555">Text</p>');
+    const element = document.querySelector("p");
+    const marker = "data-darkreader-inline-color";
+    renderer.enable();
+    assert.equal(element.hasAttribute(marker), true);
+    element.style.color = "red";
+    await Promise.resolve();
+    element.style.color = "blue";
+    await Promise.resolve();
+    renderer.disable();
+    await frame(window);
+    assert.equal(element.hasAttribute(marker), false);
+    assert.equal(element.style.getPropertyValue("--darkreader-inline-color"), "");
+    assert.equal(element.style.color, "blue");
+});
+
+test("preserves generated rules when the owned container is reinserted before observation", async (t) => {
+    const {document, renderer, window} = page(t, "<style>p { color: #1234ab }</style>", "<p>Example</p>", "http://www.bloomberg.com");
+    renderer.enable();
+    const container = document.querySelector(".darkreader-style-container");
+    const sync = container.querySelector(".darkreader--sync");
+    const original = sync.sheet.cssRules[0].cssText;
+    container.remove();
+    document.body.append(container);
+    await frame(window);
+    assert.equal(sync.sheet.cssRules[0]?.cssText, original);
+    renderer.disable();
+    assert.equal(container.isConnected, false);
+});
+
+test("moves the owned style container to a replacement body without waiting for another stylesheet", async (t) => {
+    const {document, renderer, window} = page(t, "<style>p { color: #1234ab }</style>", "<p>Example</p>", "http://www.bloomberg.com");
+    renderer.enable();
+    const container = document.querySelector(".darkreader-style-container");
+    const sync = container.querySelector(".darkreader--sync");
+    const original = sync.sheet.cssRules[0].cssText;
+    const replacement = document.createElement("body");
+    document.body.replaceWith(replacement);
+    await frame(window);
+    assert.equal(container.parentNode, replacement);
+    assert.equal(sync.sheet.cssRules[0]?.cssText, original);
+    renderer.disable();
+    assert.equal(container.isConnected, false);
+    assert.equal(document.body, replacement);
+});
+
+test("renders inline styles again when the site reinserts a previously discovered shadow host", async (t) => {
+    const {document, renderer, window} = page(t);
+    renderer.enable();
+    const host = document.createElement("section");
+    const root = host.attachShadow({mode: "open"});
+    root.innerHTML = '<p style="color: #555">Text</p>';
+    const element = root.querySelector("p");
+    const marker = "data-darkreader-inline-color";
+    document.body.append(host);
+    await frame(window);
+    assert.equal(element.hasAttribute(marker), true);
+
+    host.remove();
+    await frame(window);
+    assert.equal(element.hasAttribute(marker), false);
+    document.body.append(host);
+    await frame(window);
+    assert.equal(element.hasAttribute(marker), true);
+    renderer.disable();
+    assert.equal(element.hasAttribute(marker), false);
+    assert.equal(element.style.color, "rgb(85, 85, 85)");
+});
+
+async function holdInlineImageRequest(renderer, window) {
+    let failRequest;
+    const requested = new Promise((resolve) => {
+        window.fetch = (url) => {
+            const failure = new Error("Simulated image load failure");
+            if (failRequest) {
+                return Promise.reject(failure);
+            }
+            return new Promise((_resolve, reject) => {
+                failRequest = () => reject(failure);
+                resolve(url);
+            });
+        };
+    });
+    const body = window.document.body;
+    body.style.backgroundImage = 'url("/pending.png")';
+    renderer.enable();
+    assert.equal(await requested, "http://localhost/pending.png");
+    return {body, failRequest};
+}
+
+test("drops a pending inline image result after the site detaches and edits the body", {timeout: 3000}, async (t) => {
+    const {document, renderer, window} = page(t);
+    const {body, failRequest} = await holdInlineImageRequest(renderer, window);
+
+    body.remove();
+    await frame(window);
+    body.style.backgroundImage = "none";
+    document.documentElement.append(body);
+    await frame(window);
+    const property = "--darkreader-inline-bgimage";
+    assert.equal(body.style.getPropertyValue(property), "none");
+
+    failRequest();
+    await frame(window);
+    await frame(window);
+    assert.equal(body.style.getPropertyValue(property), "none");
+    renderer.disable();
+    assert.equal(body.style.getPropertyValue(property), "");
+});
+
+
+test("drops a pending inline image result released after disable", {timeout: 3000}, async (t) => {
+    const {renderer, window} = page(t);
+    const {body, failRequest} = await holdInlineImageRequest(renderer, window);
+    renderer.disable();
+    failRequest();
+    await frame(window);
+    await frame(window);
+
+    assert.equal(body.hasAttribute("data-darkreader-inline-bgimage"), false);
+    assert.equal(body.style.getPropertyValue("--darkreader-inline-bgimage"), "");
+    assert.equal(body.style.backgroundImage, 'url("/pending.png")');
+});
+
+test("renders an image-only body after the first request finishes while the body is detached", {timeout: 3000}, async (t) => {
+    const {document, renderer, window} = page(t);
+    const {body, failRequest} = await holdInlineImageRequest(renderer, window);
+    body.remove();
+    await frame(window);
+    failRequest();
+    await frame(window);
+    await frame(window);
+    document.documentElement.append(body);
+    await frame(window);
+    await frame(window);
+
+    assert.match(body.style.getPropertyValue("--darkreader-inline-bgimage"), /pending\.png/);
+    renderer.disable();
+    assert.equal(body.style.getPropertyValue("--darkreader-inline-bgimage"), "");
+});

@@ -1,0 +1,24 @@
+{
+  "candidateCommit": "8911bbe9dbe076b3e7af906bb12779004d7489bb",
+  "tree": "ec96d6ca27f8fdfa46f83982dd908229e5bdcaaf",
+  "parent": "e1060c520c7c0d882c794c2bc885848a80c1fa8c",
+  "workflowRuns": {
+    "pullRequest": 47905133090,
+    "push": 47905445476
+  },
+  "artifactDigests": {
+    "upstreamVersion": "4.9.135",
+    "correctedRendererSha256": "837e8b048792634ab63a9d0ce721d8541179a2375eeb3cf05744dc14d15fcd13",
+    "maintainedRendererSha256": "f8aa92f649d63ab8719fcd1f6274ce0fe9e1b1493b490b11da14494e33d61c77",
+    "candidatePatchSha256": "b97c8dcf14c3bbe825efc1a17dce2d0c12ca96112f7fe883b5329c9aadc5e67a",
+    "adaptationGeneratorSha256": "ea3d7ddc1c18ddf5922dbc94bb494b8c124e60aea4e51e1067d4c91c83fe5bf8",
+    "outputs": {
+      "vendor/darkreader.js": "f8aa92f649d63ab8719fcd1f6274ce0fe9e1b1493b490b11da14494e33d61c77",
+      "main-world/inline-style-bridge.js": "b46afe8918234029d0f8ff8970d7a56bad33b4c074d7d1188006c391a767a7a6",
+      "isolated/inline-style-lease.mjs": "b4b03d3b8dbe4fd732c9c2ab4187cb4b4cc0aa5e214a4916cc0e3300f59a71ec",
+      "isolated/applied-effect.mjs": "09d6f5713972e95efaa24d426e2f635e725c07fb832e95bff63222e03e772823",
+      "vendor/DARK_READER_LICENSE.txt": "f0a5f835174494f8981b2cbb1a34054d4f887a5c865318650d6a17afe1c7850e"
+    },
+    "candidateArtifactSha256": "f04d9c3e4fa7f4a28711f7a78fbeaaef7249dfe315bbd982e3c7cabfb32ada79"
+  }
+}

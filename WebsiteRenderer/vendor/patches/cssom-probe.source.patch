@@ -1,0 +1,123 @@
+--- a/src/api/index.ts
++++ b/src/api/index.ts
+@@ -2,7 +2,7 @@
+ import {DEFAULT_THEME} from '../defaults';
+ import type {Theme, DynamicThemeFix} from '../definitions';
+ import {ThemeEngine} from '../generators/theme-engines';
+-import {createOrUpdateDynamicThemeInternal, removeDynamicTheme} from '../inject/dynamic-theme';
++import {createOrUpdateDynamicThemeInternal, refreshCSSOMProbeStyle as refreshProbeStyle, removeDynamicTheme} from '../inject/dynamic-theme';
+ import {collectCSS} from '../inject/dynamic-theme/css-collection';
+ import {isMatchMediaChangeEventListenerSupported} from '../utils/platform';
+ 
+@@ -32,6 +32,12 @@
+ 
+ export function isEnabled(): boolean {
+     return isDarkReaderEnabled;
++}
++
++export function refreshCSSOMProbeStyle(source: HTMLStyleElement): void {
++    if (isDarkReaderEnabled) {
++        refreshProbeStyle(source);
++    }
+ }
+ 
+ export function disable(): void {
+--- a/src/inject/dynamic-theme/index.ts
++++ b/src/inject/dynamic-theme/index.ts
+@@ -497,6 +497,42 @@
+         manager.destroy();
+         styleManagers.delete(element);
+     }
++}
++
++/**
++ * Refreshes an already managed inline color sheet for the strict CSP probe.
++ * Bounded reads of flat color rules keep page hints away from import and image loading.
++ */
++export function refreshCSSOMProbeStyle(source: HTMLStyleElement): void {
++    const manager = styleManagers.get(source);
++    if (!manager || !theme || source.getRootNode() !== document ||
++        ownedStyleNodes.has(source)) {
++        return;
++    }
++
++    const rules = source.sheet?.cssRules;
++    if (!rules || rules.length > 32) {
++        return;
++    }
++    let snapshot = '';
++    for (let index = 0; index < rules.length; index++) {
++        const rule = rules[index] as CSSStyleRule & {cssRules?: CSSRuleList};
++        if (rule.type !== CSSRule.STYLE_RULE || rule.cssRules?.length || rule.style.length > 2) {
++            return;
++        }
++        for (let property = 0; property < rule.style.length; property++) {
++            const name = rule.style.item(property);
++            if (name !== 'background-color' && name !== 'color') {
++                return;
++            }
++        }
++        const text = rule.cssText;
++        if (snapshot.length + text.length >= 4096) {
++            return;
++        }
++        snapshot += text + '\n';
++    }
++    manager.render(theme, ignoredImageAnalysisSelectors, {rules, snapshot});
+ }
+ 
+ function onDOMReady() {
+--- a/src/inject/dynamic-theme/style-manager.ts
++++ b/src/inject/dynamic-theme/style-manager.ts
+@@ -31,9 +31,14 @@
+ export type StyleElement = HTMLLinkElement | HTMLStyleElement;
+ 
+ export type detailsArgument = {secondRound: boolean};
++interface CSSOMProbeRefresh {
++    rules: CSSRuleList;
++    snapshot: string;
++}
++
+ export interface StyleManager {
+     details(options: detailsArgument): {rules: CSSRuleList} | null;
+-    render(theme: Theme, ignoreImageAnalysis: string[]): void;
++    render(theme: Theme, ignoreImageAnalysis: string[], probe?: CSSOMProbeRefresh): void;
+     pause(): void;
+     destroy(): void;
+     watch(): void;
+@@ -381,9 +386,14 @@
+     }
+ 
+     let forceRenderStyle = false;
+-
+-    function render(theme: Theme, ignoreImageAnalysis: string[]) {
+-        const rules = getRulesSync();
++    let lastProbeSnapshot: string | null = null;
++
++    function render(theme: Theme, ignoreImageAnalysis: string[], probe?: CSSOMProbeRefresh) {
++        if (probe && (!syncStyle || probe.snapshot === lastProbeSnapshot)) {
++            return;
++        }
++        // A probe refresh uses the checked live rules and skips the import cache.
++        const rules = probe?.rules ?? getRulesSync();
+         if (!rules) {
+             return;
+         }
+@@ -437,7 +447,8 @@
+         }
+ 
+         function buildOverrides() {
+-            const force = forceRenderStyle;
++            // The normal modifier can retain an override after deletion-only edits.
++            const force = forceRenderStyle || probe != null;
+             forceRenderStyle = false;
+             sheetModifier.modifySheet({
+                 prepareSheet: prepareOverridesSheet,
+@@ -448,6 +459,7 @@
+                 isAsyncCancelled,
+             });
+             isOverrideEmpty = __PLUS__ ? false : (!syncStyle!.sheet || syncStyle!.sheet!.cssRules.length === 0);
++            lastProbeSnapshot = probe?.snapshot ?? null;
+             if (sheetModifier.shouldRebuildStyle()) {
+                 // "update" function schedules rebuilding the style
+                 // ideally to wait for link loading, because some sites put links any time,

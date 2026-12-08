@@ -1,0 +1,62 @@
+name: WebsiteRenderer
+
+on:
+  pull_request:
+    paths:
+      - 'WebsiteRenderer/**'
+      - '.github/workflows/website-renderer.yml'
+  push:
+    branches: [main, 'codex/**']
+    paths:
+      - 'WebsiteRenderer/**'
+      - '.github/workflows/website-renderer.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  website-renderer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: WebsiteRenderer
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '26'
+          cache: npm
+          cache-dependency-path: WebsiteRenderer/package-lock.json
+      - run: npm ci
+      - name: Build and compare generated digests
+        run: |
+          npm run build
+          cp .build/artifact-digests.json "$RUNNER_TEMP/website-renderer-digests.json"
+          npm run build
+          cmp "$RUNNER_TEMP/website-renderer-digests.json" .build/artifact-digests.json
+      - name: Run tests
+        run: npm test
+      - run: npm run lint
+      - name: Check coverage
+        run: npm run coverage
+      - name: Record candidate and generated artifact identity
+        env:
+          CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          actual_sha="$(git rev-parse HEAD)"
+          parent_sha="$(git rev-parse --verify 'HEAD^')"
+          test "$actual_sha" = "$CANDIDATE_SHA"
+          {
+            printf '## WebsiteRenderer candidate\n\n'
+            printf -- '- Commit: %s\n' "$actual_sha"
+            printf -- '- Tree: %s\n' "$(git rev-parse 'HEAD^{tree}')"
+            printf -- '- Parent: %s\n\n' "$parent_sha"
+            printf 'Generated artifact digests:\n\n<pre>\n'
+            cat .build/artifact-digests.json
+            printf '\n</pre>\n'
+          } >> "$GITHUB_STEP_SUMMARY"

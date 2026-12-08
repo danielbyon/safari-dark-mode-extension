@@ -1,0 +1,23 @@
+--- a/darkreader.js
++++ b/darkreader.js
+@@ -9277,7 +9277,8 @@
+     function createOrUpdateDynamicThemeInternal(
+         themeConfig,
+         dynamicThemeFixes,
+-        iframe
++        iframe,
++        disableSitePlugins = false
+     ) {
+         theme = themeConfig;
+         fixes = dynamicThemeFixes;
+@@ -9360,7 +9361,9 @@
+                 return;
+             }
+             ensureInstanceMarker();
+-            disableConflictingPlugins();
++            if (disableSitePlugins) {
++                disableConflictingPlugins();
++            }
+             writeRenderAttribute(
+                 document.documentElement,
+                 "data-darkreader-mode",

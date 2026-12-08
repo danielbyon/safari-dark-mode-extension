@@ -1,0 +1,636 @@
+diff --git a/src/api/index.ts b/src/api/index.ts
+index 5e44f32..5c1ae49 100644
+--- a/src/api/index.ts
++++ b/src/api/index.ts
+@@ -2,13 +2,14 @@ import './chrome';
+ import {DEFAULT_THEME} from '../defaults';
+ import type {Theme, DynamicThemeFix} from '../definitions';
+ import {ThemeEngine} from '../generators/theme-engines';
+-import {createOrUpdateDynamicThemeInternal, refreshCSSOMProbeStyle as refreshProbeStyle, removeDynamicTheme} from '../inject/dynamic-theme';
++import {createOrUpdateDynamicThemeInternal, refreshCSSOMProbeStyle as refreshProbeStyle, refreshStylesheets as refreshManagedStylesheets, removeDynamicTheme, rendererOutputOwnership} from '../inject/dynamic-theme';
+ import {collectCSS} from '../inject/dynamic-theme/css-collection';
+ import {isMatchMediaChangeEventListenerSupported} from '../utils/platform';
+ 
+ import {setFetchMethod as setFetch} from './fetch';
+ 
+ let isDarkReaderEnabled = false;
++export const outputOwnership = rendererOutputOwnership();
+ const isIFrame = (() => {
+     try {
+         return window.self !== window.top;
+@@ -40,6 +41,13 @@ export function refreshCSSOMProbeStyle(source: HTMLStyleElement): void {
+     }
+ }
+ 
++/** Rebuilds managed overrides. Call after awaiting `CSSStyleSheet.replace()`. */
++export function refreshStylesheets(sheets: Iterable<CSSStyleSheet> = []): void {
++    if (isDarkReaderEnabled) {
++        refreshManagedStylesheets(sheets);
++    }
++}
++
+ export function disable(): void {
+     removeDynamicTheme();
+     isDarkReaderEnabled = false;
+diff --git a/src/inject/dynamic-theme/adopted-style-manger.ts b/src/inject/dynamic-theme/adopted-style-manger.ts
+index 281b676..8163176 100644
+--- a/src/inject/dynamic-theme/adopted-style-manger.ts
++++ b/src/inject/dynamic-theme/adopted-style-manger.ts
+@@ -15,6 +15,8 @@ const drSheetCheckResults = new WeakMap<CSSStyleSheet, boolean>();
+ 
+ export interface AdoptedStyleSheetManager {
+     render(theme: Theme, ignoreImageAnalysis: string[]): void;
++    /** Rebuilds overrides for selected adopted sheets from their current rules. */
++    refresh(sheets: CSSStyleSheet[]): void;
+     destroy(): void;
+     watch(callback: (sheets: CSSStyleSheet[]) => void): void;
+ }
+@@ -50,6 +52,8 @@ function isDarkReaderSheet(sheet: CSSStyleSheet): boolean {
+ 
+ export function createAdoptedStyleSheetOverride(node: Document | ShadowRoot): AdoptedStyleSheetManager {
+     let cancelAsyncOperations = false;
++    let currentTheme: Theme | null = null;
++    let currentIgnoredImageAnalysis: string[] = [];
+ 
+     function iterateSourceSheets(iterator: (sheet: CSSStyleSheet) => void) {
+         forEach(getAdoptedSheets(node), (sheet) => {
+@@ -122,6 +126,8 @@ export function createAdoptedStyleSheetOverride(node: Document | ShadowRoot): Ad
+     let sourceDeclarations = new WeakSet<CSSStyleDeclaration>();
+ 
+     function render(theme: Theme, ignoreImageAnalysis: string[]) {
++        currentTheme = theme;
++        currentIgnoredImageAnalysis = ignoreImageAnalysis;
+         clear();
+ 
+         const sheets = getAdoptedSheets(node);
+@@ -168,6 +174,19 @@ export function createAdoptedStyleSheetOverride(node: Document | ShadowRoot): Ad
+         rulesChangeKey = getRulesChangeKey();
+     }
+ 
++    function refresh(sheets: CSSStyleSheet[]) {
++        if (!currentTheme) {
++            return;
++        }
++        const adopted = getAdoptedSheets(node);
++        for (const sheet of adopted) {
++            if ((sheets.length === 0 || sheets.includes(sheet)) && !overrides.has(sheet) && !isDarkReaderSheet(sheet)) {
++                overridesBySource.delete(sheet);
++            }
++        }
++        render(currentTheme, currentIgnoredImageAnalysis);
++    }
++
+     let callbackRequested = false;
+ 
+     function handleArrayChange(callback: (sheets: CSSStyleSheet[]) => void) {
+@@ -223,6 +242,7 @@ export function createAdoptedStyleSheetOverride(node: Document | ShadowRoot): Ad
+ 
+     return {
+         render,
++        refresh,
+         destroy,
+         watch,
+     };
+diff --git a/src/inject/dynamic-theme/index.ts b/src/inject/dynamic-theme/index.ts
+index 28c5863..62ea7af 100644
+--- a/src/inject/dynamic-theme/index.ts
++++ b/src/inject/dynamic-theme/index.ts
+@@ -16,7 +16,7 @@ import type {AdoptedStyleSheetManager} from './adopted-style-manger';
+ import {createAdoptedStyleSheetOverride, canHaveAdoptedStyleSheets} from './adopted-style-manger';
+ import {combineFixes, findRelevantFix} from './fixes';
+ import {getStyleInjectionMode, injectStyleAway, removeStyleContainer} from './injection';
+-import {overrideInlineStyle, getInlineOverrideStyle, watchForInlineStyles, stopWatchingForInlineStyles, restoreInlineChanges, writeRenderAttribute, INLINE_STYLE_SELECTOR} from './inline-style';
++import {overrideInlineStyle, getInlineOverrideStyle, watchForInlineStyles, stopWatchingForInlineStyles, restoreInlineChanges, writeRenderAttribute, ownsRendererOutputAttribute, ownsRendererOutputStyleProperty, clearRendererOutputOwnership, INLINE_STYLE_SELECTOR} from './inline-style';
+ import {changeMetaThemeColorWhenAvailable, restoreMetaThemeColor} from './meta-theme-color';
+ import {modifyBackgroundColor, modifyBorderColor, modifyForegroundColor} from './modify-colors';
+ import {getModifiedUserAgentStyle, getModifiedFallbackStyle, cleanModificationCache, getSelectionColor, setFilterSelectorHandler} from './modify-css';
+@@ -47,6 +47,29 @@ let ignoredInlineSelectors: string[] = [];
+ 
+ let staticStyleMap = new WeakMap<ParentNode, Map<string, HTMLStyleElement>>();
+ const staticStyles = new Set<HTMLStyleElement>();
++const rendererOwnedNodes = new WeakSet<Node>();
++
++/** Identifies output nodes and writes recorded by the renderer. */
++export function isRendererOwnedOutputNode(node: Node): boolean {
++    let current: Node | null = node;
++    while (current) {
++        if (rendererOwnedNodes.has(current) || ownedStyleNodes.has(current)) {
++            return true;
++        }
++        current = current.parentNode ?? (current instanceof ShadowRoot ? current.host : null);
++    }
++    return false;
++}
++
++/** Returns the ownership queries used by the isolated renderer observer. */
++export function rendererOutputOwnership() {
++    return {
++        isOwnedNode: isRendererOwnedOutputNode,
++        ownsAttribute: ownsRendererOutputAttribute,
++        ownsStyleProperty: ownsRendererOutputStyleProperty,
++        clear: clearRendererOutputOwnership,
++    };
++}
+ 
+ function createOrUpdateStyle(className: string, root: ParentNode = document): HTMLStyleElement {
+     let classMap = staticStyleMap.get(root);
+@@ -469,7 +492,7 @@ function createManager(element: StyleElement) {
+         }
+     }
+ 
+-    function update() {
++    function update(forceRebuild = false) {
+         if (styleManagers.get(element) !== manager) {
+             return;
+         }
+@@ -479,7 +502,7 @@ function createManager(element: StyleElement) {
+         }
+         variablesStore.addRulesForMatching(details.rules);
+         variablesStore.matchVariablesAndDependents();
+-        manager.render(theme!, ignoredImageAnalysisSelectors);
++        manager.render(theme!, ignoredImageAnalysisSelectors, forceRebuild ? {force: true} : undefined);
+         if (__TEST__) {
+             document.dispatchEvent(new CustomEvent('__darkreader__test__dynamicUpdateComplete'));
+         }
+@@ -535,6 +558,23 @@ export function refreshCSSOMProbeStyle(source: HTMLStyleElement): void {
+     manager.render(theme, ignoredImageAnalysisSelectors, {rules, snapshot});
+ }
+ 
++/** Rebuilds selected sheets from their current rules. An empty selection rebuilds every managed sheet. */
++export function refreshStylesheets(sheets: Iterable<CSSStyleSheet> = []): void {
++    if (!theme) {
++        return;
++    }
++    const requested = new Set(sheets);
++    const refreshAll = requested.size === 0;
++    styleManagers.forEach((manager, element) => {
++        const source = element.sheet;
++        if (source && (refreshAll || requested.has(source))) {
++            manager.render(theme!, ignoredImageAnalysisSelectors, {force: true});
++        }
++    });
++    const selected = refreshAll ? [] : [...requested];
++    adoptedStyleManagers.forEach((manager) => manager.refresh(selected));
++}
++
+ function onDOMReady() {
+     if (loadingStyles.size === 0) {
+         cleanFallbackStyle();
+@@ -657,6 +697,7 @@ let instanceMarker: HTMLMetaElement | null = null;
+ function ensureInstanceMarker() {
+     if (!instanceMarker) {
+         instanceMarker = document.createElement('meta');
++        rendererOwnedNodes.add(instanceMarker);
+         instanceMarker.name = 'darkreader';
+         instanceMarker.content = INSTANCE_ID;
+         addMetaListener();
+@@ -304,3 +327,4 @@
+     } else {
+         const proxyScript = document.createElement('script');
++        rendererOwnedNodes.add(proxyScript);
+         proxyScript.classList.add('darkreader', 'darkreader--proxy');
+diff --git a/src/inject/dynamic-theme/inline-style.ts b/src/inject/dynamic-theme/inline-style.ts
+index e9fd95a..5bdb01d 100644
+--- a/src/inject/dynamic-theme/inline-style.ts
++++ b/src/inject/dynamic-theme/inline-style.ts
+@@ -435,6 +435,45 @@ let inlineGeneration = 0;
+ const inlineRevisions = new WeakMap<Element, symbol>();
+ const inlineChanges = new Map<Element, Map<string, () => void>>();
+ let createdStyleAttributes = new WeakSet<HTMLElement>();
++const OUTPUT_WRITE_START_EVENT = 'website-renderer-output-write-start';
++const OUTPUT_WRITE_STOP_EVENT = 'website-renderer-output-write-stop';
++let rendererOwnedAttributes = new WeakMap<Element, Set<string>>();
++let rendererOwnedStyleProperties = new WeakMap<HTMLElement, Set<string>>();
++
++function rememberRendererOutput<T extends Element>(registry: WeakMap<T, Set<string>>, element: T, name: string, owned: boolean): void {
++    let names = registry.get(element);
++    if (owned) {
++        if (!names) {
++            names = new Set();
++            registry.set(element, names);
++        }
++        names.add(name);
++    } else if (names) {
++        names.delete(name);
++    }
++}
++
++export function ownsRendererOutputAttribute(element: Element, name: string): boolean {
++    return rendererOwnedAttributes.get(element)?.has(name) === true;
++}
++
++export function ownsRendererOutputStyleProperty(element: HTMLElement, name: string): boolean {
++    return rendererOwnedStyleProperties.get(element)?.has(name) === true;
++}
++
++export function clearRendererOutputOwnership(): void {
++    rendererOwnedAttributes = new WeakMap();
++    rendererOwnedStyleProperties = new WeakMap();
++}
++
++function withRendererOutputWrite<T>(operation: () => T): T {
++    document.dispatchEvent(new CustomEvent(OUTPUT_WRITE_START_EVENT));
++    try {
++        return operation();
++    } finally {
++        document.dispatchEvent(new CustomEvent(OUTPUT_WRITE_STOP_EVENT));
++    }
++}
+ 
+ function writeInlineChange<T>(element: Element, key: string, read: () => T, write: (value: T) => void, value: T, equal: (a: T, b: T) => boolean = Object.is) {
+     if (!element.isConnected) {
+@@ -469,31 +508,42 @@ function restoreInlineChange(element: Element, key: string) {
+ }
+ 
+ export function writeRenderAttribute(element: Element, name: string, value: string): void {
+-    writeInlineChange(element, name, () => element.getAttribute(name), (content) => {
+-        if (content === null) {
+-            element.removeAttribute(name);
+-        } else {
+-            element.setAttribute(name, content);
+-        }
+-    }, value);
++    withRendererOutputWrite(() => {
++        writeInlineChange(element, name, () => element.getAttribute(name), (content) => {
++            if (content === null) {
++                element.removeAttribute(name);
++            } else {
++                element.setAttribute(name, content);
++            }
++        }, value);
++        rememberRendererOutput(rendererOwnedAttributes, element, name, inlineChanges.get(element)?.has(name) === true);
++    });
+ }
+ 
+ function writeRenderProperty(element: HTMLElement, name: string, value: string) {
+-    const style = element.style;
+-    if (!element.hasAttribute('style')) {
+-        createdStyleAttributes.add(element);
+-    }
+-    const read = () => ({value: style.getPropertyValue(name), priority: style.getPropertyPriority(name)});
+-    writeInlineChange(element, name, read, (declaration) => {
+-        if (declaration.value) {
+-            style.setProperty(name, declaration.value, declaration.priority);
+-        } else {
+-            style.removeProperty(name);
+-            if (createdStyleAttributes.has(element) && element.getAttribute('style') === '') {
+-                element.removeAttribute('style');
+-            }
++    withRendererOutputWrite(() => {
++        const style = element.style;
++        if (!element.hasAttribute('style')) {
++            createdStyleAttributes.add(element);
+         }
+-    }, {value, priority: read().priority}, (a, b) => a.value === b.value && a.priority === b.priority);
++        const read = () => ({value: style.getPropertyValue(name), priority: style.getPropertyPriority(name)});
++        writeInlineChange(element, name, read, (declaration) => {
++            if (declaration.value) {
++                style.setProperty(name, declaration.value, declaration.priority);
++            } else {
++                style.removeProperty(name);
++                if (createdStyleAttributes.has(element) && element.getAttribute('style') === '') {
++                    element.removeAttribute('style');
++                }
++            }
++        }, {value, priority: read().priority}, (a, b) => a.value === b.value && a.priority === b.priority);
++        rememberRendererOutput(
++            rendererOwnedStyleProperties,
++            element,
++            name,
++            inlineChanges.get(element)?.has(name) === true,
++        );
++    });
+ }
+ 
+ function restoreDetachedInlineChanges() {
+@@ -516,7 +566,7 @@ function restoreDetachedInlineChanges() {
+ }
+ 
+ export function restoreInlineChanges(): void {
+-    inlineChanges.forEach((changes) => changes.forEach((restore) => restore()));
++    withRendererOutputWrite(() => inlineChanges.forEach((changes) => changes.forEach((restore) => restore())));
+     inlineChanges.clear();
+     createdStyleAttributes = new WeakSet();
+ }
+diff --git a/src/inject/dynamic-theme/style-manager.ts b/src/inject/dynamic-theme/style-manager.ts
+index f2e903a..4fd3fd1 100644
+--- a/src/inject/dynamic-theme/style-manager.ts
++++ b/src/inject/dynamic-theme/style-manager.ts
+@@ -32,8 +32,9 @@ export type StyleElement = HTMLLinkElement | HTMLStyleElement;
+ 
+ export type detailsArgument = {secondRound: boolean};
+ interface CSSOMProbeRefresh {
+-    rules: CSSRuleList;
+-    snapshot: string;
++    rules?: CSSRuleList;
++    snapshot?: string;
++    force?: boolean;
+ }
+ 
+ export interface StyleManager {
+@@ -389,7 +390,7 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
+     let lastProbeSnapshot: string | null = null;
+ 
+     function render(theme: Theme, ignoreImageAnalysis: string[], probe?: CSSOMProbeRefresh) {
+-        if (probe && (!syncStyle || probe.snapshot === lastProbeSnapshot)) {
++        if (probe && !probe.force && (!syncStyle || probe.snapshot === lastProbeSnapshot)) {
+             return;
+         }
+         // A probe refresh uses the checked live rules and skips the import cache.
+@@ -448,7 +449,7 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
+ 
+         function buildOverrides() {
+             // The normal modifier can retain an override after deletion-only edits.
+-            const force = forceRenderStyle || probe != null;
++            const force = forceRenderStyle || probe?.force === true || probe != null;
+             forceRenderStyle = false;
+             sheetModifier.modifySheet({
+                 prepareSheet: prepareOverridesSheet,
+diff --git a/src/inject/dynamic-theme/stylesheet-proxy.ts b/src/inject/dynamic-theme/stylesheet-proxy.ts
+index 7b73b6e..8f718f4 100644
+--- a/src/inject/dynamic-theme/stylesheet-proxy.ts
++++ b/src/inject/dynamic-theme/stylesheet-proxy.ts
+@@ -1,8 +1,50 @@
+ type OverrideFactory<T, P extends keyof T> = (native: T[P] & ((...args: any[]) => any)) => (this: T, ...args: Parameters<typeof native>) => ReturnType<typeof native>;
+ 
++interface AdoptedSheetsProxyLifetime {
++    session: object;
++    active: boolean;
++    notify: (node: Document | ShadowRoot) => void;
++    owners: Set<WeakRef<Document | ShadowRoot>>;
++}
++
+ export function injectProxy(enableStyleSheetsProxy: boolean, enableCustomElementRegistryProxy: boolean): void {
+     const installers: Array<() => void> = [];
+     const cleaners: Array<() => void> = [];
++    const adoptedSheetsSession = {};
++    const adoptedSheetsSessionSources = new Set<CSSStyleSheet[]>();
++    const adoptedSheetsProxyStateKey = Symbol.for('darkreader.adoptedSheetsProxyState');
++    let adoptedSheetsProxyState = (window as any)[adoptedSheetsProxyStateKey] as {
++        lifetimes: WeakMap<CSSStyleSheet[], AdoptedSheetsProxyLifetime>;
++        sourceByProxy: WeakMap<CSSStyleSheet[], CSSStyleSheet[]>;
++        proxiesBySource: WeakMap<CSSStyleSheet[], CSSStyleSheet[]>;
++    } | undefined;
++    if (!adoptedSheetsProxyState) {
++        adoptedSheetsProxyState = {
++            lifetimes: new WeakMap(),
++            sourceByProxy: new WeakMap(),
++            proxiesBySource: new WeakMap(),
++        };
++        Object.defineProperty(window, adoptedSheetsProxyStateKey, {value: adoptedSheetsProxyState});
++    }
++    const adoptedSheetsProxyLifetimes = adoptedSheetsProxyState.lifetimes;
++    const adoptedSheetsProxySourceByProxy = adoptedSheetsProxyState.sourceByProxy;
++    const adoptedSheetsSourceProxies = adoptedSheetsProxyState.proxiesBySource;
++
++    function notifyAdoptedSheetsProxy(source: CSSStyleSheet[]): void {
++        const lifetime = adoptedSheetsProxyLifetimes.get(source);
++        if (!lifetime?.active) {
++            return;
++        }
++        for (const owner of lifetime.owners) {
++            const node = owner.deref();
++            if (node) {
++                lifetime.notify(node);
++            } else {
++                lifetime.owners.delete(owner);
++            }
++        }
++    }
++
+     let active = true;
+ 
+     function cleanUp() {
+@@ -10,6 +52,14 @@ export function injectProxy(enableStyleSheetsProxy: boolean, enableCustomElement
+             return;
+         }
+         active = false;
++        for (const source of adoptedSheetsSessionSources) {
++            const lifetime = adoptedSheetsProxyLifetimes.get(source);
++            if (lifetime?.session === adoptedSheetsSession) {
++                lifetime.active = false;
++                adoptedSheetsProxyLifetimes.delete(source);
++            }
++        }
++        adoptedSheetsSessionSources.clear();
+         for (const clean of cleaners.splice(0)) {
+             try {
+                 clean();
+@@ -72,7 +122,9 @@ export function injectProxy(enableStyleSheetsProxy: boolean, enableCustomElement
+ 
+     function readListMember(list: object, property: PropertyKey, receiver: object) {
+         const value = Reflect.get(list, property);
+-        if (active || typeof value !== 'function') {
++        const source = adoptedSheetsProxySourceByProxy.get(receiver as CSSStyleSheet[]);
++        const retainedProxyActive = source ? adoptedSheetsProxyLifetimes.get(source)?.active === true : false;
++        if (active || retainedProxyActive || typeof value !== 'function') {
+             return value;
+         }
+         return function (this: object, ...args: any[]) {
+@@ -108,31 +160,17 @@ export function injectProxy(enableStyleSheetsProxy: boolean, enableCustomElement
+         });
+     }
+ 
+-    function reportSheetChange(sheet: CSSStyleSheet) {
++    function reportSheetChange(sheet: CSSStyleSheet, forceRebuild = false) {
+         if (active && sheet.ownerNode && !isDRSheet(sheet)) {
+-            sheet.ownerNode.dispatchEvent(updateSheetEvent);
++            const event = forceRebuild ?
++                new CustomEvent('__darkreader__updateSheet', {detail: {forceRebuild: true}}) : updateSheetEvent;
++            sheet.ownerNode.dispatchEvent(event);
+         }
+         if (adoptedSheetOwners.has(sheet)) {
+             onAdoptedSheetChange(sheet);
+         }
+     }
+ 
+-    function reportSheetChangeAsync(sheet: CSSStyleSheet, promise: Promise<any>) {
+-        const {ownerNode} = sheet;
+-        if (ownerNode && !isDRSheet(sheet) && promise && promise instanceof Promise) {
+-            promise.then(() => {
+-                if (active) {
+-                    ownerNode.dispatchEvent(updateSheetEvent);
+-                }
+-            }, () => {});
+-        }
+-        if (adoptedSheetOwners.has(sheet)) {
+-            if (promise && promise instanceof Promise) {
+-                promise.then(() => onAdoptedSheetChange(sheet), () => {});
+-            }
+-        }
+-    }
+-
+     override(CSSStyleSheet, 'addRule', (native) => function (selector?: string, style?: string, index?: number) {
+         const returnValue = native.call(this, selector, style, index);
+         reportSheetChange(this);
+@@ -147,25 +185,53 @@ export function injectProxy(enableStyleSheetsProxy: boolean, enableCustomElement
+ 
+     override(CSSStyleSheet, 'deleteRule', (native) => function (index: number) {
+         native.call(this, index);
+-        reportSheetChange(this);
++        reportSheetChange(this, true);
+     });
+ 
+     override(CSSStyleSheet, 'removeRule', (native) => function (index?: number) {
+         native.call(this, index);
+-        reportSheetChange(this);
+-    });
+-
+-    override(CSSStyleSheet, 'replace', (native) => function (cssText: string) {
+-        const returnValue = native.call(this, cssText);
+-        reportSheetChangeAsync(this, returnValue);
+-        return returnValue;
++        reportSheetChange(this, true);
+     });
++
++    override(CSSStyleSheet, 'replace', (native) => function (...args: any[]) {
++        const sheet = this;
++        const replacement = native.apply(this, args);
++        return replacement.then((value: CSSStyleSheet) => {
++            if (active) {
++                try {
++                    reportSheetChange(sheet, true);
++                } catch {
++                    // Renderer notification failures must not reject a successful page operation.
++                }
++            }
++            return value;
++        }, (reason: unknown) => {
++            throw reason;
++        });
++    });
+ 
+     override(CSSStyleSheet, 'replaceSync', (native) => function (cssText: string) {
+         native.call(this, cssText);
+-        reportSheetChange(this);
++        reportSheetChange(this, true);
+     });
+ 
++    if (typeof CSSGroupingRule !== 'undefined') {
++        override(CSSGroupingRule, 'insertRule', (native) => function (...args: any[]) {
++            const result = native.apply(this, args);
++            if (this.parentStyleSheet) {
++                reportSheetChange(this.parentStyleSheet);
++            }
++            return result;
++        });
++        override(CSSGroupingRule, 'deleteRule', (native) => function (...args: any[]) {
++            const result = native.apply(this, args);
++            if (this.parentStyleSheet) {
++                reportSheetChange(this.parentStyleSheet, true);
++            }
++            return result;
++        });
++    }
++
+     override(Element, 'attachShadow', (native) => function (options: any) {
+         this.dispatchEvent(shadowDomAttachingEvent);
+         return native.call(this, options);
+@@ -315,8 +364,6 @@ export function injectProxy(enableStyleSheetsProxy: boolean, enableCustomElement
+         });
+     }
+ 
+-    const adoptedSheetsSourceProxies = new WeakMap<CSSStyleSheet[], CSSStyleSheet[]>();
+-    const adoptedSheetsProxySources = new WeakMap<CSSStyleSheet[], CSSStyleSheet[]>();
+     const adoptedSheetsChangeEvent = new CustomEvent('__darkreader__adoptedStyleSheetsChange');
+     const adoptedSheetOverrideCache = new WeakSet<CSSStyleSheet>();
+     const adoptedSheetsSnapshots = new WeakMap<Document | ShadowRoot, CSSStyleSheet[]>();
+@@ -364,26 +411,40 @@ export function injectProxy(enableStyleSheetsProxy: boolean, enableCustomElement
+     };
+ 
+     const proxyAdoptedSheetsArray = (node: Document | ShadowRoot, source: CSSStyleSheet[]) => {
+-        if (adoptedSheetsProxySources.has(source)) {
++        if (adoptedSheetsProxySourceByProxy.has(source)) {
+             return source;
+         }
++        let lifetime = adoptedSheetsProxyLifetimes.get(source);
++        if (!lifetime || lifetime.session !== adoptedSheetsSession) {
++            lifetime = {session: adoptedSheetsSession, active: true, notify: onAdoptedSheetsChange, owners: new Set()};
++            adoptedSheetsProxyLifetimes.set(source, lifetime);
++        }
++        lifetime.active = true;
++        adoptedSheetsSessionSources.add(source);
++        if (![...lifetime.owners].some((owner) => owner.deref() === node)) {
++            lifetime.owners.add(new WeakRef(node));
++        }
+         if (adoptedSheetsSourceProxies.has(source)) {
+             return adoptedSheetsSourceProxies.get(source)!;
+         }
+         const proxy = new Proxy(source, {
+             deleteProperty(target, property) {
+-                return Reflect.deleteProperty(target, property);
++                const result = Reflect.deleteProperty(target, property);
++                if (result) {
++                    notifyAdoptedSheetsProxy(source);
++                }
++                return result;
+             },
+-            set(target, property, value, receiver) {
+-                const result = Reflect.set(target, property, value, receiver);
+-                if (result && property === 'length') {
+-                    onAdoptedSheetsChange(node);
++            set(target, property, value) {
++                const result = Reflect.set(target, property, value, target);
++                if (result) {
++                    notifyAdoptedSheetsProxy(source);
+                 }
+                 return result;
+             },
+         });
+         adoptedSheetsSourceProxies.set(source, proxy);
+-        adoptedSheetsProxySources.set(proxy, source);
++        adoptedSheetsProxySourceByProxy.set(proxy, source);
+         return proxy;
+     };
+ 
+@@ -394,8 +455,8 @@ export function injectProxy(enableStyleSheetsProxy: boolean, enableCustomElement
+                 return proxyAdoptedSheetsArray(this, source);
+             },
+             set: (native) => function (source) {
+-                if (adoptedSheetsProxySources.has(source)) {
+-                    source = adoptedSheetsProxySources.get(source);
++                if (adoptedSheetsProxySourceByProxy.has(source)) {
++                    source = adoptedSheetsProxySourceByProxy.get(source)!;
+                 }
+                 native.call(this, source);
+                 onAdoptedSheetsChange(this);
+diff --git a/src/inject/dynamic-theme/watch/sheet-changes.ts b/src/inject/dynamic-theme/watch/sheet-changes.ts
+index da346bf..ec59af6 100644
+--- a/src/inject/dynamic-theme/watch/sheet-changes.ts
++++ b/src/inject/dynamic-theme/watch/sheet-changes.ts
+@@ -11,7 +11,7 @@ document.addEventListener('__darkreader__inlineScriptsAllowed', () => canUseShee
+ export function createSheetWatcher(
+     element: HTMLLinkElement | HTMLStyleElement,
+     safeGetSheetRules: () => CSSRuleList | null,
+-    callback: () => void,
++    callback: (forceRebuild?: boolean) => void,
+     isCancelled: () => boolean,
+ ): SheetWatcher {
+     let rafSheetWatcher: SheetWatcher | null = null;
+@@ -27,20 +27,24 @@ export function createSheetWatcher(
+     }
+ 
+     let areSheetChangesPending = false;
++    let forceRebuildPending = false;
+ 
+-    function onSheetChange() {
++    function onSheetChange(event: Event) {
+         canUseSheetProxy = true;
+         rafSheetWatcher?.stop();
++        forceRebuildPending ||= (event as CustomEvent<{forceRebuild?: boolean}>).detail?.forceRebuild === true;
+         if (areSheetChangesPending) {
+             return;
+         }
+ 
+         function handleSheetChanges() {
+             areSheetChangesPending = false;
++            const forceRebuild = forceRebuildPending;
++            forceRebuildPending = false;
+             if (isCancelled()) {
+                 return;
+             }
+-            callback();
++            callback(forceRebuild);
+         }
+ 
+         areSheetChangesPending = true;
