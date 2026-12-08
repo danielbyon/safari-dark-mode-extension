@@ -890,6 +890,74 @@ test("applied effects schedule the authority deadline verified after application
     receiver.disconnect();
 });
 
+test("finite deadlines reschedule capped early wakes without retiring current work", async () => {
+    const maximumTimerDelay = 2_147_483_647;
+    let time = 100;
+    const validUntil = time + maximumTimerDelay + 900;
+    const alarms = [];
+    const appearance = appearanceSource("light");
+    let releases = 0;
+    let resourceSignal;
+    const receiver = new DocumentReceiver(
+        id,
+        () => ({
+            ...local,
+            nativeAppearance: "light",
+            access: { status: "valid", evidence: { validity: { kind: "finite", validUntil } } },
+        }),
+        () => time,
+        () => ({ refresh() {}, dispose() { releases += 1; } }),
+        (delay, wake, signal) => alarms.push({
+            delay: Math.min(maximumTimerDelay, Math.max(0, delay)),
+            wake,
+            signal,
+        }),
+        { appearance },
+    );
+
+    try {
+        assert.equal(receiver.deliver({
+            recipient: id,
+            revision: 4,
+            generation: 1,
+            topDocument: "first",
+            navigation: 1,
+            policy: shared,
+        }), true);
+        const observationSignal = [...appearance.subscriptions][0].signal;
+        const pendingRead = receiver.readResource("https://cdn.example.com/theme.css", () => true, (_url, signal) => {
+            resourceSignal = signal;
+            return new Promise((resolve) => signal.addEventListener("abort", () => resolve({ value: "late" }), {
+                once: true,
+            }));
+        });
+        assert.equal(alarms.length, 1);
+        assert.equal(alarms[0].delay, maximumTimerDelay);
+
+        time += maximumTimerDelay;
+        alarms[0].wake();
+
+        assert.equal(alarms.length, 2);
+        assert.equal(alarms[1].delay, 900);
+        assert.equal(alarms[0].signal.aborted, true);
+        assert.equal(observationSignal.aborted, false);
+        assert.equal(resourceSignal.aborted, false);
+        assert.equal(releases, 0);
+        assert.equal(appearance.subscriptions.size, 1);
+
+        time = validUntil;
+        alarms[1].wake();
+
+        assert.equal(releases, 1);
+        assert.equal(observationSignal.aborted, true);
+        assert.equal(resourceSignal.aborted, true);
+        assert.equal(appearance.subscriptions.size, 0);
+        assert.equal(await pendingRead, undefined);
+    } finally {
+        receiver.disconnect();
+    }
+});
+
 test("a resource read retires its effect after renderer configuration changes", async () => {
     let rendererConfiguration = "first";
     let activeEffect = false;

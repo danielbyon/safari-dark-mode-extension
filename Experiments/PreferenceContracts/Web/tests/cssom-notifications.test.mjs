@@ -134,7 +134,9 @@ function cssomFixture() {
             return this.currentAdoptedStyleSheets;
         }
         set adoptedStyleSheets(sheets) {
-            this.currentAdoptedStyleSheets = [...sheets];
+            const current = this.currentAdoptedStyleSheets;
+            current.length = 0;
+            for (let index = 0; index < sheets.length; index++) current[index] = sheets[index];
         }
     }
     const view = { CSSStyleSheet, CSSGroupingRule, CSSStyleDeclaration, CSSStyleRule, Document, Array };
@@ -232,6 +234,7 @@ test("adopting an existing website sheet requests reevaluation and filters rende
     const fixture = cssomFixture();
     const rendererAdoptedSheet = new fixture.CSSStyleSheet(null);
     const websiteAdoptedSheet = new fixture.CSSStyleSheet(null);
+    const retainedList = fixture.document.adoptedStyleSheets;
     let notices = 0;
     const stop = observeCSSOM(
         fixture.document,
@@ -241,6 +244,7 @@ test("adopting an existing website sheet requests reevaluation and filters rende
     );
     fixture.document.adoptedStyleSheets = [...fixture.document.adoptedStyleSheets, rendererAdoptedSheet];
     await Promise.resolve();
+    assert.equal(fixture.document.adoptedStyleSheets, retainedList);
     assert.equal(notices, 0);
     fixture.document.adoptedStyleSheets = [...fixture.document.adoptedStyleSheets, websiteAdoptedSheet];
     await Promise.resolve();
@@ -466,6 +470,32 @@ test("cross-world stylesheet addresses resolve against current document and open
         hostPath: pathTo(document, host),
         adoptedIndex: 1,
     }), undefined);
+
+    const nestedHost = append(shadow, element("article"));
+    const nestedShadow = {
+        nodeType: 11,
+        mode: "open",
+        host: nestedHost,
+        ownerDocument: document,
+        childNodes: [],
+        querySelectorAll(selector) {
+            const all = elements(this);
+            return selector === "style,link" ? all.filter((node) => node.localName === "style" || node.localName === "link") : all;
+        },
+    };
+    nestedHost.shadowRoot = nestedShadow;
+    const nestedStyle = append(nestedShadow, element("style"));
+    const nestedSheet = {};
+    nestedStyle.sheet = nestedSheet;
+    const nestedAddress = {
+        root: "shadow",
+        rootPath: [pathTo(document, host), pathTo(shadow, nestedHost)],
+    };
+    assert.equal(resolveOpenShadowRoot(document, nestedAddress), nestedShadow);
+    assert.equal(resolveStylesheetAddress(document, {
+        ...nestedAddress,
+        ownerPath: pathTo(nestedShadow, nestedStyle),
+    }), nestedSheet);
 });
 
 test("renderer CSSOM writes do not feed back into website refresh", () => {

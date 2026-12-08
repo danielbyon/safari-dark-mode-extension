@@ -35,8 +35,8 @@ try {
     if (control.stdout) process.stdout.write(control.stdout);
     if (control.stderr) process.stderr.write(control.stderr);
     if (control.error) throw control.error;
-    const reportedFailure = /(?:control failed:|results did not meet|Timed out waiting)/i.test(control.stdout ?? "");
-    if (control.status !== 0 || reportedFailure) {
+    const reportedSuccess = /Strict-CSP WKWebView receiver and renderer control passed/.test(control.stdout ?? "");
+    if (control.status !== 0 || !reportedSuccess) {
         process.exitCode = control.status && control.status !== 0 ? control.status : 1;
     }
 } finally {

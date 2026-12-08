@@ -16,7 +16,9 @@ function websiteState(document) {
         siteSheetPresent: Boolean(siteSheet),
         siteSheetEnabled: siteSheet ? !siteSheet.disabled : false,
         siteRules: siteSheet ? Array.from(siteSheet.cssRules, (rule) => rule.cssText) : [],
+        adoptedSheetCount: adopted.length,
         adoptedRules: adopted.flatMap((sheet) => Array.from(sheet.cssRules, (rule) => rule.cssText)),
+        pageAdoptedSample: document.documentElement?.getAttribute("data-strict-csp-page-sample") ?? "",
         pageScriptBlocked: document.body?.dataset.inlinePageRan !== "true",
         csp: document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.content ?? "",
     };
@@ -51,6 +53,7 @@ export async function start() {
         }
 
         const outputOwnership = api.outputOwnership;
+        const initialAdoptedSheetCount = Array.from(document.adoptedStyleSheets ?? []).length;
         const refreshListeners = new Set();
         let activeEffect;
         let refreshSequence = 0;
@@ -58,7 +61,9 @@ export async function start() {
         let ordinaryCSSUpdated = false;
         let adoptedListCSSUpdated = false;
         let adoptedRuleCSSUpdated = false;
+        let adoptedLengthRemovalUpdated = false;
         let previousAdoptedRendererColor = "";
+        let previousAdoptedLengthCSS = "";
         let authority = {
             grant: "granted",
             paused: false,
@@ -117,12 +122,21 @@ export async function start() {
                         };
                         if (change.sequence === 1) ordinaryCSSUpdated = css !== initialCSS;
                         if (change.sequence === 2) {
-                            adoptedListCSSUpdated = adoptedRendererColor !== adoptedWebsiteColor;
+                            adoptedListCSSUpdated = change.site.adoptedSheetCount > initialAdoptedSheetCount;
                             previousAdoptedRendererColor = adoptedRendererColor;
                         }
                         if (change.sequence === 3) {
-                            adoptedRuleCSSUpdated = adoptedRendererColor !== adoptedWebsiteColor &&
+                            adoptedRuleCSSUpdated = change.selectedAdoptedSheet &&
+                                adoptedRendererColor !== adoptedWebsiteColor &&
                                 adoptedRendererColor !== previousAdoptedRendererColor;
+                        }
+                        if (change.sequence === 4) {
+                            previousAdoptedLengthCSS = css;
+                        }
+                        if (change.sequence === 6) {
+                            adoptedLengthRemovalUpdated = css !== previousAdoptedLengthCSS &&
+                                change.site.adoptedRules.some((rule) => rule.includes(".adopted-target")) &&
+                                !change.site.adoptedRules.some((rule) => rule.includes(".adopted-extra"));
                         }
                         for (const listener of refreshListeners) listener(change);
                     } catch (error) {
@@ -176,7 +190,7 @@ export async function start() {
                 activeRendererEnabled: change.rendererEnabled,
                 site: change.site,
             });
-            if (change.sequence !== 3) return;
+            if (change.sequence !== 6) return;
 
             activeAuthorized = false;
             activeReceiver.disconnect();
@@ -210,6 +224,7 @@ export async function start() {
                 ordinaryCSSUpdated,
                 adoptedListCSSUpdated,
                 adoptedRuleCSSUpdated,
+                adoptedLengthRemovalUpdated,
                 rendererDisabledAfterDispose,
                 preservedDecisionAccepted,
                 preservedAppearance: finalAppearance,

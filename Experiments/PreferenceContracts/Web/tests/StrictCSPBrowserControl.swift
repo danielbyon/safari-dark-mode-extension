@@ -7,6 +7,9 @@ final class StrictCSPBrowserControl: NSObject, WKScriptMessageHandler {
     private var finished = false
     private var initialCSS: String?
     private var adoptedRenderedColor: String?
+    private var pendingPageEvaluations = 0
+    private var pendingRefreshFailure: (String, Int32)?
+    private var pageEvaluationResult: String?
 
     func run(rendererPath: String, integrationPath: String, bridgePath: String) throws {
         let renderer = try String(contentsOfFile: rendererPath, encoding: .utf8)
@@ -29,6 +32,7 @@ final class StrictCSPBrowserControl: NSObject, WKScriptMessageHandler {
         </style>
         </head><body><div class="ordinary-target">Ordinary stylesheet target</div>
         <div class="adopted-target">Adopted stylesheet target</div>
+        <div class="adopted-extra">Additional adopted stylesheet target</div>
         <script>document.body.dataset.inlinePageRan = "true";</script>
         </body></html>
         """.write(to: htmlURL, atomically: true, encoding: .utf8)
@@ -109,6 +113,9 @@ final class StrictCSPBrowserControl: NSObject, WKScriptMessageHandler {
     }
 
     private func handleRefresh(_ result: [String: Any]) {
+        if pendingRefreshFailure != nil {
+            return
+        }
         guard let sequence = result["sequence"] as? Int,
               let css = result["generatedCSS"] as? String,
               result["activeAppearance"] as? String == "dark",
@@ -118,6 +125,10 @@ final class StrictCSPBrowserControl: NSObject, WKScriptMessageHandler {
             finish("The receiver did not refresh and sample the active page appearance: \(result)", code: 1)
             return
         }
+        let adoptedSheetCount = site["adoptedSheetCount"] as? Int ?? -1
+        let adoptedRules = site["adoptedRules"] as? [String] ?? []
+        let pageAdoptedSample = site["pageAdoptedSample"] as? String ?? "missing"
+        print("Strict-CSP refresh \(sequence): renderer selection=\(result["sheetCount"] ?? "missing"), adopted sheets=\(adoptedSheetCount), rules=\(adoptedRules.joined(separator: " | ")), page sample=\(pageAdoptedSample)")
         switch sequence {
         case 1:
             let sheetCount = result["sheetCount"] as? Int ?? -1
@@ -135,30 +146,25 @@ final class StrictCSPBrowserControl: NSObject, WKScriptMessageHandler {
             }
             evaluatePage("""
             (() => {
-            const sheet = new CSSStyleSheet();
-            sheet.replaceSync(".adopted-target { color: rgb(10, 20, 30); background-color: rgb(250, 250, 250); }");
-            document.adoptedStyleSheets.push(sheet);
+            const adopted = document.adoptedStyleSheets;
+            window.__strictCSPBaseAdoptedLength = adopted.length;
+            window.__strictCSCRetainedAdoptedList = adopted;
+            window.__strictCSPAdoptedTargetSheet = new CSSStyleSheet();
+            document.adoptedStyleSheets = [...adopted, window.__strictCSPAdoptedTargetSheet];
             })();
             """)
         case 2:
-            let sheetCount = result["sheetCount"] as? Int ?? -1
-            let websiteColor = result["adoptedWebsiteColor"] as? String ?? "missing"
-            let rendererColor = result["adoptedRendererColor"] as? String ?? "missing"
-            let adoptedRules = site["adoptedRules"] as? [String] ?? []
-            let rulePresent = adoptedRules.contains(where: { $0.contains(".adopted-target") })
-            guard result["sheetCount"] as? Int == 0,
-                  rendererColor != websiteColor,
-                  rulePresent else {
-                finish("The adopted-sheet list edit did not refresh renderer output (sequence=\(sequence), sheetCount=\(sheetCount), websiteColor=\(websiteColor), rendererColor=\(rendererColor), rulePresent=\(rulePresent))", code: 1)
-                return
-            }
-            adoptedRenderedColor = rendererColor
+            adoptedRenderedColor = result["adoptedRendererColor"] as? String ?? "missing"
             evaluatePage("""
             (() => {
-            const sheet = Array.from(document.adoptedStyleSheets).find((candidate) =>
-              Array.from(candidate.cssRules).some((rule) => rule.cssText.includes(".adopted-target"))
-            );
-            sheet.insertRule(".adopted-target { color: rgb(220, 40, 20); }", sheet.cssRules.length);
+            window.__strictCSPAdoptedTargetSheet.replaceSync(".adopted-target { color: rgb(10, 20, 30); background-color: rgb(250, 250, 250); }");
+            const sample = JSON.stringify({
+                adoptedCount: document.adoptedStyleSheets.length,
+                targetRules: Array.from(window.__strictCSPAdoptedTargetSheet.cssRules, (rule) => rule.cssText),
+                targetColor: getComputedStyle(document.querySelector(".adopted-target")).color,
+            });
+            document.documentElement.setAttribute("data-strict-csp-page-sample", sample);
+            return sample;
             })();
             """)
         case 3:
@@ -170,7 +176,60 @@ final class StrictCSPBrowserControl: NSObject, WKScriptMessageHandler {
                   selectedAdoptedSheet,
                   rendererColor != websiteColor,
                   rendererColor != adoptedRenderedColor else {
-                finish("The adopted-sheet rule edit did not refresh selected output (sequence=\(sequence), sheetCount=\(sheetCount), selected=\(selectedAdoptedSheet), websiteColor=\(websiteColor), rendererColor=\(rendererColor), previousColor=\(adoptedRenderedColor ?? "missing"))", code: 1)
+                let message = "The adopted-sheet rule edit did not refresh selected output (sequence=\(sequence), sheetCount=\(sheetCount), selected=\(selectedAdoptedSheet), websiteColor=\(websiteColor), rendererColor=\(rendererColor), previousColor=\(adoptedRenderedColor ?? "missing"), pageSample=\(pageEvaluationResult ?? "missing"))"
+                if pendingPageEvaluations > 0 {
+                    pendingRefreshFailure = (message, 1)
+                } else {
+                    finish(message, code: 1)
+                }
+                return
+            }
+            evaluatePage("""
+            const extraSheet = new CSSStyleSheet();
+            window.__strictCSPExtraAdoptedSheet = extraSheet;
+            document.adoptedStyleSheets = [...document.adoptedStyleSheets, extraSheet];
+            """)
+        case 4:
+            let sheetCount = result["sheetCount"] as? Int ?? -1
+            let adoptedRules = site["adoptedRules"] as? [String] ?? []
+            let hasTargetRule = adoptedRules.contains(where: { $0.contains(".adopted-target") })
+            let hasExtraRule = adoptedRules.contains(where: { $0.contains(".adopted-extra") })
+            guard result["sheetCount"] as? Int == 0,
+                  hasTargetRule,
+                  !hasExtraRule else {
+                finish("The second adopted-sheet index write did not refresh the receiver (sequence=\(sequence), sheetCount=\(sheetCount), targetRule=\(hasTargetRule), extraRule=\(hasExtraRule))", code: 1)
+                return
+            }
+            evaluatePage("""
+            window.__strictCSPExtraAdoptedSheet.replaceSync(".adopted-extra { color: rgb(60, 70, 80); }");
+            """)
+        case 5:
+            let sheetCount = result["sheetCount"] as? Int ?? -1
+            let selectedAdoptedSheet = result["selectedAdoptedSheet"] as? Bool ?? false
+            let adoptedRules = site["adoptedRules"] as? [String] ?? []
+            let hasExtraRule = adoptedRules.contains(where: { $0.contains(".adopted-extra") })
+            guard result["sheetCount"] as? Int == 1,
+                  selectedAdoptedSheet,
+                  hasExtraRule else {
+                finish("The second adopted sheet was not observed after attachment (sequence=\(sequence), sheetCount=\(sheetCount), selected=\(selectedAdoptedSheet), extraRule=\(hasExtraRule))", code: 1)
+                return
+            }
+            evaluatePage("""
+            document.adoptedStyleSheets = Array.from(document.adoptedStyleSheets)
+                .slice(0, window.__strictCSPBaseAdoptedLength + 1);
+            """)
+        case 6:
+            let sheetCount = result["sheetCount"] as? Int ?? -1
+            let websiteColor = result["adoptedWebsiteColor"] as? String ?? "missing"
+            let rendererColor = result["adoptedRendererColor"] as? String ?? "missing"
+            let adoptedRules = site["adoptedRules"] as? [String] ?? []
+            let hasTargetRule = adoptedRules.contains(where: { $0.contains(".adopted-target") })
+            let extraRuleRemoved = !adoptedRules.contains(where: { $0.contains(".adopted-extra") })
+            guard result["sheetCount"] as? Int == 0,
+                  rendererColor != websiteColor,
+                  hasTargetRule,
+                  extraRuleRemoved else {
+                finish("The adopted-list length write did not refresh renderer output (sequence=\(sequence), sheetCount=\(sheetCount), websiteColor=\(websiteColor), rendererColor=\(rendererColor), targetRule=\(hasTargetRule), extraRuleRemoved=\(extraRuleRemoved))", code: 1)
                 return
             }
         default:
@@ -179,6 +238,9 @@ final class StrictCSPBrowserControl: NSObject, WKScriptMessageHandler {
     }
 
     private func handleCompletion(_ result: [String: Any]) {
+        if pendingRefreshFailure != nil {
+            return
+        }
         guard result["initialAppearance"] as? String == "light",
               result["activeAppearance"] as? String == "dark",
               result["activeRendererEnabled"] as? Bool == true,
@@ -186,6 +248,7 @@ final class StrictCSPBrowserControl: NSObject, WKScriptMessageHandler {
               result["ordinaryCSSUpdated"] as? Bool == true,
               result["adoptedListCSSUpdated"] as? Bool == true,
               result["adoptedRuleCSSUpdated"] as? Bool == true,
+              result["adoptedLengthRemovalUpdated"] as? Bool == true,
               result["rendererDisabledAfterDispose"] as? Bool == true,
               result["preservedDecisionAccepted"] as? Bool == true,
               result["preservedAppearance"] as? String == "dark",
@@ -206,10 +269,21 @@ final class StrictCSPBrowserControl: NSObject, WKScriptMessageHandler {
     }
 
     private func evaluatePage(_ source: String) {
+        pendingPageEvaluations += 1
         webView.evaluateJavaScript(source, in: nil, in: .page) { [weak self] result in
             guard let self else { return }
-            if case let .failure(error) = result {
+            self.pendingPageEvaluations -= 1
+            switch result {
+            case .failure(let error):
                 self.finish("Strict-CSP page mutation failed: \(error)", code: 1)
+            case .success(let value):
+                print("Strict-CSP page evaluation returned: \(String(describing: value))")
+                if let sample = value as? String {
+                    self.pageEvaluationResult = sample
+                }
+                if self.pendingPageEvaluations == 0, let (message, code) = self.pendingRefreshFailure {
+                    self.finish(message, code: code)
+                }
             }
         }
     }

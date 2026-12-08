@@ -277,7 +277,10 @@ test("CSSOM notices cover adopted-list edits, open shadow roots, output suppress
                 return this._adoptedStyleSheets ?? adopted;
             },
             set(value) {
-                this._adoptedStyleSheets = value;
+                const current = this._adoptedStyleSheets ?? adopted;
+                current.length = 0;
+                for (let index = 0; index < value.length; index++) current[index] = value[index];
+                this._adoptedStyleSheets = current;
             },
         });
         originalDescriptors = {
@@ -311,10 +314,17 @@ test("CSSOM notices cover adopted-list edits, open shadow roots, output suppress
     const secondStyle = document.createElement("style");
     document.head.append(secondStyle);
     const secondSheet = secondStyle.sheet;
+    const retainedBeforeAssignment = document.adoptedStyleSheets;
     document.adoptedStyleSheets = new window.Array(siteSheet, secondSheet);
     const retainedList = document.adoptedStyleSheets;
+    assert.equal(retainedList, retainedBeforeAssignment);
+    assert.equal(Array.isArray(retainedList), true);
     retainedList.reverse();
     assert.equal(cssomEvents.length, 3);
+    retainedList[0] = siteSheet;
+    assert.equal(cssomEvents.length, 4);
+    retainedList.length = 1;
+    assert.equal(cssomEvents.length, 5);
 
     const host = document.createElement("div");
     document.body.append(host);
@@ -329,13 +339,24 @@ test("CSSOM notices cover adopted-list edits, open shadow roots, output suppress
     assert.equal(cssomEvents.at(-1).address.root, "shadow");
     assert.ok(Array.isArray(cssomEvents.at(-1).address.hostPath));
 
+    const nestedHost = document.createElement("section");
+    shadow.append(nestedHost);
+    const nestedShadow = nestedHost.attachShadow({mode: "open"});
+    const nestedHostPath = Array.prototype.indexOf.call(shadow.childNodes, nestedHost);
+    assert.deepEqual(shadowAddresses.at(-1).rootPath, [shadowAddresses[0].hostPath, [nestedHostPath]]);
+    const nestedStyle = document.createElement("style");
+    nestedShadow.append(nestedStyle);
+    nestedStyle.sheet.insertRule("p { color: purple; }");
+    assert.deepEqual(cssomEvents.at(-1).address.rootPath, shadowAddresses.at(-1).rootPath);
+    assert.ok(Array.isArray(cssomEvents.at(-1).address.ownerPath));
+
     const eventCountBeforeRetirement = cssomEvents.length;
     document.dispatchEvent(new window.Event(stopEvent));
     assert.deepEqual(Object.getOwnPropertyDescriptor(window.CSSStyleSheet.prototype, "insertRule"), originalDescriptors.insertRule);
     assert.deepEqual(Object.getOwnPropertyDescriptor(window.Array.prototype, "reverse"), originalDescriptors.arrayReverse);
     assert.deepEqual(Object.getOwnPropertyDescriptor(window.Element.prototype, "attachShadow"), originalDescriptors.attachShadow);
     assert.deepEqual(Object.getOwnPropertyDescriptor(window.Document.prototype, "adoptedStyleSheets"), originalDescriptors.adoption);
-    retainedList.push(siteSheet);
+    retainedList.push(secondSheet);
     assert.equal(cssomEvents.length, eventCountBeforeRetirement);
 
     await installBridgeScript();

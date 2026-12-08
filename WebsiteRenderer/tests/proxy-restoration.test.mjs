@@ -358,6 +358,27 @@ test("a retained adopted stylesheet list stays identical and observed after reac
     `), "true,true,true,true");
 });
 
+test("the adopted-list proxy reports indexed and length writes only while active", () => {
+    const run = page();
+    assert.equal(run(`
+        (() => {
+        let changes = 0;
+        document.addEventListener("__darkreader__adoptedStyleSheetsChange", () => changes++);
+        injectProxy(true, true);
+        const retained = doc.adoptedStyleSheets;
+        const sameReference = doc.adoptedStyleSheets === retained;
+        retained[0] = new CSSStyleSheet();
+        const afterIndexWrite = changes;
+        retained.length = 0;
+        const afterLengthWrite = changes;
+        disable();
+        const beforeRetiredWrite = changes;
+        retained[0] = new CSSStyleSheet();
+        return [sameReference, afterIndexWrite, afterLengthWrite, changes === beforeRetiredWrite].join(",");
+        })();
+    `), "true,1,2,true");
+});
+
 test("a retired blob check releases its waiters and the next proxy can check again", async () => {
     const begin = bundle.indexOf("    let isBlobURLSupported");
     const finish = bundle.indexOf("    function onCSPError", begin);

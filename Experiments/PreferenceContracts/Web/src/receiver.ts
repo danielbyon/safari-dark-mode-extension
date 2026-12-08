@@ -119,6 +119,7 @@ export class DocumentReceiver {
     readonly #appearance?: NativeAppearanceSource;
     readonly #rendererConfiguration?: () => unknown;
     #work = new AbortController();
+    #deadlineWake?: AbortController;
     #appliedEffect?: AppliedEffectOutput;
     #lifetimeIdentity?: readonly unknown[];
     #stopObserving?: () => void;
@@ -131,7 +132,9 @@ export class DocumentReceiver {
     #cancelWork(next?: AbortController): void {
         const previous = this.#work;
         const dispose = this.#appliedEffect;
+        const deadlineWake = this.#deadlineWake;
         const stopObserving = this.#stopObserving;
+        this.#deadlineWake = undefined;
         this.#appliedEffect = undefined;
         this.#lifetimeIdentity = undefined;
         this.#stopObserving = undefined;
@@ -140,6 +143,11 @@ export class DocumentReceiver {
             previous.abort();
         } catch {
             // Continue teardown if an abort listener throws.
+        }
+        try {
+            deadlineWake?.abort();
+        } catch {
+            // Continue teardown if the deadline listener throws.
         }
         try {
             releaseEffect(dispose);
@@ -398,7 +406,15 @@ export class DocumentReceiver {
                 !this.#work.signal.aborted &&
                 sameIdentity(this.#lifetimeIdentity, evaluation.identity)
             ) {
+                const current = this.#work;
                 this.#refreshAppliedEffect(change);
+                if (
+                    current === this.#work && !current.signal.aborted &&
+                    this.#isCurrentEvaluation(decision, generation) &&
+                    sameIdentity(this.#lifetimeIdentity, evaluation.identity)
+                ) {
+                    this.#scheduleDeadline(current, evaluation.validUntil);
+                }
                 return;
             }
             const current = new AbortController();
@@ -461,14 +477,32 @@ export class DocumentReceiver {
         if (change.kind === "all-stylesheets") applied.refresh();
         else applied.refresh(change.sheets);
     }
+    /** Keep one deadline timer per work lifetime; rescheduling it leaves effects and resource reads alive. */
     #scheduleDeadline(current: AbortController, validUntil: number | undefined): void {
-        if (validUntil === undefined) return;
+        const previous = this.#deadlineWake;
+        this.#deadlineWake = undefined;
+        try {
+            previous?.abort();
+        } catch {
+            // Keep the current receiver work if an obsolete timer listener throws.
+        }
+        if (validUntil === undefined || current.signal.aborted || this.#work !== current) return;
+        const deadlineWake = new AbortController();
+        this.#deadlineWake = deadlineWake;
+        const abortDeadline = () => deadlineWake.abort();
+        current.signal.addEventListener("abort", abortDeadline, { once: true });
+        deadlineWake.signal.addEventListener("abort", () => {
+            current.signal.removeEventListener("abort", abortDeadline);
+        }, { once: true });
         this.#deadline(
             validUntil - this.#now(),
             () => {
-                if (!current.signal.aborted) this.refresh();
+                if (
+                    !current.signal.aborted && !deadlineWake.signal.aborted &&
+                    this.#deadlineWake === deadlineWake
+                ) this.refresh();
             },
-            current.signal,
+            deadlineWake.signal,
         );
     }
     /** Stop pending reads and release the active effect without consulting document authority. */

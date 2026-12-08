@@ -47,6 +47,7 @@ export function isStylesheetAttached(document: Document, sheet: CSSStyleSheet): 
 export interface StylesheetAddress {
     root: "document" | "shadow";
     hostPath?: readonly number[];
+    rootPath?: readonly (readonly number[])[];
     ownerPath?: readonly number[];
     adoptedIndex?: number;
 }
@@ -69,6 +70,20 @@ export function resolveOpenShadowRoot(document: Document, value: unknown): Shado
         if (!value || typeof value !== "object") return undefined;
         const address = value as Partial<StylesheetAddress>;
         if (address.root !== "shadow") return undefined;
+        if (Array.isArray(address.rootPath)) {
+            if (address.rootPath.length === 0 || address.rootPath.length > 256) return undefined;
+            let currentRoot: Document | ShadowRoot = document;
+            let resolvedRoot: ShadowRoot | undefined;
+            for (const hostPath of address.rootPath) {
+                const host = nodeAtPath(currentRoot, hostPath);
+                if (host?.nodeType !== 1 || (host as Element).ownerDocument !== document) return undefined;
+                const shadow = (host as Element).shadowRoot;
+                if (shadow?.mode !== "open" || shadow.host !== host) return undefined;
+                currentRoot = shadow;
+                resolvedRoot = shadow;
+            }
+            return resolvedRoot;
+        }
         const host = nodeAtPath(document, address.hostPath);
         if (host?.nodeType !== 1 || (host as Element).ownerDocument !== document) return undefined;
         const shadow = (host as Element).shadowRoot;
@@ -313,9 +328,9 @@ function patchAdoptedStyleSheets(state: PatchState, prototype: object | undefine
     };
     const wrappedSet = originalSet && function (this: unknown, value: CSSStyleSheet[]): void {
         const subscriptions = relatedSubscriptions(this);
-        const before = originalGet ? Reflect.apply(originalGet, this, []) as CSSStyleSheet[] : [];
+        const before = originalGet ? Array.from(Reflect.apply(originalGet, this, []) as CSSStyleSheet[]) : [];
         Reflect.apply(originalSet, this, [value]);
-        const after = originalGet ? Reflect.apply(originalGet, this, []) as CSSStyleSheet[] : [];
+        const after = originalGet ? Array.from(Reflect.apply(originalGet, this, []) as CSSStyleSheet[]) : [];
         for (const subscription of subscriptions) trackAdoptedList(state, subscription, after);
         if (!sameSheets(before, after)) notifyAdoptedListChange(subscriptions, before, after);
     };

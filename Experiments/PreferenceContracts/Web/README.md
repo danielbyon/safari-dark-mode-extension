@@ -12,9 +12,11 @@ Appearance sampling uses Foundation F's `withOutputSuspended()` interface to rem
 
 ## Stylesheet observation
 
-`NativeAppearanceMonitor` combines DOM, media-query, and CSSOM signals. It covers ordinary and adopted stylesheets, nested rule edits, deletion-only changes, in-place adopted-list edits, and stylesheets in open shadow roots. It starts observing roots created after observation begins. Renderer output writes do not feed back as website changes.
+`NativeAppearanceMonitor` combines DOM, media-query, and CSSOM signals. It observes ordinary and adopted stylesheets, nested rule edits, deletion-only changes, in-place adopted-list edits, and stylesheets in open shadow roots. It also observes open roots attached later. Renderer output writes do not feed back as website changes.
 
-Page notifications are untrusted hints. The monitor resolves primitive stylesheet and root addresses against the live document and open shadow roots before refreshing a sheet or observing a root. A notification can request reevaluation; it cannot grant rendering authority or resource access. An unresolved address does not select a stylesheet for refresh.
+Page notifications are untrusted hints. The monitor resolves primitive stylesheet and root addresses against the live document and open shadow roots before refreshing a sheet or observing a root. A notification can request reevaluation; it cannot grant rendering authority or resource access. The monitor ignores unresolved addresses.
+
+In the bounded strict-CSP WKWebView control, ordinary stylesheet changes update generated renderer output. A constructed sheet created in the page world sends its adopted-list notification, but the isolated receiver cannot read its rules and leaves generated output stale. This remains an unresolved mechanism limitation.
 
 After a successful `CSSStyleSheet.replace()`, the bridge sends a refresh notification. Its chained promise preserves the native receiver, arguments, synchronous exceptions, fulfillment value, rejection reason, and ordinary unhandled-rejection reporting. The accepted compatibility boundary allows a different promise identity and one additional microtask. A notification or refresh failure does not reject a successful replacement. Retired observers ignore replacements that finish later.
 
