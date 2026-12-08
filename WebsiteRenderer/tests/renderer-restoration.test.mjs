@@ -501,6 +501,50 @@ test("output suspension exposes authored appearance and restores renderer output
     effect.dispose();
 });
 
+test("rendering preserves website form values and focus through suspension, disposal, and reactivation", (t) => {
+    const {document, renderer} = page(
+        t,
+        "<style>input, textarea { color: rgb(20, 30, 40); }</style>",
+        "<form><input id='name' value='initial'><textarea id='notes'>initial notes</textarea></form>",
+    );
+    const input = document.getElementById("name");
+    const notes = document.getElementById("notes");
+    const effect = createAppliedEffect({document, renderer, isCurrent: () => true});
+    const generatedNodes = () => [...document.querySelectorAll("*")].filter((node) =>
+        renderer.outputOwnership.isOwnedNode(node));
+    assert.ok(generatedNodes().length > 0);
+    input.value = "latest typed value";
+    notes.value = "latest authored notes";
+    input.focus();
+    input.setSelectionRange(7, 12);
+
+    const assertWebsiteFormState = () => {
+        assert.equal(input.value, "latest typed value");
+        assert.equal(notes.value, "latest authored notes");
+        assert.equal(document.activeElement, input);
+        assert.equal(input.selectionStart, 7);
+        assert.equal(input.selectionEnd, 12);
+    };
+    assertWebsiteFormState();
+    assert.equal(effect.withOutputSuspended(() => {
+        assert.deepEqual(generatedNodes(), []);
+        assertWebsiteFormState();
+        return "website appearance read";
+    }), "website appearance read");
+    assertWebsiteFormState();
+    assert.ok(generatedNodes().length > 0);
+
+    effect.dispose();
+    assertWebsiteFormState();
+    assert.deepEqual(generatedNodes(), []);
+    const reactivated = createAppliedEffect({document, renderer, isCurrent: () => true});
+    assertWebsiteFormState();
+    assert.ok(generatedNodes().length > 0);
+    reactivated.dispose();
+    assertWebsiteFormState();
+    assert.deepEqual(generatedNodes(), []);
+});
+
 test("a reentrant suspension read waits until renderer output is removed", (t) => {
     const {document, renderer, window} = page(
         t,
