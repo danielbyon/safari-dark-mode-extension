@@ -123,6 +123,56 @@ test("bridge retirement disposes the renderer before later website inline writes
     assert.equal(target.hasAttribute("data-darkreader-inline-color"), false);
 });
 
+test("bridge retirement preserves website writes during output suspension", (t) => {
+    const {document, window} = page(t, "", "<p id='target'></p><p id='forged-target'></p>");
+    const nativeSetProperty = window.CSSStyleDeclaration.prototype.setProperty;
+    window.eval(inlineStyleBridge);
+    const target = document.getElementById("target");
+    const forgedTarget = document.getElementById("forged-target");
+    const property = "--renderer-owned-inline-color";
+    const websiteValue = "rgb(70, 80, 90)";
+    let current = true;
+    const effect = createAppliedEffect({
+        document,
+        renderer: {
+            enable() {
+                target.style.setProperty(property, "renderer-output", "important");
+            },
+            disable() {
+                target.style.removeProperty(property);
+                forgedTarget.style.removeProperty(property);
+            },
+            outputOwnership: {
+                ownsStyleProperty: (element, name) =>
+                    (element === target || element === forgedTarget) && name === property,
+            },
+        },
+        isCurrent: () => current,
+    });
+    document.addEventListener("website-renderer-output-suspend", () => {
+        target.style.setProperty(property, websiteValue, "important");
+        nativeSetProperty.call(forgedTarget.style, property, "forged-value", "important");
+        forgedTarget.dispatchEvent(new window.CustomEvent("website-renderer-inline-style-change", {
+            bubbles: true,
+            composed: true,
+            detail: {
+                action: "setProperty",
+                propertyName: property,
+                beforeStyle: "forged-before-style",
+                afterStyle: forgedTarget.getAttribute("style"),
+            },
+        }));
+    }, {once: true});
+
+    current = false;
+    document.dispatchEvent(new window.Event("website-renderer-inline-style-stop"));
+    effect.dispose();
+
+    assert.equal(target.style.getPropertyValue(property), websiteValue);
+    assert.equal(target.style.getPropertyPriority(property), "important");
+    assert.equal(forgedTarget.style.getPropertyValue(property), "");
+});
+
 test("an unchanged theme-color is restored after repeated enable and disable", (t) => {
     const {document, renderer} = page(t, themeMeta);
     const meta = document.querySelector('meta[name="theme-color"]');

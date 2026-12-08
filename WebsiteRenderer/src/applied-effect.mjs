@@ -151,6 +151,7 @@ function createAppliedEffect({
     let generation = 0;
     let suspensionDepth = 0;
     let notifyingOutputSuspended = false;
+    let acceptingDisposalInlineWrites = false;
     let rendererOperationDepth = 0;
     let refreshQueued = false;
     let refreshAllQueued = false;
@@ -228,7 +229,7 @@ function createAppliedEffect({
     const styleActions = new Set(["property", "removeProperty", "setProperty", "setAttribute", "removeAttribute", "toggleAttribute"]);
 
     function forwardAuthoredStyleMutation(event) {
-        if (state !== "active") {
+        if (state !== "active" && !acceptingDisposalInlineWrites) {
             return;
         }
         const owner = event.composedPath?.()[0] ?? event.target;
@@ -275,7 +276,7 @@ function createAppliedEffect({
     try {
         activeInlineStyles = inlineStyles ?? globalThis.WebsiteRenderer.createInlineStyleLease({
             document,
-            isCurrent,
+            isCurrent: () => acceptingDisposalInlineWrites || isCurrent(),
             outputOwnership: renderer.outputOwnership,
             isAuthoredChange: (event) => acceptedAuthoredEvents.has(event),
         });
@@ -554,12 +555,17 @@ function createAppliedEffect({
             }
         };
         if (outermost) {
-            attempt(() => emit(document, OUTPUT_SUSPEND_EVENT));
+            acceptingDisposalInlineWrites = true;
+            try {
+                attempt(() => emit(document, OUTPUT_SUSPEND_EVENT));
+            } finally {
+                acceptingDisposalInlineWrites = false;
+            }
         }
         attempt(() => observer?.disconnect());
         attempt(() => document.removeEventListener(INLINE_STYLE_CHANGE_EVENT, forwardAuthoredStyleMutation, true));
         attempt(() => document.removeEventListener(STYLESHEET_REPLACED_EVENT, onStylesheetReplaced, true));
-        attempt(() => document.removeEventListener(INLINE_STYLE_STOP_EVENT, onBridgeRetired));
+        attempt(() => document.removeEventListener(INLINE_STYLE_STOP_EVENT, onBridgeRetired, true));
         if (!notifyingOutputSuspended) {
             attempt(() => runTrackedRendererOperation(() => renderer.disable()));
         }
@@ -575,7 +581,7 @@ function createAppliedEffect({
         }
     }
 
-    document.addEventListener(INLINE_STYLE_STOP_EVENT, onBridgeRetired);
+    document.addEventListener(INLINE_STYLE_STOP_EVENT, onBridgeRetired, true);
     try {
         runTrackedRendererOperation(() => renderer.enable(...enableArguments));
     } catch (error) {
