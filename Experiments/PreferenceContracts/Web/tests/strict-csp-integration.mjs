@@ -63,7 +63,6 @@ export async function start() {
         let adoptedRuleCSSUpdated = false;
         let adoptedLengthRemovalUpdated = false;
         let previousAdoptedRendererColor = "";
-        let previousAdoptedLengthCSS = "";
         let authority = {
             grant: "granted",
             paused: false,
@@ -118,6 +117,7 @@ export async function start() {
                             adoptedWebsiteColor,
                             adoptedRendererColor,
                             rendererEnabled: api.isEnabled(),
+                            activeApplications,
                             site: websiteState(document),
                         };
                         if (change.sequence === 1) ordinaryCSSUpdated = css !== initialCSS;
@@ -130,13 +130,13 @@ export async function start() {
                                 adoptedRendererColor !== adoptedWebsiteColor &&
                                 adoptedRendererColor !== previousAdoptedRendererColor;
                         }
-                        if (change.sequence === 4) {
-                            previousAdoptedLengthCSS = css;
-                        }
                         if (change.sequence === 6) {
-                            adoptedLengthRemovalUpdated = css !== previousAdoptedLengthCSS &&
-                                change.site.adoptedRules.some((rule) => rule.includes(".adopted-target")) &&
-                                !change.site.adoptedRules.some((rule) => rule.includes(".adopted-extra"));
+                            const rules = change.site.adoptedRules;
+                            const hasTargetOutput = rules.some((rule) =>
+                                rule.includes(".adopted-target") && rule.includes("var(--darkreader-"));
+                            const hasExtraOutput = rules.some((rule) =>
+                                rule.includes(".adopted-extra") && rule.includes("var(--darkreader-"));
+                            adoptedLengthRemovalUpdated = hasTargetOutput && !hasExtraOutput;
                         }
                         for (const listener of refreshListeners) listener(change);
                     } catch (error) {
@@ -188,6 +188,7 @@ export async function start() {
                 adoptedWebsiteColor: change.adoptedWebsiteColor,
                 adoptedRendererColor: change.adoptedRendererColor,
                 activeRendererEnabled: change.rendererEnabled,
+                activeApplications: change.activeApplications,
                 site: change.site,
             });
             if (change.sequence !== 6) return;

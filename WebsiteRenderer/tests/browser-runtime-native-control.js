@@ -22,10 +22,92 @@
         const nativeReplace = nativeDescriptors?.nativeReplace;
         const nativeReplaceBaseline = nativeDescriptors?.replaceBaseline?.value;
         const nativeSetProperty = nativeDescriptors?.setProperty?.value;
+        const nativeCssRulesGetter = nativeDescriptors?.cssRulesGetter;
+        const nativeAdoptedStyleSheetsGetter = nativeDescriptors?.adoptedStyleSheetsGetter;
         if (typeof nativeReplace !== "function" || typeof nativeReplaceBaseline !== "function" ||
-            typeof nativeSetProperty !== "function") {
+            typeof nativeSetProperty !== "function" || typeof nativeCssRulesGetter !== "function" ||
+            typeof nativeAdoptedStyleSheetsGetter !== "function") {
             throw new Error("The WebKit fixture did not capture native descriptors before bridge installation");
         }
+        const getterSampleEvent = "website-renderer-control-native-getter-sample";
+        const getterSampleResponseEvent = "website-renderer-control-native-getter-response";
+        let getterSampleSequence = 0;
+        const describeGetterError = (error) => ({
+            name: error?.name ?? "Error",
+            message: String(error?.message ?? error),
+        });
+        const readNativeStylesheetState = () => {
+            try {
+                const sheets = Reflect.apply(nativeAdoptedStyleSheetsGetter, document, []);
+                const sheetCount = Number(sheets.length);
+                const adoptedSheets = [];
+                const sampledSheetCount = Math.min(sheetCount, 32);
+
+                for (let index = 0; index < sampledSheetCount; index++) {
+                    try {
+                        const rules = Reflect.apply(nativeCssRulesGetter, sheets[index], []);
+                        const ruleCount = Number(rules.length);
+                        const sampledRuleCount = Math.min(ruleCount, 64);
+                        const ruleTexts = [];
+                        let truncated = ruleCount > 64;
+
+                        for (let ruleIndex = 0; ruleIndex < sampledRuleCount; ruleIndex++) {
+                            const cssText = String(rules[ruleIndex].cssText);
+                            truncated ||= cssText.length > 512;
+                            ruleTexts.push(cssText.slice(0, 512));
+                        }
+
+                        adoptedSheets.push({index, ruleCount, ruleTexts, truncated});
+                    } catch (error) {
+                        adoptedSheets.push({index, error: describeGetterError(error)});
+                    }
+                }
+
+                return {
+                    complete: sheetCount <= 32 &&
+                        adoptedSheets.every((sheet) => !sheet.truncated && !sheet.error),
+                    sheetCount,
+                    adoptedSheets,
+                };
+            } catch (error) {
+                return {complete: false, error: describeGetterError(error)};
+            }
+        };
+        const sampleNativeGetters = (state) => {
+            const requestId = `${state}:${++getterSampleSequence}`;
+            const page = readNativeStylesheetState();
+            let isolated;
+            const responseListener = (event) => {
+                if (typeof event.detail !== "string") {
+                    return;
+                }
+
+                try {
+                    const response = JSON.parse(event.detail);
+                    if (response.requestId === requestId) {
+                        isolated = response.snapshot;
+                    }
+                } catch (error) {
+                    isolated = {complete: false, error: describeGetterError(error)};
+                }
+            };
+            document.addEventListener(getterSampleResponseEvent, responseListener);
+            try {
+                document.dispatchEvent(new CustomEvent(getterSampleEvent, {detail: requestId}));
+            } catch (error) {
+                isolated = {complete: false, error: describeGetterError(error)};
+            } finally {
+                document.removeEventListener(getterSampleResponseEvent, responseListener);
+            }
+
+            return {
+                state,
+                requestId,
+                synchronous: isolated !== undefined,
+                page,
+                isolated: isolated ?? {complete: false, error: "no-synchronous-isolated-response"},
+            };
+        };
         const initialBridgeReplace = CSSStyleSheet.prototype.replace;
         const initialBridgeActive = initialBridgeReplace !== nativeReplaceBaseline &&
             CSSStyleDeclaration.prototype.setProperty !== nativeSetProperty;
@@ -35,6 +117,7 @@
         const retainedList = document.adoptedStyleSheets;
         const retainedBeforeDisable = retainedList.includes(adoptedSheet);
         const baselineColor = getComputedStyle(target).color;
+        const nativeGetterSamples = [sampleNativeGetters("renderer-disabled")];
         const effect = globalThis.WebsiteRenderer.createAppliedEffect({
             document,
             renderer,
@@ -61,25 +144,30 @@
             .map((rule) => rule.cssText)
             .join("\n");
         const transformedColor = getComputedStyle(target).color;
+        nativeGetterSamples.push(sampleNativeGetters("renderer-active"));
         let suspendedColor;
         let suspendedOwnedStyles;
         effect.withOutputSuspended(() => {
             suspendedColor = getComputedStyle(target).color;
             suspendedOwnedStyles = ownedStyles().length;
+            nativeGetterSamples.push(sampleNativeGetters("output-suspended"));
         });
         const resumedColor = getComputedStyle(target).color;
         const suspensionWorked = transformedColor !== baselineColor &&
             suspendedColor === baselineColor && resumedColor === transformedColor &&
             suspendedOwnedStyles === 0 && ownedStyles().length > 0;
+        const nativeGetterSamplingSynchronous = nativeGetterSamples.length === 3 &&
+            nativeGetterSamples.every((sample) => sample.synchronous);
         const websiteSheetPreserved = document.getElementById("actual-website-style") === websiteStyle &&
             websiteStyle.sheet === websiteSheet &&
             JSON.stringify([...websiteSheet.cssRules].map((rule) => rule.cssText)) === JSON.stringify(websiteRules);
 
         let replacementEventCount = 0;
-        let replacementEventSheetMatches = false;
+        let replacementEventAddressMatches = false;
         document.addEventListener("website-renderer-stylesheet-replaced", (event) => {
             replacementEventCount++;
-            replacementEventSheetMatches ||= event.detail?.sheet === adoptedSheet;
+            const address = event.detail?.address;
+            replacementEventAddressMatches ||= address?.root === "document" && address.adoptedIndex === 0;
         });
         let inlineHintCount = 0;
         target.addEventListener("website-renderer-inline-style-change", () => inlineHintCount++);
@@ -130,14 +218,6 @@
                 const rendererMode = document.documentElement.getAttribute("data-darkreader-mode");
                 const replacementHookInstalled = CSSStyleSheet.prototype.replace !== nativeReplaceBaseline;
         const rendererRefreshAvailable = typeof renderer.refreshStylesheets === "function";
-        let replacementRefreshCount = 0;
-        if (rendererRefreshAvailable) {
-            const nativeRefreshStylesheets = renderer.refreshStylesheets;
-            renderer.refreshStylesheets = function (sheets) {
-                replacementRefreshCount++;
-                return Reflect.apply(nativeRefreshStylesheets, this, [sheets]);
-            };
-        }
         const inlineOutputBeforeReplacement = target.style.getPropertyValue("--darkreader-inline-color");
         const generatedOutputBeforeReplacement = generatedRules();
         const generatedTargetBeforeReplacement = generatedTargetRules();
@@ -146,8 +226,8 @@
         const generatedOutputAfterReplacement = generatedRules();
         const generatedTargetAfterReplacement = generatedTargetRules();
         const asynchronousReplacementWorked = replacedSheet === adoptedSheet &&
-            rendererRefreshAvailable && replacementRefreshCount > 0 &&
-            replacementHookInstalled && replacementEventCount === 1 && replacementEventSheetMatches &&
+            rendererRefreshAvailable && replacementHookInstalled && replacementEventCount === 1 &&
+            replacementEventAddressMatches &&
             generatedTargetBeforeReplacement.includes("var(--darkreader-text-212c37") &&
             generatedTargetAfterReplacement.includes("var(--darkreader-text-dce6f0") &&
             !generatedTargetAfterReplacement.includes("var(--darkreader-text-212c37");
@@ -182,7 +262,8 @@
                 delete globalThis.continueRendererNativeControl;
                 report({
             ok: lifecycleWorked && suspensionWorked && websiteSheetPreserved && adoptedListStable &&
-                asynchronousReplacementWorked && unhandledReplacementReporting,
+                asynchronousReplacementWorked && unhandledReplacementReporting &&
+                nativeGetterSamplingSynchronous,
             lifecycleWorked,
             initialBridgeActive,
             nativeMethodsRestored,
@@ -191,6 +272,8 @@
             pendingRetiredReplacementInert,
             freshBridgeInstalled,
             suspensionWorked,
+            nativeGetterSamplingSynchronous,
+            nativeGetterSamples,
             websiteSheetPreserved,
             adoptedListStable,
             adoptedStyleSheetArray,
@@ -200,9 +283,8 @@
             rendererRefreshAvailable,
             replacementHookInstalled,
             replacementEventCount,
-            replacementEventSheetMatches,
+            replacementEventAddressMatches,
             unhandledReplacementReporting,
-            replacementRefreshCount,
             inlineOutputBeforeReplacement,
             inlineOutputAfterReplacement,
             generatedOutputBeforeHasOld: generatedOutputBeforeReplacement.includes("212c37"),

@@ -265,6 +265,7 @@ function notifyAdoptedListChange(
     after: readonly CSSStyleSheet[],
 ): void {
     for (const subscription of subscriptions) {
+        if (subscription.rendererWriteDepth > 0) continue;
         if (!websiteSheetOrderChanged(before, after, subscription)) continue;
         queueMicrotask(() => {
             try {

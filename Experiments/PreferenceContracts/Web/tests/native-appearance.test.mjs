@@ -186,6 +186,62 @@ test("appearance monitoring coalesces page notices and retires pending refreshes
     assert.equal(notifications, 1);
 });
 
+test("page CSSOM notices ignore renderer-owned sheets and refresh website sheets", async () => {
+    const document = pageAppearance({
+        rootScheme: "light",
+        rootBackground: "rgb(250, 250, 250)",
+    });
+    const websiteSheet = {};
+    const rendererSheet = {};
+    const visibleSheets = [websiteSheet, rendererSheet];
+    document.adoptedStyleSheets = visibleSheets;
+    document.styleSheets = [];
+    document.documentElement.querySelectorAll = () => [];
+    const eventListeners = new Map();
+    document.addEventListener = (name, listener) => {
+        const listeners = eventListeners.get(name) ?? new Set();
+        listeners.add(listener);
+        eventListeners.set(name, listeners);
+    };
+    document.removeEventListener = (name, listener) => eventListeners.get(name)?.delete(listener);
+
+    const monitor = new NativeAppearanceMonitor(document, {
+        outputOwnership: { isOwnedNode: () => false },
+        withOutputSuspended: (readWebsite) => {
+            document.adoptedStyleSheets = [websiteSheet];
+            try {
+                return readWebsite();
+            } finally {
+                document.adoptedStyleSheets = visibleSheets;
+            }
+        },
+    });
+    assert.equal(monitor.current(), "light");
+
+    const controller = new AbortController();
+    const changes = [];
+    const stop = monitor.observe((change) => changes.push(change), controller.signal);
+    const dispatch = (adoptedIndex) => {
+        for (const listener of eventListeners.get("website-renderer-cssom-change") ?? []) {
+            listener({
+                type: "website-renderer-cssom-change",
+                detail: { address: { root: "document", adoptedIndex } },
+            });
+        }
+    };
+
+    dispatch(1);
+    await Promise.resolve();
+    assert.deepEqual(changes, []);
+
+    dispatch(0);
+    await Promise.resolve();
+    assert.deepEqual(changes, [{ kind: "stylesheets", sheets: [websiteSheet] }]);
+
+    controller.abort();
+    stop();
+});
+
 test("a primitive open-shadow notice starts observation on the live root", () => {
     assert.equal(typeof NativeAppearanceMonitor, "function", "the appearance monitor is exported");
     if (!NativeAppearanceMonitor) return;

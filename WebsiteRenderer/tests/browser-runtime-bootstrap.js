@@ -1,4 +1,75 @@
 (() => {
+    const nativeCssRulesGetter =
+        Object.getOwnPropertyDescriptor(CSSStyleSheet.prototype, "cssRules")?.get;
+    const nativeAdoptedStyleSheetsGetter =
+        Object.getOwnPropertyDescriptor(Document.prototype, "adoptedStyleSheets")?.get;
+    const getterSampleEvent = "website-renderer-control-native-getter-sample";
+    const getterSampleResponseEvent = "website-renderer-control-native-getter-response";
+    const maximumAdoptedSheets = 32;
+    const maximumRulesPerSheet = 64;
+    const maximumRuleTextLength = 512;
+
+    const describeError = (error) => ({
+        name: error?.name ?? "Error",
+        message: String(error?.message ?? error),
+    });
+
+    const readNativeStylesheetState = () => {
+        if (typeof nativeCssRulesGetter !== "function" ||
+            typeof nativeAdoptedStyleSheetsGetter !== "function") {
+            return {complete: false, error: "native-getter-unavailable"};
+        }
+
+        try {
+            const sheets = Reflect.apply(nativeAdoptedStyleSheetsGetter, document, []);
+            const sheetCount = Number(sheets.length);
+            const adoptedSheets = [];
+            const sampledSheetCount = Math.min(sheetCount, maximumAdoptedSheets);
+
+            for (let index = 0; index < sampledSheetCount; index++) {
+                try {
+                    const rules = Reflect.apply(nativeCssRulesGetter, sheets[index], []);
+                    const ruleCount = Number(rules.length);
+                    const sampledRuleCount = Math.min(ruleCount, maximumRulesPerSheet);
+                    const ruleTexts = [];
+                    let truncated = ruleCount > maximumRulesPerSheet;
+
+                    for (let ruleIndex = 0; ruleIndex < sampledRuleCount; ruleIndex++) {
+                        const cssText = String(rules[ruleIndex].cssText);
+                        truncated ||= cssText.length > maximumRuleTextLength;
+                        ruleTexts.push(cssText.slice(0, maximumRuleTextLength));
+                    }
+
+                    adoptedSheets.push({index, ruleCount, ruleTexts, truncated});
+                } catch (error) {
+                    adoptedSheets.push({index, error: describeError(error)});
+                }
+            }
+
+            return {
+                complete: sheetCount <= maximumAdoptedSheets &&
+                    adoptedSheets.every((sheet) => !sheet.truncated && !sheet.error),
+                sheetCount,
+                adoptedSheets,
+            };
+        } catch (error) {
+            return {complete: false, error: describeError(error)};
+        }
+    };
+
+    document.addEventListener(getterSampleEvent, (event) => {
+        if (typeof event.detail !== "string" || !document.documentElement) {
+            return;
+        }
+
+        document.dispatchEvent(new CustomEvent(getterSampleResponseEvent, {
+            detail: JSON.stringify({
+                requestId: event.detail,
+                snapshot: readNativeStylesheetState(),
+            }),
+        }));
+    }, true);
+
     const target = document.getElementById("target");
     const retained = document.getElementById("retained");
     if (!target || !retained || !globalThis.WebsiteRenderer) {

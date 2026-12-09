@@ -498,7 +498,7 @@ test("cross-world stylesheet addresses resolve against current document and open
     }), nestedSheet);
 });
 
-test("renderer CSSOM writes do not feed back into website refresh", () => {
+test("renderer CSSOM and adopted-list writes do not feed back into website refresh", async () => {
     assert.equal(typeof observeCSSOM, "function", "the CSSOM observer is exported");
     if (!observeCSSOM) return;
 
@@ -507,6 +507,9 @@ test("renderer CSSOM writes do not feed back into website refresh", () => {
     const stop = observeCSSOM(fixture.document, (sheet) => notices.push(sheet));
     fixture.document.dispatchEvent({ type: "website-renderer-output-write-start" });
     fixture.websiteSheet.insertRule("renderer output rule");
+    const rendererOutputSheet = new fixture.CSSStyleSheet(null);
+    fixture.document.adoptedStyleSheets = [...fixture.document.adoptedStyleSheets, rendererOutputSheet];
+    await Promise.resolve();
     assert.deepEqual(notices, []);
     fixture.document.dispatchEvent({ type: "website-renderer-output-write-stop" });
     fixture.websiteSheet.insertRule("website rule");

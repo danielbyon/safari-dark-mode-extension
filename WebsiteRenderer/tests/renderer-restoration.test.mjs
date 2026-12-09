@@ -439,8 +439,14 @@ test("website replace refreshes generated output through the stylesheet monitor"
     const refreshStylesheets = renderer.refreshStylesheets;
     let refreshCount = 0;
     let refreshedSheets = [];
+    const maximumRefreshes = 8;
+    let refreshLoopDetected = false;
     renderer.refreshStylesheets = function (sheets) {
         refreshCount++;
+        if (refreshCount > maximumRefreshes) {
+            refreshLoopDetected = true;
+            return false;
+        }
         refreshedSheets.push(...sheets);
         return Reflect.apply(refreshStylesheets, this, [sheets]);
     };
@@ -455,6 +461,7 @@ test("website replace refreshes generated output through the stylesheet monitor"
     const replacedSheet = await sheet.replace(".probe { color: #fedcba; }");
     await frame(window);
 
+    assert.equal(refreshLoopDetected, false, "renderer output mutations must not trigger a refresh loop");
     assert.equal(replacementNotifications.length, 1);
     assert.equal(replacementNotifications[0].address.root, "document");
     assert.equal(replacementNotifications[0].address.adoptedIndex, 0);

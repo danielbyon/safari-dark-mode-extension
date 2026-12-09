@@ -30,8 +30,16 @@ final class BrowserRuntimeControl: NSObject, WKNavigationDelegate, WKScriptMessa
           Object.getOwnPropertyDescriptor(CSSStyleDeclaration.prototype, "setProperty");
         const nativeReplaceDescriptor =
           Object.getOwnPropertyDescriptor(CSSStyleSheet.prototype, "replace");
+        const nativeCssRulesDescriptor =
+          Object.getOwnPropertyDescriptor(CSSStyleSheet.prototype, "cssRules");
+        const nativeAdoptedStyleSheetsDescriptor =
+          Object.getOwnPropertyDescriptor(Document.prototype, "adoptedStyleSheets");
         if (typeof nativeReplaceDescriptor?.value !== "function") {
           throw new Error("CSSStyleSheet.replace is unavailable in the WKWebView control");
+        }
+        if (typeof nativeCssRulesDescriptor?.get !== "function" ||
+            typeof nativeAdoptedStyleSheetsDescriptor?.get !== "function") {
+          throw new Error("Native stylesheet getters are unavailable in the WKWebView control");
         }
         let releasePendingReplacement;
         const pendingReplacementMarker = "/* bridge-retirement-pending-replacement */";
@@ -50,6 +58,8 @@ final class BrowserRuntimeControl: NSObject, WKNavigationDelegate, WKScriptMessa
         });
         globalThis.__websiteRendererNativeDescriptors = {
           setProperty: nativeSetPropertyDescriptor,
+          cssRulesGetter: nativeCssRulesDescriptor.get,
+          adoptedStyleSheetsGetter: nativeAdoptedStyleSheetsDescriptor.get,
           replaceBaseline: Object.getOwnPropertyDescriptor(CSSStyleSheet.prototype, "replace"),
           nativeReplace,
           pendingReplacementMarker,

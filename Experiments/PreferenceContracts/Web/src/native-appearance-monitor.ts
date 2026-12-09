@@ -291,6 +291,8 @@ function observeDocument(
                 ? suppliedSheet
                 : resolveStylesheetAddress(document, detail?.address);
             if (sheet) {
+                const owner = sheet.ownerNode;
+                if (isRendererOwnedSheet(sheet) || (owner && isRendererOwnedNode(owner, ownership))) return;
                 requestRefresh({ kind: "stylesheets", sheets: [sheet] });
                 return;
             }
