@@ -4,7 +4,10 @@ interface Subscription {
     isRendererOwnedNode?: (node: Node) => boolean;
     isRendererOwnedSheet?: (sheet: CSSStyleSheet) => boolean;
     adoptedLists: Set<object>;
+    adoptedListReferenceCounts: Map<object, number>;
+    adoptedListByOwner: WeakMap<object, object>;
     rendererWriteDepth: number;
+    active: boolean;
 }
 
 interface PatchState {
@@ -248,8 +251,30 @@ function websiteSheetOrderChanged(
     return !sameSheets(websiteSheets(before, subscription), websiteSheets(after, subscription));
 }
 
-function trackAdoptedList(state: PatchState, subscription: Subscription, value: unknown): void {
+function untrackAdoptedList(state: PatchState, subscription: Subscription, list: object): void {
+    const referenceCount = subscription.adoptedListReferenceCounts.get(list) ?? 0;
+    if (referenceCount > 1) {
+        subscription.adoptedListReferenceCounts.set(list, referenceCount - 1);
+        return;
+    }
+    subscription.adoptedListReferenceCounts.delete(list);
+    subscription.adoptedLists.delete(list);
+    const subscriptions = state.adoptedLists.get(list);
+    subscriptions?.delete(subscription);
+    if (subscriptions?.size === 0) state.adoptedLists.delete(list);
+}
+
+function trackAdoptedList(state: PatchState, subscription: Subscription, owner: object, value: unknown): void {
     if (!Array.isArray(value)) return;
+    const previous = subscription.adoptedListByOwner.get(owner);
+    if (previous !== value) {
+        if (previous) untrackAdoptedList(state, subscription, previous);
+        subscription.adoptedListByOwner.set(owner, value);
+        subscription.adoptedListReferenceCounts.set(
+            value,
+            (subscription.adoptedListReferenceCounts.get(value) ?? 0) + 1,
+        );
+    }
     let subscriptions = state.adoptedLists.get(value);
     if (!subscriptions) {
         subscriptions = new Set();
@@ -265,9 +290,10 @@ function notifyAdoptedListChange(
     after: readonly CSSStyleSheet[],
 ): void {
     for (const subscription of subscriptions) {
-        if (subscription.rendererWriteDepth > 0) continue;
+        if (!subscription.active || subscription.rendererWriteDepth > 0) continue;
         if (!websiteSheetOrderChanged(before, after, subscription)) continue;
         queueMicrotask(() => {
+            if (!subscription.active) return;
             try {
                 subscription.notify();
             } catch {
@@ -324,15 +350,32 @@ function patchAdoptedStyleSheets(state: PatchState, prototype: object | undefine
     });
     const wrappedGet = originalGet && function (this: unknown): CSSStyleSheet[] {
         const value = Reflect.apply(originalGet, this, []) as CSSStyleSheet[];
-        for (const subscription of relatedSubscriptions(this)) trackAdoptedList(state, subscription, value);
+        for (const subscription of relatedSubscriptions(this)) trackAdoptedList(state, subscription, this as object, value);
         return value;
     };
     const wrappedSet = originalSet && function (this: unknown, value: CSSStyleSheet[]): void {
         const subscriptions = relatedSubscriptions(this);
-        const before = originalGet ? Array.from(Reflect.apply(originalGet, this, []) as CSSStyleSheet[]) : [];
-        Reflect.apply(originalSet, this, [value]);
-        const after = originalGet ? Array.from(Reflect.apply(originalGet, this, []) as CSSStyleSheet[]) : [];
-        for (const subscription of subscriptions) trackAdoptedList(state, subscription, after);
+        const beforeList = originalGet ? Reflect.apply(originalGet, this, []) as CSSStyleSheet[] : undefined;
+        const before = Array.from(beforeList ?? []);
+        try {
+            Reflect.apply(originalSet, this, [value]);
+        } catch (error) {
+            if (originalGet) {
+                try {
+                    const currentList = Reflect.apply(originalGet, this, []) as CSSStyleSheet[];
+                    for (const subscription of subscriptions)
+                        trackAdoptedList(state, subscription, this as object, currentList);
+                } catch {
+                    // Preserve the native setter's exception if reading the current list also fails.
+                }
+            }
+            throw error;
+        }
+        const afterList = originalGet ? Reflect.apply(originalGet, this, []) as CSSStyleSheet[] : undefined;
+        const after = Array.from(afterList ?? []);
+        if (afterList) {
+            for (const subscription of subscriptions) trackAdoptedList(state, subscription, this as object, afterList);
+        }
         if (!sameSheets(before, after)) notifyAdoptedListChange(subscriptions, before, after);
     };
     try {
@@ -359,7 +402,7 @@ function patchAdoptedStyleSheets(state: PatchState, prototype: object | undefine
 function trackOpenShadowRoots(state: PatchState, subscription: Subscription): void {
     const visit = (root: Document | ShadowRoot) => {
         try {
-            trackAdoptedList(state, subscription, root.adoptedStyleSheets);
+            trackAdoptedList(state, subscription, root, root.adoptedStyleSheets);
             for (const host of root.querySelectorAll("*")) {
                 const shadow = (host as Element).shadowRoot;
                 if (shadow?.mode === "open") visit(shadow);
@@ -441,7 +484,10 @@ export function observeCSSOM(
         isRendererOwnedNode,
         isRendererOwnedSheet,
         adoptedLists: new Set(),
+        adoptedListReferenceCounts: new Map(),
+        adoptedListByOwner: new WeakMap(),
         rendererWriteDepth: 0,
+        active: true,
     };
     state.subscriptions.add(subscription);
     trackOpenShadowRoots(state, subscription);
@@ -455,12 +501,18 @@ export function observeCSSOM(
     return () => {
         if (closed) return;
         closed = true;
+        subscription.active = false;
         document.removeEventListener("website-renderer-output-write-start", onRendererWriteStart);
         document.removeEventListener("website-renderer-output-write-stop", onRendererWriteStop);
         subscription.rendererWriteDepth = 0;
         state?.subscriptions.delete(subscription);
-        for (const list of subscription.adoptedLists) state?.adoptedLists.get(list)?.delete(subscription);
+        for (const list of subscription.adoptedLists) {
+            const subscriptions = state?.adoptedLists.get(list);
+            subscriptions?.delete(subscription);
+            if (subscriptions?.size === 0) state?.adoptedLists.delete(list);
+        }
         subscription.adoptedLists.clear();
+        subscription.adoptedListReferenceCounts.clear();
         if (state?.subscriptions.size !== 0) return;
         for (const restore of state?.restore.reverse() ?? []) restore();
         patchStates.delete(view);

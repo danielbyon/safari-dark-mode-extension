@@ -16,7 +16,7 @@ Appearance sampling uses Foundation F's `withOutputSuspended()` interface to rem
 
 Page notifications are untrusted hints. The monitor resolves primitive stylesheet and root addresses against the live document and open shadow roots before refreshing a sheet or observing a root. A notification can request reevaluation; it cannot grant rendering authority or resource access. The monitor ignores unresolved addresses.
 
-In the bounded strict-CSP WKWebView control, ordinary stylesheet changes update generated renderer output. A constructed sheet created in the page world sends its adopted-list notification, but the isolated receiver cannot read its rules and leaves generated output stale. This remains an unresolved mechanism limitation.
+During the bounded strict-CSP WKWebView control, edits to constructed sheets created in the page world update generated renderer output automatically. The isolated receiver resolves each adopted-sheet address against the live document and reads the sheet's current rules. The bridge sends no stylesheet snapshots. This control verifies the L2 mechanism; it does not establish Safari compatibility.
 
 After a successful `CSSStyleSheet.replace()`, the bridge sends a refresh notification. Its chained promise preserves the native receiver, arguments, synchronous exceptions, fulfillment value, rejection reason, and ordinary unhandled-rejection reporting. The accepted compatibility boundary allows a different promise identity and one additional microtask. A notification or refresh failure does not reject a successful replacement. Retired observers ignore replacements that finish later.
 

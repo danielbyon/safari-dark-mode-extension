@@ -131,9 +131,22 @@ function cssomFixture() {
             return true;
         }
         get adoptedStyleSheets() {
+            if (this.copyAdoptedListOnNextRead) {
+                this.copyAdoptedListOnNextRead = false;
+                return Array.from(this.currentAdoptedStyleSheets);
+            }
             return this.currentAdoptedStyleSheets;
         }
         set adoptedStyleSheets(sheets) {
+            if (this.replaceAdoptedListThenReject) {
+                this.currentAdoptedStyleSheets = Array.from(sheets);
+                throw new TypeError("invalid adopted sheet list");
+            }
+            if (this.rejectAdoptedListAssignment) throw new TypeError("invalid adopted sheet list");
+            if (this.replaceAdoptedListOnAssignment) {
+                this.currentAdoptedStyleSheets = Array.from(sheets);
+                return;
+            }
             const current = this.currentAdoptedStyleSheets;
             current.length = 0;
             for (let index = 0; index < sheets.length; index++) current[index] = sheets[index];
@@ -247,6 +260,95 @@ test("adopting an existing website sheet requests reevaluation and filters rende
     assert.equal(fixture.document.adoptedStyleSheets, retainedList);
     assert.equal(notices, 0);
     fixture.document.adoptedStyleSheets = [...fixture.document.adoptedStyleSheets, websiteAdoptedSheet];
+    await Promise.resolve();
+    assert.equal(notices, 1);
+    stop();
+});
+
+test("replacing an adopted list stops tracking its obsolete live array", async () => {
+    assert.equal(typeof observeCSSOM, "function", "the CSSOM observer is exported");
+    if (!observeCSSOM) return;
+
+    const fixture = cssomFixture();
+    const obsoleteList = fixture.document.adoptedStyleSheets;
+    const replacementSheet = new fixture.CSSStyleSheet(null);
+    const obsoleteSheet = new fixture.CSSStyleSheet(null);
+    const currentSheet = new fixture.CSSStyleSheet(null);
+    let notices = 0;
+    const stop = observeCSSOM(fixture.document, () => notices++);
+
+    fixture.document.replaceAdoptedListOnAssignment = true;
+    fixture.document.adoptedStyleSheets = [fixture.adoptedSheet, replacementSheet];
+    const currentList = fixture.document.adoptedStyleSheets;
+    assert.notEqual(currentList, obsoleteList);
+    await Promise.resolve();
+    assert.equal(notices, 1, "the replacement requests one reevaluation");
+
+    obsoleteList.push(obsoleteSheet);
+    await Promise.resolve();
+    assert.equal(notices, 1, "mutating the replaced list does not notify");
+
+    currentList.push(currentSheet);
+    await Promise.resolve();
+    assert.equal(notices, 2, "the current live list remains observed");
+    stop();
+});
+
+test("queued adopted-list notices are dropped after observation stops", async () => {
+    assert.equal(typeof observeCSSOM, "function", "the CSSOM observer is exported");
+    if (!observeCSSOM) return;
+
+    const fixture = cssomFixture();
+    let notices = 0;
+    const stop = observeCSSOM(fixture.document, () => notices++);
+    fixture.document.adoptedStyleSheets = [new fixture.CSSStyleSheet(null)];
+    stop();
+
+    await Promise.resolve();
+    assert.equal(notices, 0);
+});
+
+test("failed adopted-list assignment keeps the current live list observed", async () => {
+    assert.equal(typeof observeCSSOM, "function", "the CSSOM observer is exported");
+    if (!observeCSSOM) return;
+
+    const fixture = cssomFixture();
+    const liveList = fixture.document.adoptedStyleSheets;
+    let notices = 0;
+    const stop = observeCSSOM(fixture.document, () => notices++);
+    fixture.document.copyAdoptedListOnNextRead = true;
+    fixture.document.rejectAdoptedListAssignment = true;
+
+    assert.throws(
+        () => { fixture.document.adoptedStyleSheets = [new fixture.CSSStyleSheet(null)]; },
+        { name: "TypeError", message: "invalid adopted sheet list" },
+    );
+    assert.equal(fixture.document.currentAdoptedStyleSheets, liveList);
+
+    liveList.push(new fixture.CSSStyleSheet(null));
+    await Promise.resolve();
+    assert.equal(notices, 1);
+    stop();
+});
+
+test("a setter that changes the live list before throwing leaves the new list observed", async () => {
+    assert.equal(typeof observeCSSOM, "function", "the CSSOM observer is exported");
+    if (!observeCSSOM) return;
+
+    const fixture = cssomFixture();
+    const previousList = fixture.document.adoptedStyleSheets;
+    let notices = 0;
+    const stop = observeCSSOM(fixture.document, () => notices++);
+    fixture.document.replaceAdoptedListThenReject = true;
+
+    assert.throws(
+        () => { fixture.document.adoptedStyleSheets = [new fixture.CSSStyleSheet(null)]; },
+        { name: "TypeError", message: "invalid adopted sheet list" },
+    );
+    const currentList = fixture.document.currentAdoptedStyleSheets;
+    assert.notEqual(currentList, previousList);
+
+    currentList.push(new fixture.CSSStyleSheet(null));
     await Promise.resolve();
     assert.equal(notices, 1);
     stop();
