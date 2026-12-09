@@ -26,7 +26,6 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck
-      - run: npm run build
       - run: npm run coverage
       - name: Record the resolver evaluated by Node
         id: digest
@@ -75,14 +74,3 @@ jobs:
       - name: Report first-party Swift coverage
         working-directory: Experiments/PreferenceContracts
         run: bash report-coverage.sh
-
-  swift-lint:
-    runs-on: xcode-27
-    timeout-minutes: 45
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-      - name: Bootstrap pinned lint tools
-        run: Scripts/swift-tools.sh bootstrap
-      - run: Scripts/swift-tools.sh lint

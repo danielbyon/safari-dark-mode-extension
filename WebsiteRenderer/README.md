@@ -1,5 +1,9 @@
 # WebsiteRenderer
 
+## Build and test commands
+
+`npm test` and `npm run coverage` build the renderer before running the JSDOM suite. `npm run coverage:prebuilt` runs the same suite against the existing `.build` output; use it after `npm run build`. `npm run verify:artifacts` checks each generated file against its SHA-256 entry in `.build/artifact-digests.json`.
+
 ## Ownership and interfaces
 
 Issue #17 owns the renderer effect and inline-style lease, the bridge lifecycle and inline-write provenance in `main-world/inline-style-bridge.js`, the maintained renderer source patch, its build script, and the renderer fixtures and tests. `renderer.outputOwnership` records renderer ownership by object identity and property name. Marker classes, attributes, and custom property names alone do not establish ownership.

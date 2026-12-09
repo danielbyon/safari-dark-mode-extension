@@ -39,11 +39,13 @@ jobs:
           cp .build/artifact-digests.json "$RUNNER_TEMP/website-renderer-digests.json"
           npm run build
           cmp "$RUNNER_TEMP/website-renderer-digests.json" .build/artifact-digests.json
-      - name: Run tests
-        run: npm test
+      - name: Run tests and check coverage
+        run: npm run coverage:prebuilt
       - run: npm run lint
-      - name: Check coverage
-        run: npm run coverage
+      - name: Verify tested artifact bytes
+        run: |
+          cmp "$RUNNER_TEMP/website-renderer-digests.json" .build/artifact-digests.json
+          npm run verify:artifacts
       - name: Record candidate and generated artifact identity
         env:
           CANDIDATE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
