@@ -20,11 +20,14 @@ export interface PagePolicy {
     preview: boolean;
 }
 
+/** A document's native color treatment, including an indeterminate result. */
+export type NativeAppearance = "light" | "dark" | "unknown";
+
 export interface DocumentAuthority {
     grant: "granted" | "denied" | "unknown";
     paused: boolean | undefined;
     access: AccessResult;
-    nativeDark: boolean;
+    nativeAppearance: NativeAppearance;
     topDocument: string;
     navigation: number;
     editor?: string;
@@ -40,8 +43,8 @@ export type Reason =
     | "native-dark"
     | "active";
 
-/** Each document supplies its own appearance. A preserved parent can have a transformed child. */
-export function documentEligibility(policy: PagePolicy, local: DocumentAuthority, now: number): Reason {
+/** Checks local permission, access, and pause state before applying page policy. */
+export function documentAuthorityFailure(local: DocumentAuthority, now: number): Reason | undefined {
     if (local.grant !== "granted") return "permission";
     if (local.access.status === "inactive") return "access-inactive";
     if (!hasRecognizedAccessEvidence(local.access.evidence)) return "access-unknown";
@@ -50,9 +53,16 @@ export function documentEligibility(policy: PagePolicy, local: DocumentAuthority
         if (!Number.isFinite(validity.validUntil) || !(now < validity.validUntil)) return "access-unknown";
     }
     if (local.paused !== false) return "paused";
+    return undefined;
+}
+
+/** Each document supplies its own appearance. A preserved parent can have a transformed child. */
+export function documentEligibility(policy: PagePolicy, local: DocumentAuthority, now: number): Reason {
+    const authorityFailure = documentAuthorityFailure(local, now);
+    if (authorityFailure) return authorityFailure;
     if (policy.preview) return "preview";
     if (!policy.active) return "inactive";
-    return local.nativeDark && !policy.useMyTheme ? "native-dark" : "active";
+    return !policy.useMyTheme && local.nativeAppearance !== "light" ? "native-dark" : "active";
 }
 
 interface Schedule {

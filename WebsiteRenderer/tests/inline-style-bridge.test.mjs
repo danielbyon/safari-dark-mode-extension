@@ -10,6 +10,8 @@ const stopEvent = "website-renderer-inline-style-stop";
 const outputWriteStartEvent = "website-renderer-output-write-start";
 const outputWriteStopEvent = "website-renderer-output-write-stop";
 const stylesheetReplacedEvent = "website-renderer-stylesheet-replaced";
+const cssomChangeEvent = "website-renderer-cssom-change";
+const openShadowRootEvent = "website-renderer-open-shadow-root";
 const candidateRenderer = process.env.RENDERER_UNDER_TEST
     ? await readFile(process.env.RENDERER_UNDER_TEST, "utf8")
     : null;
@@ -28,7 +30,7 @@ async function page(t, url = "http://localhost/bridge.html", beforeBridgeInstall
     }).window;
     window.SVGStyleElement ??= class extends window.SVGElement {};
     window.SVGTextElement ??= class extends window.SVGElement {};
-    const names = ["document", "HTMLElement", "SVGElement", "MathMLElement", "CSSStyleDeclaration", "CSSStyleSheet", "Element", "CustomEvent"];
+    const names = ["document", "Array", "Document", "ShadowRoot", "CSSGroupingRule", "CSSStyleRule", "HTMLElement", "SVGElement", "MathMLElement", "CSSStyleDeclaration", "CSSStyleSheet", "Element", "CustomEvent"];
     const previous = new Map(names.map((name) => [name, Object.getOwnPropertyDescriptor(globalThis, name)]));
     for (const name of names) {
         Object.defineProperty(globalThis, name, {
@@ -179,7 +181,10 @@ test("disable preserves an exact website write and removes untouched renderer ou
 
 test("CSSStyleSheet.replace chains the native result and notifies after success", async (t) => {
     const window = await page(t);
-    const sheet = new window.CSSStyleSheet();
+    const style = window.document.createElement("style");
+    window.document.head.append(style);
+    const sheet = style.sheet;
+    assert.ok(sheet);
     const prototype = window.CSSStyleSheet.prototype;
     const original = nativeDescriptorsByWindow.get(window).replace;
     const value = {completed: true};
@@ -199,7 +204,7 @@ test("CSSStyleSheet.replace chains the native result and notifies after success"
     await installBridgeScript();
     const notifications = [];
     window.document.addEventListener(stylesheetReplacedEvent, (event) => {
-        notifications.push(event.detail.sheet);
+        notifications.push(event.detail);
     });
     try {
         const returned = sheet.replace("p { color: red; }", "second argument");
@@ -207,7 +212,10 @@ test("CSSStyleSheet.replace chains the native result and notifies after success"
         assert.equal(await returned, value);
         assert.equal(receiver, sheet);
         assert.deepEqual(argumentsReceived, ["p { color: red; }", "second argument"]);
-        assert.deepEqual(notifications, [sheet]);
+        assert.equal(notifications.length, 1);
+        assert.equal(notifications[0].sheet, undefined);
+        assert.equal(notifications[0].address.root, "document");
+        assert.ok(Array.isArray(notifications[0].address.ownerPath));
     } finally {
         window.document.dispatchEvent(new window.Event(stopEvent));
         if (original) {
@@ -256,6 +264,104 @@ test("CSSStyleSheet.replace preserves synchronous exceptions and rejection reaso
             delete prototype.replace;
         }
     }
+});
+
+test("CSSOM notices cover adopted-list edits, open shadow roots, output suppression, and reactivation", async (t) => {
+    let adopted = [];
+    let originalDescriptors;
+    const window = await page(t, undefined, (pageWindow) => {
+        adopted = new pageWindow.Array();
+        Object.defineProperty(pageWindow.Document.prototype, "adoptedStyleSheets", {
+            configurable: true,
+            get() {
+                return this._adoptedStyleSheets ?? adopted;
+            },
+            set(value) {
+                const current = this._adoptedStyleSheets ?? adopted;
+                current.length = 0;
+                for (let index = 0; index < value.length; index++) current[index] = value[index];
+                this._adoptedStyleSheets = current;
+            },
+        });
+        originalDescriptors = {
+            insertRule: Object.getOwnPropertyDescriptor(pageWindow.CSSStyleSheet.prototype, "insertRule"),
+            arrayReverse: Object.getOwnPropertyDescriptor(pageWindow.Array.prototype, "reverse"),
+            attachShadow: Object.getOwnPropertyDescriptor(pageWindow.Element.prototype, "attachShadow"),
+            adoption: Object.getOwnPropertyDescriptor(pageWindow.Document.prototype, "adoptedStyleSheets"),
+        };
+    });
+    const {document} = window;
+    const cssomEvents = [];
+    const shadowAddresses = [];
+    document.addEventListener(cssomChangeEvent, (event) => cssomEvents.push(event.detail));
+    document.addEventListener(openShadowRootEvent, (event) => shadowAddresses.push(event.detail.address));
+
+    const siteStyle = document.createElement("style");
+    document.head.append(siteStyle);
+    const siteSheet = siteStyle.sheet;
+    assert.ok(siteSheet);
+    assert.equal(siteSheet.insertRule("p { color: red; }"), 0);
+    assert.equal(cssomEvents.length, 1);
+    assert.equal(cssomEvents[0].sheet, undefined);
+    assert.equal(cssomEvents[0].address.root, "document");
+    assert.ok(Array.isArray(cssomEvents[0].address.ownerPath));
+
+    document.dispatchEvent(new window.Event(outputWriteStartEvent));
+    siteSheet.insertRule("p { color: blue; }", 1);
+    document.dispatchEvent(new window.Event(outputWriteStopEvent));
+    assert.equal(cssomEvents.length, 1);
+
+    const secondStyle = document.createElement("style");
+    document.head.append(secondStyle);
+    const secondSheet = secondStyle.sheet;
+    const retainedBeforeAssignment = document.adoptedStyleSheets;
+    document.adoptedStyleSheets = new window.Array(siteSheet, secondSheet);
+    const retainedList = document.adoptedStyleSheets;
+    assert.equal(retainedList, retainedBeforeAssignment);
+    assert.equal(Array.isArray(retainedList), true);
+    retainedList.reverse();
+    assert.equal(cssomEvents.length, 3);
+    retainedList[0] = siteSheet;
+    assert.equal(cssomEvents.length, 4);
+    retainedList.length = 1;
+    assert.equal(cssomEvents.length, 5);
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const shadow = host.attachShadow({mode: "open"});
+    assert.equal(shadowAddresses.length, 1);
+    assert.equal(shadowAddresses[0].root, "shadow");
+    assert.ok(Array.isArray(shadowAddresses[0].hostPath));
+    const shadowStyle = document.createElement("style");
+    shadow.append(shadowStyle);
+    assert.equal(shadowStyle.sheet.insertRule("p { color: green; }"), 0);
+    assert.equal(cssomEvents.at(-1).sheet, undefined);
+    assert.equal(cssomEvents.at(-1).address.root, "shadow");
+    assert.ok(Array.isArray(cssomEvents.at(-1).address.hostPath));
+
+    const nestedHost = document.createElement("section");
+    shadow.append(nestedHost);
+    const nestedShadow = nestedHost.attachShadow({mode: "open"});
+    const nestedHostPath = Array.prototype.indexOf.call(shadow.childNodes, nestedHost);
+    assert.deepEqual(shadowAddresses.at(-1).rootPath, [shadowAddresses[0].hostPath, [nestedHostPath]]);
+    const nestedStyle = document.createElement("style");
+    nestedShadow.append(nestedStyle);
+    nestedStyle.sheet.insertRule("p { color: purple; }");
+    assert.deepEqual(cssomEvents.at(-1).address.rootPath, shadowAddresses.at(-1).rootPath);
+    assert.ok(Array.isArray(cssomEvents.at(-1).address.ownerPath));
+
+    const eventCountBeforeRetirement = cssomEvents.length;
+    document.dispatchEvent(new window.Event(stopEvent));
+    assert.deepEqual(Object.getOwnPropertyDescriptor(window.CSSStyleSheet.prototype, "insertRule"), originalDescriptors.insertRule);
+    assert.deepEqual(Object.getOwnPropertyDescriptor(window.Array.prototype, "reverse"), originalDescriptors.arrayReverse);
+    assert.deepEqual(Object.getOwnPropertyDescriptor(window.Element.prototype, "attachShadow"), originalDescriptors.attachShadow);
+    assert.deepEqual(Object.getOwnPropertyDescriptor(window.Document.prototype, "adoptedStyleSheets"), originalDescriptors.adoption);
+    retainedList.push(secondSheet);
+    assert.equal(cssomEvents.length, eventCountBeforeRetirement);
+
+    await installBridgeScript();
+    retainedList.reverse();
+    assert.equal(cssomEvents.length, eventCountBeforeRetirement + 1);
 });
 
 test("pending replacement notifications retire with their renderer effect", async (t) => {
@@ -312,14 +418,17 @@ test("pending replacement notifications retire with their renderer effect", asyn
     }
 });
 
-test("renderer refresh failures do not reject successful website replacement", async (t) => {
+test("stylesheet notification failures do not reject successful website replacement", async (t) => {
     const window = await page(t);
-    const sheet = new window.CSSStyleSheet();
+    const style = window.document.createElement("style");
+    window.document.head.append(style);
+    const sheet = style.sheet;
+    assert.ok(sheet);
     const prototype = window.CSSStyleSheet.prototype;
     const original = nativeDescriptorsByWindow.get(window).replace;
     const nativePromise = window.Promise.resolve(sheet);
-    const refreshFailure = new Error("renderer refresh failed");
-    let refreshCount = 0;
+    const notificationFailure = new Error("stylesheet notification failed");
+    let notificationCount = 0;
     window.document.dispatchEvent(new window.Event(stopEvent));
     Object.defineProperty(prototype, "replace", {
         configurable: true,
@@ -329,33 +438,23 @@ test("renderer refresh failures do not reject successful website replacement", a
         },
     });
     await installBridgeScript();
-    const {createAppliedEffect} = loadRuntime(window);
-    const effect = createAppliedEffect({
-        document: window.document,
-        renderer: {
-            enable() {},
-            disable() {},
-            refreshStylesheets() {
-                refreshCount++;
-                throw refreshFailure;
-            },
-            outputOwnership: {
-                isOwnedNode: () => false,
-                ownsAttribute: () => false,
-                ownsStyleProperty: () => false,
-                clear() {},
-            },
-        },
-        isCurrent: () => true,
-    });
+    const originalDispatchEvent = window.document.dispatchEvent;
+    window.document.dispatchEvent = function (event) {
+        if (event.type === stylesheetReplacedEvent) {
+            notificationCount++;
+            throw notificationFailure;
+        }
+        return Reflect.apply(originalDispatchEvent, this, [event]);
+    };
 
     try {
         const returned = sheet.replace("p { color: green; }");
         assert.notEqual(returned, nativePromise);
         assert.equal(await returned, sheet);
-        assert.equal(refreshCount, 1);
+        assert.equal(notificationCount, 1);
     } finally {
-        effect.dispose();
+        window.document.dispatchEvent = originalDispatchEvent;
+        window.document.dispatchEvent(new window.Event(stopEvent));
         if (original) {
             Object.defineProperty(prototype, "replace", original);
         } else {

@@ -66,6 +66,12 @@ jobs:
       - name: Exercise popup commands with the Swift writer
         working-directory: Experiments/PreferenceContracts
         run: node --test Integration/popup-store.test.mjs
+      - name: Build generated renderer for WKWebView control
+        working-directory: WebsiteRenderer
+        run: npm run build
+      - name: Run strict-CSP WKWebView control
+        working-directory: Experiments/PreferenceContracts/Web
+        run: node tests/strict-csp-browser-control.mjs
       - name: Report first-party Swift coverage
         working-directory: Experiments/PreferenceContracts
         run: bash report-coverage.sh

@@ -1,4 +1,5 @@
 import { activationAt, documentEligibility, type DocumentAuthority, type PagePolicy } from "./activation.ts";
+import type { AppearanceChange, NativeAppearanceSource } from "./native-appearance-monitor.ts";
 import { sameReceiver, type ReceiverAddress } from "./popup.ts";
 import { evaluate } from "./resolver.ts";
 
@@ -13,6 +14,31 @@ interface Decision {
 }
 type Effect = "active" | "preview";
 type Deadline = (delay: number, wake: () => void, signal: AbortSignal) => void;
+interface ReceiverEnvironment {
+    appearance?: NativeAppearanceSource;
+    rendererConfiguration?: () => unknown;
+}
+interface Evaluation {
+    effect?: Effect;
+    observe: boolean;
+    validUntil?: number;
+    identity: readonly unknown[];
+}
+
+interface AppliedEffectHandle {
+    dispose(): void;
+    refresh?(sheets?: Iterable<CSSStyleSheet>): unknown;
+}
+type AppliedEffectOutput = (() => void) | AppliedEffectHandle;
+
+function releaseEffect(output: AppliedEffectOutput | undefined): void {
+    if (typeof output === "function") output();
+    else output?.dispose();
+}
+
+function sameIdentity(left: readonly unknown[] | undefined, right: readonly unknown[]): boolean {
+    return left !== undefined && left.length === right.length && left.every((value, index) => Object.is(value, right[index]));
+}
 
 const wakeAtExpiry: Deadline = (delay, wake, signal) => {
     const timer = setTimeout(wake, Math.min(2_147_483_647, Math.max(0, delay)));
@@ -88,18 +114,30 @@ export class DocumentReceiver {
     readonly #id: ReceiverAddress;
     readonly #authority: () => DocumentAuthority;
     readonly #now: () => number;
-    readonly #apply: (effect: Effect) => () => void;
+    readonly #apply: (effect: Effect) => AppliedEffectOutput;
     readonly #deadline: Deadline;
+    readonly #appearance?: NativeAppearanceSource;
+    readonly #rendererConfiguration?: () => unknown;
     #work = new AbortController();
-    #release?: () => void;
+    #deadlineWake?: AbortController;
+    #appliedEffect?: AppliedEffectOutput;
+    #lifetimeIdentity?: readonly unknown[];
+    #stopObserving?: () => void;
     #decision?: Decision;
+    #rendererIdentity?: unknown;
+    #hasRendererIdentity = false;
     #revision = -1;
     #generation = -1;
     #closed = false;
     #cancelWork(next?: AbortController): void {
         const previous = this.#work;
-        const dispose = this.#release;
-        this.#release = undefined;
+        const dispose = this.#appliedEffect;
+        const deadlineWake = this.#deadlineWake;
+        const stopObserving = this.#stopObserving;
+        this.#deadlineWake = undefined;
+        this.#appliedEffect = undefined;
+        this.#lifetimeIdentity = undefined;
+        this.#stopObserving = undefined;
         if (next) this.#work = next;
         try {
             previous.abort();
@@ -107,23 +145,36 @@ export class DocumentReceiver {
             // Continue teardown if an abort listener throws.
         }
         try {
-            dispose?.();
+            deadlineWake?.abort();
+        } catch {
+            // Continue teardown if the deadline listener throws.
+        }
+        try {
+            releaseEffect(dispose);
         } catch {
             // Keep the receiver closed if a release callback throws.
+        }
+        try {
+            stopObserving?.();
+        } catch {
+            // Continue teardown if an observer cleanup callback throws.
         }
     }
     constructor(
         id: ReceiverAddress,
         authority: () => DocumentAuthority,
         now: () => number,
-        apply: (effect: Effect) => () => void,
+        apply: (effect: Effect) => AppliedEffectOutput,
         deadline: Deadline = wakeAtExpiry,
+        environment: ReceiverEnvironment = {},
     ) {
         this.#id = { ...id };
         this.#authority = authority;
         this.#now = now;
         this.#apply = apply;
         this.#deadline = deadline;
+        this.#appearance = environment.appearance;
+        this.#rendererConfiguration = environment.rendererConfiguration;
     }
     /** Check that a committed read belongs to this receiver and its current document.
      * A stale or malformed identity returns false without cancelling current work.
@@ -141,6 +192,8 @@ export class DocumentReceiver {
         } catch {
             return false;
         }
+        const previousRevision = this.#revision;
+        const previousGeneration = this.#generation;
         let local: DocumentAuthority;
         try {
             local = this.#authority();
@@ -148,6 +201,7 @@ export class DocumentReceiver {
             this.disconnect();
             return false;
         }
+        if (this.#closed || this.#revision !== previousRevision || this.#generation !== previousGeneration) return false;
         if (local.grant !== "granted") {
             this.disconnect();
             return false;
@@ -179,6 +233,8 @@ export class DocumentReceiver {
             typeof decision.policy.useMyTheme !== "boolean"
         )
             return false;
+        const previousRevision = this.#revision;
+        const previousGeneration = this.#generation;
         let local: DocumentAuthority;
         try {
             local = this.#authority();
@@ -196,78 +252,258 @@ export class DocumentReceiver {
             (decision.policy.preview && (!decision.editor || decision.editor !== local.editor))
         )
             return false;
+        let rendererIdentity: unknown;
+        try {
+            rendererIdentity = this.#rendererConfiguration?.();
+        } catch {
+            return false;
+        }
+        if (this.#closed || this.#revision !== previousRevision || this.#generation !== previousGeneration) return false;
         this.#revision = decision.revision;
         if (decision.generation !== undefined) this.#generation = decision.generation;
         this.#decision = { ...decision, policy: { ...decision.policy } };
+        this.#rendererIdentity = rendererIdentity;
+        this.#hasRendererIdentity = this.#rendererConfiguration !== undefined;
         this.refresh();
         return !this.#closed;
     }
-    #eligible(): Effect | undefined {
+    #isCurrentEvaluation(decision: Decision | undefined, generation: number): decision is Decision {
+        return !this.#closed && decision !== undefined && this.#decision === decision && this.#generation === generation;
+    }
+    #evaluate(decision = this.#decision, generation = this.#generation): Evaluation | undefined {
+        const isCurrent = () => this.#isCurrentEvaluation(decision, generation);
         try {
-            const decision = this.#decision;
-            if (this.#closed || !decision) return undefined;
-            const local = this.#authority();
+            if (!decision || !isCurrent()) return undefined;
+            let local = this.#authority();
+            if (!isCurrent()) return undefined;
             if (local.grant !== "granted") {
                 this.disconnect();
+                return undefined;
+            }
+            const rendererIdentity = this.#rendererConfiguration?.();
+            if (!isCurrent()) return undefined;
+            if (this.#hasRendererIdentity && !Object.is(rendererIdentity, this.#rendererIdentity)) {
+                this.#decision = undefined;
                 return undefined;
             }
             if (
                 local.topDocument !== decision.topDocument ||
                 local.navigation !== decision.navigation ||
                 (decision.policy.preview && (!decision.editor || decision.editor !== local.editor))
-            )
-                return undefined;
-            const reason = documentEligibility(decision.policy, local, this.#now());
-            if (reason === "access-unknown" || reason === "access-inactive" || reason === "paused") {
+            ) {
                 this.#decision = undefined;
-                this.refresh();
+                return undefined;
             }
-            return reason === "preview" || reason === "active" ? reason : undefined;
+            let reason = documentEligibility(
+                decision.policy,
+                { ...local, nativeAppearance: "light" },
+                this.#now(),
+            );
+            if (!isCurrent()) return undefined;
+            if (reason === "active" && !decision.policy.useMyTheme && !decision.policy.preview) {
+                let nativeAppearance = local.nativeAppearance;
+                try {
+                    nativeAppearance = this.#appearance?.current() ?? nativeAppearance;
+                } catch {
+                    nativeAppearance = "unknown";
+                }
+                if (!isCurrent()) return undefined;
+                local = this.#authority();
+                if (!isCurrent()) return undefined;
+                if (local.grant !== "granted") {
+                    this.disconnect();
+                    return undefined;
+                }
+                if (
+                    local.topDocument !== decision.topDocument ||
+                    local.navigation !== decision.navigation ||
+                    (decision.policy.preview && (!decision.editor || decision.editor !== local.editor))
+                ) {
+                    this.#decision = undefined;
+                    return undefined;
+                }
+                const currentRendererIdentity = this.#rendererConfiguration?.();
+                if (!isCurrent()) return undefined;
+                if (this.#hasRendererIdentity && !Object.is(currentRendererIdentity, this.#rendererIdentity)) {
+                    this.#decision = undefined;
+                    return undefined;
+                }
+                reason = documentEligibility(
+                    decision.policy,
+                    { ...local, nativeAppearance },
+                    this.#now(),
+                );
+                if (!isCurrent()) return undefined;
+            }
+            if (reason === "access-inactive" || reason === "access-unknown" || reason === "paused") {
+                this.#decision = undefined;
+                return undefined;
+            }
+            const validity = local.access.evidence?.validity;
+            const effect = reason === "preview" || reason === "active" ? reason : undefined;
+            const observe = reason === "preview" || reason === "active" || reason === "native-dark";
+            const validUntil = validity?.kind === "finite" && Number.isFinite(validity.validUntil)
+                ? validity.validUntil
+                : undefined;
+            return {
+                effect,
+                observe,
+                validUntil,
+                identity: [
+                    this.#id.document,
+                    decision.revision,
+                    decision.generation,
+                    decision.topDocument,
+                    decision.navigation,
+                    decision.editor,
+                    decision.policy.active,
+                    decision.policy.useMyTheme,
+                    decision.policy.preview,
+                    local.grant,
+                    local.paused,
+                    local.access.status,
+                    validity?.kind,
+                    validUntil,
+                    effect,
+                    observe,
+                    this.#rendererIdentity,
+                ],
+            };
         } catch {
-            this.disconnect();
+            if (isCurrent()) this.disconnect();
             return undefined;
         }
     }
+    #eligible(): Effect | undefined {
+        const evaluation = this.#evaluate();
+        if (!this.#decision && !this.#closed) this.refresh();
+        return evaluation?.effect;
+    }
     /** Reevaluate after a trusted state change. A website signal may request this check only. */
-    refresh(): void {
+    refresh(change?: AppearanceChange): void {
         try {
             if (this.#closed) {
                 this.#cancelWork();
                 return;
             }
-            if (this.#authority().grant !== "granted") {
-                this.disconnect();
+            const decision = this.#decision;
+            const generation = this.#generation;
+            if (!decision) {
+                this.#cancelWork();
+                return;
+            }
+            const workBeforeEvaluation = this.#work;
+            const evaluation = this.#evaluate(decision, generation);
+            if (!this.#isCurrentEvaluation(decision, generation)) {
+                if (!this.#closed && !this.#decision && this.#work === workBeforeEvaluation) this.#cancelWork();
+                return;
+            }
+            if (!evaluation) {
+                this.#cancelWork();
+                return;
+            }
+            if (
+                !this.#work.signal.aborted &&
+                sameIdentity(this.#lifetimeIdentity, evaluation.identity)
+            ) {
+                const current = this.#work;
+                this.#refreshAppliedEffect(change);
+                if (
+                    current === this.#work && !current.signal.aborted &&
+                    this.#isCurrentEvaluation(decision, generation) &&
+                    sameIdentity(this.#lifetimeIdentity, evaluation.identity)
+                ) {
+                    this.#scheduleDeadline(current, evaluation.validUntil);
+                }
                 return;
             }
             const current = new AbortController();
             this.#cancelWork(current);
-            const effect = this.#eligible();
-            if (!effect || current.signal.aborted || this.#work !== current) return;
-            const release = this.#apply(effect);
-            if (current.signal.aborted || this.#work !== current || this.#closed) {
-                release();
-                return;
-            }
-            this.#release = release;
-            if (this.#eligible() !== effect) {
-                if (this.#release === release) {
-                    this.#release = undefined;
-                    release();
-                }
-                return;
-            }
-            const validity = this.#authority().access.evidence?.validity;
-            if (validity?.kind === "finite" && Number.isFinite(validity.validUntil))
-                this.#deadline(
-                    validity.validUntil - this.#now(),
-                    () => {
-                        if (!current.signal.aborted) this.refresh();
+            if (!this.#isCurrentEvaluation(decision, generation) || current.signal.aborted || this.#work !== current) return;
+            this.#lifetimeIdentity = evaluation.identity;
+            const observe = (active: boolean) => {
+                if (!active || !this.#appearance) return;
+                const stop = this.#appearance.observe(
+                    (change) => {
+                        if (!current.signal.aborted) this.refresh(change);
                     },
                     current.signal,
                 );
+                if (current.signal.aborted || this.#work !== current || !this.#isCurrentEvaluation(decision, generation)) {
+                    stop();
+                    return;
+                }
+                this.#stopObserving = stop;
+            };
+            if (!evaluation.effect) {
+                observe(evaluation.observe);
+                if (!this.#isCurrentEvaluation(decision, generation) || current.signal.aborted || this.#work !== current) return;
+                this.#scheduleDeadline(current, evaluation.validUntil);
+                return;
+            }
+            const appliedEffect = this.#apply(evaluation.effect);
+            if (!this.#isCurrentEvaluation(decision, generation) || current.signal.aborted || this.#work !== current) {
+                releaseEffect(appliedEffect);
+                return;
+            }
+            this.#appliedEffect = appliedEffect;
+            const verified = this.#evaluate(decision, generation);
+            if (!this.#isCurrentEvaluation(decision, generation) || current.signal.aborted || this.#work !== current) {
+                if (this.#appliedEffect === appliedEffect) {
+                    this.#appliedEffect = undefined;
+                    releaseEffect(appliedEffect);
+                }
+                return;
+            }
+            if (verified?.effect !== evaluation.effect || !verified || !sameIdentity(verified.identity, evaluation.identity)) {
+                if (this.#appliedEffect === appliedEffect) {
+                    this.#appliedEffect = undefined;
+                    releaseEffect(appliedEffect);
+                }
+                this.#cancelWork();
+                if (this.#decision) this.refresh();
+                return;
+            }
+            observe(verified.observe);
+            if (!this.#isCurrentEvaluation(decision, generation) || current.signal.aborted || this.#work !== current) return;
+            this.#scheduleDeadline(current, verified.validUntil);
         } catch {
             this.disconnect();
         }
+    }
+    #refreshAppliedEffect(change?: AppearanceChange): void {
+        const applied = this.#appliedEffect;
+        if (!applied || typeof applied === "function" || !applied.refresh || !change) return;
+        if (change.kind === "all-stylesheets") applied.refresh();
+        else applied.refresh(change.sheets);
+    }
+    /** Keep one deadline timer per work lifetime; rescheduling it leaves effects and resource reads alive. */
+    #scheduleDeadline(current: AbortController, validUntil: number | undefined): void {
+        const previous = this.#deadlineWake;
+        this.#deadlineWake = undefined;
+        try {
+            previous?.abort();
+        } catch {
+            // Keep the current receiver work if an obsolete timer listener throws.
+        }
+        if (validUntil === undefined || current.signal.aborted || this.#work !== current) return;
+        const deadlineWake = new AbortController();
+        this.#deadlineWake = deadlineWake;
+        const abortDeadline = () => deadlineWake.abort();
+        current.signal.addEventListener("abort", abortDeadline, { once: true });
+        deadlineWake.signal.addEventListener("abort", () => {
+            current.signal.removeEventListener("abort", abortDeadline);
+        }, { once: true });
+        this.#deadline(
+            validUntil - this.#now(),
+            () => {
+                if (
+                    !current.signal.aborted && !deadlineWake.signal.aborted &&
+                    this.#deadlineWake === deadlineWake
+                ) this.refresh();
+            },
+            deadlineWake.signal,
+        );
     }
     /** Stop pending reads and release the active effect without consulting document authority. */
     disconnect(): void {

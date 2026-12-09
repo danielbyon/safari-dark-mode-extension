@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {readFile} from "node:fs/promises";
 import test from "node:test";
 import {JSDOM} from "jsdom";
+import {NativeAppearanceMonitor} from "../../Experiments/PreferenceContracts/Web/src/native-appearance-monitor.ts";
 import "../src/inline-style-lease.mjs";
 import "../src/applied-effect.mjs";
 import {readAdaptedRenderer} from "../scripts/adapted-renderer.mjs";
@@ -385,7 +386,7 @@ test("refreshes adopted sheets after nested CSSOM insertion and deletion", async
     renderer.disable();
 });
 
-test("website replace refreshes generated output through the effect bridge", async (t) => {
+test("website replace refreshes generated output through the stylesheet monitor", async (t) => {
     const {document, renderer, window} = page(t, "", "<p class='probe'>Example</p>");
     const prototype = window.CSSStyleSheet.prototype;
     const originalReplace = Object.getOwnPropertyDescriptor(prototype, "replace");
@@ -419,14 +420,33 @@ test("website replace refreshes generated output through the effect bridge", asy
     window.eval(inlineStyleBridge);
     const replacementNotifications = [];
     document.addEventListener("website-renderer-stylesheet-replaced", (event) => {
-        replacementNotifications.push(event.detail.sheet);
+        replacementNotifications.push(event.detail);
     });
     const effect = createAppliedEffect({document, renderer, isCurrent: () => true});
+    const monitor = new NativeAppearanceMonitor(document, {
+        outputOwnership: renderer.outputOwnership,
+        withOutputSuspended: (readWebsite) => effect.withOutputSuspended(readWebsite),
+    });
+    const abort = new window.AbortController();
+    const stopObserving = monitor.observe((change) => {
+        effect.refresh(change?.kind === "stylesheets" ? change.sheets : undefined);
+    }, abort.signal);
+    t.after(() => {
+        abort.abort();
+        stopObserving();
+        effect.dispose();
+    });
     const refreshStylesheets = renderer.refreshStylesheets;
     let refreshCount = 0;
     let refreshedSheets = [];
+    const maximumRefreshes = 8;
+    let refreshLoopDetected = false;
     renderer.refreshStylesheets = function (sheets) {
         refreshCount++;
+        if (refreshCount > maximumRefreshes) {
+            refreshLoopDetected = true;
+            return false;
+        }
         refreshedSheets.push(...sheets);
         return Reflect.apply(refreshStylesheets, this, [sheets]);
     };
@@ -441,7 +461,11 @@ test("website replace refreshes generated output through the effect bridge", asy
     const replacedSheet = await sheet.replace(".probe { color: #fedcba; }");
     await frame(window);
 
-    assert.deepEqual(replacementNotifications, [sheet]);
+    assert.equal(refreshLoopDetected, false, "renderer output mutations must not trigger a refresh loop");
+    assert.equal(replacementNotifications.length, 1);
+    assert.equal(replacementNotifications[0].address.root, "document");
+    assert.equal(replacementNotifications[0].address.adoptedIndex, 0);
+    assert.equal("sheet" in replacementNotifications[0], false);
     assert.ok(refreshCount > 0);
     assert.ok(refreshedSheets.includes(sheet));
     assert.equal(replacedSheet, sheet);
@@ -456,7 +480,6 @@ test("website replace refreshes generated output through the effect bridge", asy
     assert.notEqual(generatedRules(), beforeIncrementalRefresh);
     assert.match(generatedRules(), /var\(--darkreader-text-13579b/);
     assert.doesNotMatch(generatedRules(), /var\(--darkreader-text-fedcba/);
-    effect.dispose();
 });
 
 test("output suspension exposes authored appearance and restores renderer output", (t) => {
