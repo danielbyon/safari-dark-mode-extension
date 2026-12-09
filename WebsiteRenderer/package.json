@@ -11,7 +11,9 @@
     "lint": "eslint eslint.config.mjs main-world scripts src tests --max-warnings 0",
     "test": "npm run build && RENDERER_UNDER_TEST=.build/vendor/darkreader.js node --test tests/*.test.mjs",
     "test:browser-control": "npm run build && swift tests/BrowserRuntimeControl.swift",
-    "coverage": "npm run build && RENDERER_UNDER_TEST=.build/vendor/darkreader.js node --experimental-test-coverage --test-coverage-include='src/*.mjs' --test-coverage-lines=90 --test-coverage-functions=85 --test-coverage-branches=70 --test tests/*.test.mjs"
+    "coverage": "npm run build && npm run coverage:prebuilt",
+    "coverage:prebuilt": "RENDERER_UNDER_TEST=.build/vendor/darkreader.js node --experimental-test-coverage --test-coverage-include='src/*.mjs' --test-coverage-lines=90 --test-coverage-functions=85 --test-coverage-branches=70 --test tests/*.test.mjs",
+    "verify:artifacts": "node scripts/verify-artifact-digests.mjs"
   },
   "devDependencies": {
     "eslint": "10.16.0",
