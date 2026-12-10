@@ -30,6 +30,8 @@ export interface DocumentAuthority {
     nativeAppearance: NativeAppearance;
     topDocument: string;
     navigation: number;
+    /** Browser-trusted URL of the top document used to resolve inherited preferences. */
+    topLevelURL: string;
     editor?: string;
 }
 

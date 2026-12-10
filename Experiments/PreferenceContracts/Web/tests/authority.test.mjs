@@ -12,6 +12,7 @@ const authority = {
     nativeAppearance: "light",
     topDocument: "top",
     navigation: 0,
+    topLevelURL: "https://books.example/",
 };
 let requestSequence = 0;
 
@@ -34,6 +35,20 @@ function observeAccess(access, reply, requestID = nextRequestID()) {
 function nextRequestID() {
     requestSequence += 1;
     return `00000000-0000-4000-8000-${String(requestSequence).padStart(12, "0")}`;
+}
+
+function startPendingResourceRead(receiver, url) {
+    let signal;
+    let markStarted;
+    const started = new Promise((resolve) => { markStarted = resolve; });
+    const result = receiver.readResource(url, () => true, (_url, requestSignal) => {
+        signal = requestSignal;
+        markStarted();
+        return new Promise((resolve) => requestSignal.addEventListener("abort", () => resolve({ value: "late" }), {
+            once: true,
+        }));
+    });
+    return {result, started, get signal() { return signal; }};
 }
 
 test("ordinary activation preserves dark and unknown native appearances", () => {
@@ -291,6 +306,7 @@ test("bridge failure releases non-expiring effects until a fresh grant, then inv
         revision,
         policy: active,
         topDocument: "top",
+        topLevelURL: authority.topLevelURL,
         navigation: 0,
     });
     assert.equal(receiver.deliver(message(1)), true);
@@ -312,23 +328,14 @@ test("bridge failure releases non-expiring effects until a fresh grant, then inv
     assert.equal(activeEffect, true);
     assert.equal(deadlines, 1);
 
-    let pendingSignal;
-    const pendingRead = receiver.readResource(
-        "https://books.example/image.png",
-        () => true,
-        (_url, signal) => {
-            pendingSignal = signal;
-            return new Promise((resolve) => signal.addEventListener("abort", () => resolve({ value: "late" }), {
-                once: true,
-            }));
-        },
-    );
+    const pendingRead = startPendingResourceRead(receiver, "https://books.example/image.png");
+    await pendingRead.started;
     assert.equal(observeAccess(cache, { version: 2, revision: 3, status: "inactive" }), true);
     receiver.refresh();
     assert.equal(activeEffect, false);
     assert.equal(releases, 2);
-    assert.equal(pendingSignal.aborted, true);
-    assert.equal(await pendingRead, undefined);
+    assert.equal(pendingRead.signal.aborted, true);
+    assert.equal(await pendingRead.result, undefined);
 });
 
 test("permission withdrawal retires the old connection, and regrant needs a fresh policy read", () => {
@@ -396,9 +403,10 @@ const deliveryFixture = () => {
         address(connection),
         getAuthority,
         now,
-        () => {
+        (_effect, appearance) => {
             state.active = true;
             state.applies += 1;
+            if (appearance !== undefined && state === rendered) state.appearance = appearance;
             return () => {
                 state.active = false;
                 state.releases += 1;
@@ -410,6 +418,7 @@ const deliveryFixture = () => {
         recipient,
         generation: 0,
         url: "https://books.example/",
+        topLevelURL: "https://books.example/",
         topDocument: "top",
         navigation: 0,
         systemDark: true,
@@ -419,6 +428,128 @@ const deliveryFixture = () => {
     }, read);
     return { rendered, address, connect, deliver };
 };
+
+test("committed frame delivery binds renderer appearance to the trusted top-level URL", () => {
+    const { rendered, address, connect, deliver } = deliveryFixture();
+    const parentURL = "https://parent.example/guide";
+    const childURL = "https://child.example/article";
+    const receiver = connect("inherited-appearance", () => ({ ...authority, topLevelURL: parentURL }));
+    const snapshot = {
+        revision: 3,
+        records: [
+            { scope: { kind: "host", host: "parent.example" }, fields: { background: "#111111" } },
+            { scope: { kind: "host", host: "child.example" }, fields: { background: "#eeeeee" } },
+        ],
+    };
+
+    assert.equal(deliver(receiver, address("inherited-appearance"), { status: "committed", snapshot }, {
+        topLevelURL: parentURL,
+        url: childURL,
+    }), true);
+    assert.equal(rendered.appearance?.background, "#111111");
+    receiver.disconnect();
+});
+
+test("a delivery for a different top-level URL cannot bind to the current document", () => {
+    const { rendered, address, connect, deliver } = deliveryFixture();
+    const parentURL = "https://parent.example/";
+    const receiver = connect("wrong-top-level-url", () => ({ ...authority, topLevelURL: parentURL }));
+    const snapshot = { revision: 1, records: [{ scope: { kind: "device" }, fields: { activation: "on" } }] };
+
+    assert.equal(deliver(receiver, address("wrong-top-level-url"), { status: "committed", snapshot }, {
+        topLevelURL: "https://other.example/",
+        url: parentURL,
+    }), false);
+    assert.equal(rendered.active, false);
+    receiver.disconnect();
+});
+
+test("siblings inherit top-level settings while permission and native appearance remain frame-scoped", () => {
+    const topLevelURL = "https://parent.example/guide";
+    const snapshot = {
+        revision: 4,
+        records: [
+            {scope: {kind: "host", host: "parent.example"}, fields: {background: "#111111"}},
+            {scope: {kind: "host", host: "light.example"}, fields: {background: "#eeeeee"}},
+            {scope: {kind: "host", host: "dark.example"}, fields: {background: "#dddddd"}},
+        ],
+    };
+    const makeFrame = ({frame, document, url, grant, nativeAppearance}) => {
+        const recipient = {
+            profile: "normal",
+            privateBrowsing: false,
+            tab: 4,
+            frame,
+            document,
+            connection: `frame-${frame}`,
+        };
+        const state = {appearance: undefined, applies: 0};
+        const localAuthority = {...authority, grant, nativeAppearance, topLevelURL};
+        const receiver = new DocumentReceiver(
+            recipient,
+            () => localAuthority,
+            () => 1,
+            (_effect, appearance) => {
+                state.applies += 1;
+                state.appearance = appearance;
+                return () => { state.applies -= 1; };
+            },
+            () => {},
+        );
+        const delivered = deliverCommittedPreferences(receiver, {
+            recipient,
+            generation: 0,
+            url,
+            topLevelURL,
+            topDocument: "top",
+            navigation: 0,
+            systemDark: true,
+            instant: new Date("2026-01-01T12:00:00Z"),
+            timeZone: "UTC",
+        }, {status: "committed", snapshot});
+        return {authority: localAuthority, delivered, receiver, state};
+    };
+    const parent = makeFrame({
+        frame: 0,
+        document: "top",
+        url: topLevelURL,
+        grant: "granted",
+        nativeAppearance: "light",
+    });
+    const deniedChild = makeFrame({
+        frame: 1,
+        document: "denied-child",
+        url: "https://denied.example/article",
+        grant: "denied",
+        nativeAppearance: "light",
+    });
+    const lightSibling = makeFrame({
+        frame: 2,
+        document: "light-sibling",
+        url: "https://light.example/article",
+        grant: "granted",
+        nativeAppearance: "light",
+    });
+    const darkSibling = makeFrame({
+        frame: 3,
+        document: "dark-sibling",
+        url: "https://dark.example/article",
+        grant: "granted",
+        nativeAppearance: "dark",
+    });
+
+    assert.equal(parent.delivered, true);
+    assert.equal(deniedChild.delivered, false);
+    assert.equal(deniedChild.state.applies, 0);
+    assert.equal(lightSibling.delivered, true);
+    assert.equal(darkSibling.delivered, true);
+    assert.equal(lightSibling.state.appearance.background, "#111111");
+    assert.equal(darkSibling.state.applies, 0);
+    assert.equal(documentEligibility(active, lightSibling.authority, 1), "active");
+    assert.equal(documentEligibility({...active, useMyTheme: false}, darkSibling.authority, 1), "native-dark");
+
+    for (const frame of [parent, deniedChild, lightSibling, darkSibling]) frame.receiver.disconnect();
+});
 
 test("committed preference eligibility rejects unusable authority", async (t) => {
     await t.test("a malformed committed snapshot cancels rendering and pending work", async () => {
@@ -431,11 +562,8 @@ test("committed preference eligibility rejects unusable authority", async (t) =>
         assert.equal(deliver(receiver, address("malformed-snapshot"), { status: "committed", snapshot: valid }), true);
         assert.equal(rendered.active, true);
 
-        let pendingSignal;
-        const pending = receiver.readResource("https://books.example/image.png", () => true, (_url, signal) => {
-            pendingSignal = signal;
-            return new Promise((resolve) => signal.addEventListener("abort", () => resolve({ value: "late" }), { once: true }));
-        });
+        const pending = startPendingResourceRead(receiver, "https://books.example/image.png");
+        await pending.started;
         const malformed = {
             revision: 2,
             records: [
@@ -448,8 +576,8 @@ test("committed preference eligibility rejects unusable authority", async (t) =>
         }), false);
         assert.equal(rendered.active, false);
         assert.equal(rendered.releases, 1);
-        assert.equal(pendingSignal.aborted, true);
-        assert.equal(await pending, undefined);
+        assert.equal(pending.signal.aborted, true);
+        assert.equal(await pending.result, undefined);
     });
 
     await t.test("receiver identity and generation gate read failures before they affect current work", async () => {
@@ -470,11 +598,8 @@ test("committed preference eligibility rejects unusable authority", async (t) =>
         }, { generation: 4 }), true);
         assert.deepEqual(state, { active: true, applies: 1, releases: 0 });
 
-        let pendingSignal;
-        const pending = receiver.readResource("https://books.example/image.png", () => true, (_url, signal) => {
-            pendingSignal = signal;
-            return new Promise((resolve) => signal.addEventListener("abort", () => resolve({ value: "late" }), { once: true }));
-        });
+        const pending = startPendingResourceRead(receiver, "https://books.example/image.png");
+        await pending.started;
         const callsBeforeStaleResults = authorityReads;
         const rejected = [
             [{ ...address("current-connection"), tab: 9 }, { status: "unavailable" }, { generation: 5 }],
@@ -486,7 +611,7 @@ test("committed preference eligibility rejects unusable authority", async (t) =>
         for (const [recipient, read, updates] of rejected) {
             assert.equal(deliver(receiver, recipient, read, updates), false);
             assert.deepEqual(state, { active: true, applies: 1, releases: 0 });
-            assert.equal(pendingSignal.aborted, false);
+            assert.equal(pending.signal.aborted, false);
         }
         assert.equal(authorityReads, callsBeforeStaleResults + 1);
         assert.equal(await receiver.readResource(
@@ -499,8 +624,8 @@ test("committed preference eligibility rejects unusable authority", async (t) =>
             generation: 5,
         }), false);
         assert.deepEqual(state, { active: false, applies: 1, releases: 1 });
-        assert.equal(pendingSignal.aborted, true);
-        assert.equal(await pending, undefined);
+        assert.equal(pending.signal.aborted, true);
+        assert.equal(await pending.result, undefined);
 
         assert.equal(deliver(receiver, address("current-connection"), {
             status: "committed",
@@ -538,16 +663,13 @@ test("committed preference eligibility rejects unusable authority", async (t) =>
                 status: "committed",
                 snapshot: valid,
             }), true);
-            let pendingSignal;
-            const pending = receiver.readResource("https://books.example/pending.png", () => true, (_url, signal) => {
-                pendingSignal = signal;
-                return new Promise((resolve) => signal.addEventListener("abort", () => resolve({ value: "late" }), { once: true }));
-            });
+            const pending = startPendingResourceRead(receiver, "https://books.example/pending.png");
+            await pending.started;
             current = { ...authority, ...change };
             receiver.refresh();
             assert.deepEqual(state, { active: false, applies: 1, releases: 1 });
-            assert.equal(pendingSignal.aborted, true);
-            assert.equal(await pending, undefined);
+            assert.equal(pending.signal.aborted, true);
+            assert.equal(await pending.result, undefined);
             receiver.disconnect();
         }
     });
@@ -580,11 +702,8 @@ test("committed preference eligibility rejects unusable authority", async (t) =>
         assert.equal(deliver(receiver, address("blank-theme-id"), { status: "committed", snapshot: valid }), true);
         assert.equal(rendered.active, true);
 
-        let pendingSignal;
-        const pending = receiver.readResource("https://books.example/image.png", () => true, (_url, signal) => {
-            pendingSignal = signal;
-            return new Promise((resolve) => signal.addEventListener("abort", () => resolve({ value: "late" }), { once: true }));
-        });
+        const pending = startPendingResourceRead(receiver, "https://books.example/image.png");
+        await pending.started;
         const blankThemeWithFollowSystem = {
             revision: 2,
             records: [
@@ -599,8 +718,8 @@ test("committed preference eligibility rejects unusable authority", async (t) =>
         assert.equal(rendered.active, false);
         assert.equal(rendered.applies, 1);
         assert.equal(rendered.releases, 1);
-        assert.equal(pendingSignal.aborted, true);
-        assert.equal(await pending, undefined);
+        assert.equal(pending.signal.aborted, true);
+        assert.equal(await pending.result, undefined);
     });
 
     await t.test("an unavailable authoritative read removes effects and blocks later delivery", () => {
@@ -627,15 +746,8 @@ test("committed preference eligibility rejects unusable authority", async (t) =>
             records: [{ scope: { kind: "device" }, fields: { activation: "on" } }],
         };
         assert.equal(deliver(receiver, address("invalid-context"), { status: "committed", snapshot: valid }), true);
-        let pendingSignal;
-        const pending = receiver.readResource(
-            "https://books.example/image.png",
-            () => true,
-            (_url, signal) => {
-                pendingSignal = signal;
-                return new Promise((resolve) => signal.addEventListener("abort", () => resolve({ value: "late" }), { once: true }));
-            },
-        );
+        const pending = startPendingResourceRead(receiver, "https://books.example/image.png");
+        await pending.started;
         const scheduled = {
             revision: 2,
             records: [{ scope: { kind: "device" }, fields: { activation: "schedule" } }],
@@ -646,8 +758,8 @@ test("committed preference eligibility rejects unusable authority", async (t) =>
             schedule: { weekdays: [4], start: 480, end: 540 },
         }), false);
         assert.equal(state.active, false);
-        assert.equal(pendingSignal.aborted, true);
-        assert.equal(await pending, undefined);
+        assert.equal(pending.signal.aborted, true);
+        assert.equal(await pending.result, undefined);
     });
 
     await t.test("a changed document authority removes the existing effect", () => {
@@ -789,6 +901,7 @@ test("malformed delivery context and throwing authority retire existing effects"
         recipient,
         generation,
         url: "https://books.example/",
+        topLevelURL: "https://books.example/",
         topDocument: "top",
         navigation: 0,
         systemDark: true,
@@ -896,16 +1009,13 @@ test("malformed delivery context and throwing authority retire existing effects"
     });
     const throwingAddress = address("throwing-authority");
     assert.equal(deliverCommittedPreferences(throwing, context(throwingAddress, 0), read(valid)), true);
-    let pendingSignal;
-    const pending = throwing.readResource("https://books.example/image.png", () => true, (_url, signal) => {
-        pendingSignal = signal;
-        return new Promise((resolve) => signal.addEventListener("abort", () => resolve({ value: "late" }), { once: true }));
-    });
+    const pending = startPendingResourceRead(throwing, "https://books.example/image.png");
+    await pending.started;
     throwFromAuthority = true;
     authorityCalls = 0;
     const next = { revision: 2, records: [{ scope: { kind: "device" }, fields: { activation: "on" } }] };
     assert.equal(deliverCommittedPreferences(throwing, context(throwingAddress, 1), read(next)), false);
     assert.equal(throwingState.active, false);
-    assert.equal(pendingSignal.aborted, true);
-    assert.equal(await pending, undefined);
+    assert.equal(pending.signal.aborted, true);
+    assert.equal(await pending.result, undefined);
 });

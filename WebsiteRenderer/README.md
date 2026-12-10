@@ -17,6 +17,12 @@ The bridge sends action metadata and style-attribute snapshots. The effect check
 
 `effect.refresh(sheets)` calls the maintained `renderer.refreshStylesheets(sheets)` interface. An empty sheet list refreshes all managed stylesheets. The receiver can keep the effect and its observation lease while eligibility remains unchanged, provided authority, configuration, and lifetime remain valid.
 
+## Renderer resource access
+
+While an effect is active, it installs receiver-scoped `fetch` and `authorize` hooks. The receiver checks the frame's current eligibility and resource grant before starting transport and before using cached data. Same-origin and cross-origin images, external stylesheets, and nested `@import` requests pass through those hooks. Requests omit credentials and reject redirects.
+
+When a resource grant changes, the effect removes generated output before clearing renderer resource caches and temporary URLs. It then renders again with current permissions. If authorization or transport fails, page-authored styling remains in control.
+
 ## Authored inline styles and stylesheet replacement
 
 `src/inline-style-lease.mjs` listens for synchronous, composed write notifications from `main-world/inline-style-bridge.js`. The bridge associates each observed `CSSStyleDeclaration` with its element through weak references and includes the style text before and after each write. It wraps CSSOM writes and `setAttribute`, `removeAttribute`, and `toggleAttribute` changes to the `style` attribute. The effect checks connected-element notifications against actual mutation records; the lease checks detached owners against their current style snapshot. After the first notification, it also listens on the element so later writes remain visible after detachment. It restores only declarations affected by renderer cleanup and preserves the latest authored values and priorities.

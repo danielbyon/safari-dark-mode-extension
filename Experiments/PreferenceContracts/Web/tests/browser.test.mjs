@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { activationAt, documentEligibility, NativeAccess, TabOverrides } from "../src/activation.ts";
 import { openPopup, UncertainDelivery } from "../src/popup.ts";
-import { DocumentReceiver } from "../src/receiver.ts";
+import { createRendererResourceLoader, DocumentReceiver } from "../src/receiver.ts";
 
 let requestSequence = 0;
 
@@ -26,6 +26,7 @@ const local = {
     nativeAppearance: "light",
     topDocument: "first",
     navigation: 1,
+    topLevelURL: "https://example.com/docs?q=1#top",
     editor: "open",
 };
 const id = {
@@ -568,8 +569,10 @@ function receiverFixture() {
         now,
         (reason) => {
             const handle = { reason, sequence: ++applications };
+            handle.invalidateResource = () => {};
+            handle.dispose = () => effects.delete(handle);
             effects.add(handle);
-            return () => effects.delete(handle);
+            return handle;
         },
         () => {},
     );
@@ -710,13 +713,26 @@ test("finite expiry, generation replacement, and renderer configuration retire a
     receiver.disconnect();
 });
 
+function startPendingResourceRead(receiver, url) {
+    let signal;
+    let markStarted;
+    const started = new Promise((resolve) => { markStarted = resolve; });
+    const result = receiver.readResource(url, () => true, (_url, requestSignal) => {
+        signal = requestSignal;
+        markStarted();
+        return new Promise((resolve) => requestSignal.addEventListener("abort", () => resolve({ value: "late" }), {
+            once: true,
+        }));
+    });
+    return {result, started, get signal() { return signal; }};
+}
+
 test("stylesheet invalidation refreshes the active effect without cancelling its resource work", async () => {
     const appearance = appearanceSource("light");
     const stylesheet = {};
     const refreshes = [];
     let applications = 0;
     let disposals = 0;
-    let resourceSignal;
     const receiver = new DocumentReceiver(
         id,
         () => ({ ...local, nativeAppearance: "light" }),
@@ -740,23 +756,19 @@ test("stylesheet invalidation refreshes the active effect without cancelling its
         policy: shared,
     }), true);
 
-    const pendingRead = receiver.readResource("https://cdn.example.com/theme.css", () => true, (_url, signal) => {
-        resourceSignal = signal;
-        return new Promise((resolve) => signal.addEventListener("abort", () => resolve({ value: "late" }), {
-            once: true,
-        }));
-    });
+    const pendingRead = startPendingResourceRead(receiver, "https://cdn.example.com/theme.css");
+    await pendingRead.started;
     appearance.change("light", { kind: "stylesheets", sheets: [stylesheet] });
 
     assert.equal(applications, 1);
     assert.equal(disposals, 0);
-    assert.equal(resourceSignal.aborted, false);
+    assert.equal(pendingRead.signal.aborted, false);
     assert.deepEqual(refreshes, [[stylesheet]]);
 
     receiver.disconnect();
     assert.equal(disposals, 1);
-    assert.equal(resourceSignal.aborted, true);
-    assert.equal(await pendingRead, undefined);
+    assert.equal(pendingRead.signal.aborted, true);
+    assert.equal(await pendingRead.result, undefined);
 });
 
 test("appearance reentrancy cannot apply a superseded decision or retire its newer effect", () => {
@@ -897,7 +909,6 @@ test("finite deadlines reschedule capped early wakes without retiring current wo
     const alarms = [];
     const appearance = appearanceSource("light");
     let releases = 0;
-    let resourceSignal;
     const receiver = new DocumentReceiver(
         id,
         () => ({
@@ -925,12 +936,8 @@ test("finite deadlines reschedule capped early wakes without retiring current wo
             policy: shared,
         }), true);
         const observationSignal = [...appearance.subscriptions][0].signal;
-        const pendingRead = receiver.readResource("https://cdn.example.com/theme.css", () => true, (_url, signal) => {
-            resourceSignal = signal;
-            return new Promise((resolve) => signal.addEventListener("abort", () => resolve({ value: "late" }), {
-                once: true,
-            }));
-        });
+        const pendingRead = startPendingResourceRead(receiver, "https://cdn.example.com/theme.css");
+        await pendingRead.started;
         assert.equal(alarms.length, 1);
         assert.equal(alarms[0].delay, maximumTimerDelay);
 
@@ -941,7 +948,7 @@ test("finite deadlines reschedule capped early wakes without retiring current wo
         assert.equal(alarms[1].delay, 900);
         assert.equal(alarms[0].signal.aborted, true);
         assert.equal(observationSignal.aborted, false);
-        assert.equal(resourceSignal.aborted, false);
+        assert.equal(pendingRead.signal.aborted, false);
         assert.equal(releases, 0);
         assert.equal(appearance.subscriptions.size, 1);
 
@@ -950,9 +957,9 @@ test("finite deadlines reschedule capped early wakes without retiring current wo
 
         assert.equal(releases, 1);
         assert.equal(observationSignal.aborted, true);
-        assert.equal(resourceSignal.aborted, true);
+        assert.equal(pendingRead.signal.aborted, true);
         assert.equal(appearance.subscriptions.size, 0);
-        assert.equal(await pendingRead, undefined);
+        assert.equal(await pendingRead.result, undefined);
     } finally {
         receiver.disconnect();
     }
@@ -1097,6 +1104,365 @@ test("every hop and resource requires fresh permission; delayed work is cancelle
     second.receiver.disconnect();
     late.resolve({ value: "stale" });
     assert.equal(await afterDisconnect, undefined);
+});
+
+test("resource reads await asynchronous permission checks before starting transport", async () => {
+    const { receiver, publish } = receiverFixture();
+    publish(1);
+    const url = "https://cdn.example.com/theme.css";
+    const permission = pending();
+    const calls = [];
+    const read = receiver.readResource(
+        url,
+        () => permission.promise,
+        async (requestedURL) => {
+            calls.push(requestedURL);
+            return { value: "authorized-css" };
+        },
+    );
+
+    assert.deepEqual(calls, []);
+    permission.resolve(true);
+    assert.equal(await read, "authorized-css");
+    assert.deepEqual(calls, [url]);
+});
+
+test("renderer transport uses receiver authorization and rejects redirects before following them", async () => {
+    const receiver = new DocumentReceiver(id, () => local, now, () => ({
+        invalidateResource() {},
+        dispose() {},
+    }), () => {});
+    assert.equal(receiver.deliver({
+        recipient: id,
+        revision: 1,
+        generation: 1,
+        topDocument: "first",
+        navigation: 1,
+        policy: shared,
+    }), true);
+    const imageURL = "https://cdn.example/image.png";
+    const calls = [];
+    const loader = createRendererResourceLoader(receiver, {
+        granted: async (url) => url === "https://cdn.example/theme.css" || url === imageURL,
+        fetch: async (url, options) => {
+            calls.push([url, options]);
+            if (url === imageURL) {
+                return new Response(new Uint8Array([0]), {
+                    status: 200,
+                    headers: {"Content-Type": "image/png"},
+                });
+            }
+            return new Response("authorized stylesheet", {
+                status: 200,
+                headers: {"Content-Type": "text/css; charset=utf-8"},
+            });
+        },
+    });
+    const request = {
+        url: "https://cdn.example/theme.css",
+        responseType: "text",
+        mimeType: "text/css",
+        origin: "https://example.com",
+    };
+
+    assert.equal(await loader.authorize(request), true);
+    assert.equal(await loader.fetch(request), "authorized stylesheet");
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0][1].redirect, "error");
+    assert.equal(calls[0][1].credentials, "omit");
+    assert.equal(calls[0][1].cache, "no-store");
+    assert.ok(calls[0][1].signal instanceof AbortSignal);
+    const imageRequest = {
+        url: imageURL,
+        responseType: "data-url",
+        mimeType: "image/png",
+        origin: "https://example.com",
+    };
+    assert.equal(await loader.authorize(imageRequest), true);
+    assert.equal(await loader.fetch(imageRequest), "data:image/png;base64,AA==");
+    assert.equal(calls.length, 2);
+    assert.equal(await loader.fetch({...request, url: "https://denied.example/theme.css"}), undefined);
+    assert.equal(calls.length, 2);
+    loader.dispose();
+    receiver.disconnect();
+});
+
+test("renderer transport refuses oversized response bodies", async () => {
+    const receiver = new DocumentReceiver(id, () => local, now, () => ({
+        invalidateResource() {},
+        dispose() {},
+    }), () => {});
+    assert.equal(receiver.deliver({
+        recipient: id,
+        revision: 1,
+        generation: 1,
+        topDocument: "first",
+        navigation: 1,
+        policy: shared,
+    }), true);
+    let bodyCancelled = false;
+    const body = new globalThis.ReadableStream({
+        pull(controller) {
+            controller.enqueue(new Uint8Array(1024 * 1024));
+        },
+        cancel() {
+            bodyCancelled = true;
+        },
+    });
+    const loader = createRendererResourceLoader(receiver, {
+        granted: () => true,
+        fetch: async () => new Response(body, {status: 200}),
+    });
+
+    let timer;
+    const result = await Promise.race([loader.fetch({
+        url: "https://cdn.example/large.txt",
+        responseType: "text",
+    }).then(() => "resolved", (error) => error.message), new Promise((resolve) => {
+        timer = globalThis.setTimeout(() => resolve("timed out"), 1000);
+    })]);
+    globalThis.clearTimeout(timer);
+
+    assert.equal(result, "Resource response exceeds 16 MiB");
+    assert.equal(bodyCancelled, true);
+    loader.dispose();
+    receiver.disconnect();
+});
+
+test("resource-grant revocation cancels a stalled response-body read", async (t) => {
+    const receiver = new DocumentReceiver(id, () => local, now, () => ({
+        invalidateResource() {},
+        dispose() {},
+    }), () => {});
+    assert.equal(receiver.deliver({
+        recipient: id,
+        revision: 1,
+        generation: 1,
+        topDocument: "first",
+        navigation: 1,
+        policy: shared,
+    }), true);
+
+    const url = "https://cdn.example/stalled.txt";
+    const readStarted = pending();
+    let signal;
+    let cancellations = 0;
+    const reader = {
+        read() {
+            readStarted.resolve();
+            return new Promise(() => {});
+        },
+        cancel() {
+            cancellations++;
+            return Promise.resolve();
+        },
+        releaseLock() {},
+    };
+    const loader = createRendererResourceLoader(receiver, {
+        granted: () => true,
+        fetch: async (_requestedURL, options) => {
+            signal = options.signal;
+            return {
+                ok: true,
+                status: 200,
+                redirected: false,
+                headers: {get: () => "text/plain"},
+                body: {getReader: () => reader},
+            };
+        },
+    });
+    t.after(() => {
+        loader.dispose();
+        receiver.disconnect();
+    });
+
+    const read = loader.fetch({url, responseType: "text"});
+    await readStarted.promise;
+    receiver.resourceGrantChanged(url);
+    assert.equal(signal.aborted, true);
+
+    let timer;
+    const result = await Promise.race([
+        read,
+        new Promise((resolve) => {
+            timer = globalThis.setTimeout(() => resolve("stalled"), 1000);
+        }),
+    ]);
+    globalThis.clearTimeout(timer);
+
+    assert.equal(result, undefined);
+    assert.equal(cancellations, 1);
+});
+
+test("disposing a renderer resource loader cancels and discards non-cooperative responses", async () => {
+    const receiver = new DocumentReceiver(id, () => local, now, () => ({
+        invalidateResource() {},
+        dispose() {},
+    }), () => {});
+    assert.equal(receiver.deliver({
+        recipient: id,
+        revision: 1,
+        generation: 1,
+        topDocument: "first",
+        navigation: 1,
+        policy: shared,
+    }), true);
+    const response = pending();
+    const started = pending();
+    const loader = createRendererResourceLoader(receiver, {
+        granted: () => true,
+        fetch: async (_url, options) => {
+            started.resolve(options.signal);
+            return response.promise;
+        },
+    });
+    const request = {url: "https://cdn.example/image.png", responseType: "text"};
+    const read = loader.fetch(request);
+
+    const signal = await started.promise;
+    loader.dispose();
+    assert.equal(signal.aborted, true);
+    response.resolve(new Response("late response", {status: 200}));
+    assert.equal(await read, undefined);
+    receiver.disconnect();
+});
+
+test("a rejected transport cannot escape after its receiver lifetime retires", async () => {
+    const { receiver, publish } = receiverFixture();
+    publish(1);
+    const transport = pending();
+    const started = pending();
+    const read = receiver.readResource(
+        "https://cdn.example.com/theme.css",
+        () => true,
+        async () => {
+            started.resolve();
+            return transport.promise;
+        },
+    );
+
+    await started.promise;
+    receiver.disconnect();
+    transport.reject(new Error("late transport failure"));
+    assert.equal(await read, undefined);
+});
+
+test("resource-grant changes cancel matching reads without retiring the document", async () => {
+    const { receiver, publish, effects } = receiverFixture();
+    publish(1);
+    const first = "https://first.example/theme.css";
+    const second = "https://second.example/theme.css";
+    const firstReply = pending();
+    const secondReply = pending();
+    const firstStarted = pending();
+    const secondStarted = pending();
+    const firstRead = receiver.readResource(first, () => true, async (_url, signal) => {
+        firstStarted.resolve(signal);
+        return firstReply.promise;
+    });
+    const secondRead = receiver.readResource(second, () => true, async (_url, signal) => {
+        secondStarted.resolve(signal);
+        return secondReply.promise;
+    });
+    const [firstSignal, secondSignal] = await Promise.all([firstStarted.promise, secondStarted.promise]);
+    const currentEffect = [...effects].find((effect) => effect !== "website");
+
+    receiver.resourceGrantChanged(first);
+
+    assert.equal(firstSignal.aborted, true);
+    assert.equal(secondSignal.aborted, false);
+    secondReply.resolve({ value: "still-authorized" });
+    firstReply.resolve({ value: "stale" });
+    assert.equal(await firstRead, undefined);
+    assert.equal(await secondRead, "still-authorized");
+    assert.equal(effects.has(currentEffect), true);
+});
+
+test("resource-grant changes invalidate renderer output for the affected origin", async () => {
+    const origin = "https://cdn.example.com";
+    const invalidations = [];
+    const receiver = new DocumentReceiver(
+        id,
+        () => local,
+        now,
+        () => ({
+            invalidateResource(value) { invalidations.push(value); },
+            dispose() {},
+        }),
+        () => {},
+    );
+    assert.equal(receiver.deliver({
+        recipient: id,
+        revision: 1,
+        generation: 1,
+        topDocument: "first",
+        navigation: 1,
+        policy: shared,
+    }), true);
+
+    receiver.resourceGrantChanged(`${origin}/theme.css`);
+
+    assert.deepEqual(invalidations, [origin]);
+    assert.equal(await receiver.readResource(`${origin}/still-allowed.css`, () => true, async () => ({
+        value: "document remains eligible",
+    })), "document remains eligible");
+    receiver.disconnect();
+});
+
+test("a rejected renderer resource invalidation disconnects the receiver", async () => {
+    const origin = "https://cdn.example.com";
+    let disposed = false;
+    let transportCalls = 0;
+    const receiver = new DocumentReceiver(
+        id,
+        () => local,
+        now,
+        () => ({
+            invalidateResource() { return false; },
+            dispose() { disposed = true; },
+        }),
+        () => {},
+    );
+    assert.equal(receiver.deliver({
+        recipient: id,
+        revision: 1,
+        generation: 1,
+        topDocument: "first",
+        navigation: 1,
+        policy: shared,
+    }), true);
+
+    receiver.resourceGrantChanged(`${origin}/theme.css`);
+
+    assert.equal(disposed, true);
+    assert.equal(await receiver.readResource(`${origin}/still-allowed.css`, () => true, async () => {
+        transportCalls++;
+        return { value: "must not load after invalidation failure" };
+    }), undefined);
+    assert.equal(transportCalls, 0);
+});
+
+test("a grant result superseded by resource revocation cannot start transport", async () => {
+    const { receiver, publish } = receiverFixture();
+    publish(1);
+    const url = "https://cdn.example.com/theme.css";
+    const queried = pending();
+    const permission = pending();
+    const calls = [];
+    const read = receiver.readResource(url, () => {
+        queried.resolve();
+        return permission.promise;
+    }, async (requestedURL) => {
+        calls.push(requestedURL);
+        return { value: "stale" };
+    });
+
+    await queried.promise;
+    receiver.resourceGrantChanged(url);
+    permission.resolve(true);
+
+    assert.equal(await read, undefined);
+    assert.deepEqual(calls, []);
 });
 
 test("access refresh cannot resurrect a superseded native grant or invent a validity period", () => {
@@ -1324,6 +1690,177 @@ test("withdrawal at an earlier redirect hop invalidates the pending result", asy
     permitted.delete(first);
     answer.resolve({ value: "obsolete" });
     assert.equal(await result, undefined);
+});
+
+test("a grant revoked after authorization cannot start a non-cooperative transport", async () => {
+    const {receiver, publish} = receiverFixture();
+    publish(1);
+    const address = "https://resource.example/theme.css";
+    const authorization = pending();
+    let transportCalls = 0;
+    const result = receiver.readResource(
+        address,
+        () => authorization.promise,
+        async () => {
+            transportCalls++;
+            return {value: "obsolete"};
+        },
+    );
+
+    authorization.resolve(true);
+    queueMicrotask(() => receiver.resourceGrantChanged(address));
+
+    assert.equal(await result, undefined);
+    assert.equal(transportCalls, 0);
+});
+
+function grantThenRevokeBeforeCallerResumes(receiver, address) {
+    queueMicrotask(() => queueMicrotask(() => receiver.resourceGrantChanged(address)));
+    return Promise.resolve(true);
+}
+
+test("authorization is rechecked after its final epoch check before delivery", async () => {
+    const {receiver, publish} = receiverFixture();
+    publish(1);
+    const address = "https://resource.example/theme.css";
+    const loader = createRendererResourceLoader(receiver, {
+        granted: () => grantThenRevokeBeforeCallerResumes(receiver, address),
+    });
+
+    const authorized = await loader.authorize({url: address, responseType: "text"});
+    assert.equal(authorized, false);
+    loader.dispose();
+});
+
+test("a resource value is rechecked after its final epoch check before delivery", async () => {
+    const {receiver, publish} = receiverFixture();
+    publish(1);
+    const address = "https://resource.example/theme.css";
+    let grantChecks = 0;
+    let transportCalls = 0;
+    const result = receiver.readResource(
+        address,
+        () => {
+            grantChecks++;
+            if (grantChecks !== 2) return true;
+            return grantThenRevokeBeforeCallerResumes(receiver, address);
+        },
+        async () => {
+            transportCalls++;
+            return {value: "obsolete"};
+        },
+    );
+
+    assert.equal(await result, undefined);
+    assert.equal(grantChecks, 2);
+    assert.equal(transportCalls, 1);
+});
+
+test("a renderer loader drops a resource value revoked before caller delivery", async () => {
+    const {receiver, publish} = receiverFixture();
+    publish(1);
+    const address = "https://resource.example/theme.css";
+    let grantChecks = 0;
+    let transportCalls = 0;
+    const loader = createRendererResourceLoader(receiver, {
+        granted: () => {
+            grantChecks++;
+            return grantChecks === 2 ? grantThenRevokeBeforeCallerResumes(receiver, address) : true;
+        },
+        fetch: async () => {
+            transportCalls++;
+            return new Response("obsolete", {status: 200});
+        },
+    });
+
+    const result = await loader.fetch({url: address, responseType: "text"});
+
+    assert.equal(result, undefined);
+    assert.equal(grantChecks, 2);
+    assert.equal(transportCalls, 1);
+    loader.dispose();
+});
+
+test("the final multi-hop check revalidates every visited origin before returning", async () => {
+    const {receiver, publish} = receiverFixture();
+    publish(1);
+    const first = "https://first.example/input.css";
+    const last = "https://last.example/output.css";
+    const finalCheckEntered = pending();
+    const finalAnswer = pending();
+    let lastGrantChecks = 0;
+    let transportCalls = 0;
+    const result = receiver.readResource(
+        first,
+        (url) => {
+            if (url === last && ++lastGrantChecks === 2) {
+                finalCheckEntered.resolve();
+                return finalAnswer.promise;
+            }
+            return true;
+        },
+        async (url) => {
+            transportCalls++;
+            return url === first ? {redirect: last} : {value: "obsolete"};
+        },
+    );
+
+    await finalCheckEntered.promise;
+    finalAnswer.resolve(true);
+    queueMicrotask(() => receiver.resourceGrantChanged(first));
+
+    assert.equal(await result, undefined);
+    assert.equal(transportCalls, 2);
+});
+
+test("a disposed resource loader cannot authorize after its grant check resolves", async () => {
+    const {receiver, publish} = receiverFixture();
+    publish(1);
+    const entered = pending();
+    const authorization = pending();
+    const loader = createRendererResourceLoader(receiver, {
+        granted: () => {
+            entered.resolve();
+            return authorization.promise;
+        },
+        fetch: async () => new Response("obsolete"),
+    });
+    const result = loader.authorize({
+        url: "https://resource.example/theme.css",
+        responseType: "text",
+    });
+
+    await entered.promise;
+    loader.dispose();
+    authorization.resolve(true);
+
+    assert.equal(await result, false);
+});
+
+test("a loader created for a superseded decision cannot use the replacement receiver work", async () => {
+    const {receiver, publish} = receiverFixture();
+    publish(1);
+    let transportCalls = 0;
+    const loader = createRendererResourceLoader(receiver, {
+        granted: () => true,
+        fetch: async () => {
+            transportCalls++;
+            return new Response("obsolete");
+        },
+    });
+    publish(2);
+    const request = {
+        url: "https://resource.example/theme.css",
+        responseType: "text",
+    };
+
+    const authorized = await loader.authorize(request);
+    const fetched = await loader.fetch(request);
+
+    assert.equal(authorized, false);
+    assert.equal(fetched, undefined);
+    assert.equal(transportCalls, 0);
+    loader.dispose();
 });
 
 test("an idle receiver restores owned effects and cancels pending work at native expiry", () => {

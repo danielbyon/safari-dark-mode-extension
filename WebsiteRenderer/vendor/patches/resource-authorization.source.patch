@@ -1,0 +1,1064 @@
+diff --git a/src/inject/cache.ts b/src/inject/cache.ts
+index a25b977..7b03bb7 100644
+--- a/src/inject/cache.ts
++++ b/src/inject/cache.ts
+@@ -1,9 +1,4 @@
+-import type {ImageDetails} from './dynamic-theme/image';
+-
+ const STORAGE_KEY_WAS_ENABLED_FOR_HOST = '__darkreader__wasEnabledForHost';
+-const STORAGE_KEY_IMAGE_DETAILS_LIST = '__darkreader__imageDetails_v2_list';
+-const STORAGE_KEY_IMAGE_DETAILS_PREFIX = '__darkreader__imageDetails_v2_';
+-const STORAGE_KEY_CSS_FETCH_PREFIX = '__darkreader__cssFetch_';
+ 
+ export function wasEnabledForHost(): boolean | null {
+     try {
+@@ -25,66 +20,3 @@ export function writeEnabledForHost(value: boolean): void {
+     } catch (err) {
+     }
+ }
+-
+-let imageCacheTimeout: any = 0;
+-const imageDetailsCacheQueue = new Map<string, ImageDetails>();
+-const cachedImageUrls: string[] = [];
+-
+-function writeImageDetailsQueue() {
+-    imageDetailsCacheQueue.forEach((details, url) => {
+-        if (url && url.startsWith('https://')) {
+-            try {
+-                const json = JSON.stringify(details);
+-                sessionStorage.setItem(`${STORAGE_KEY_IMAGE_DETAILS_PREFIX}${url}`, json);
+-                cachedImageUrls.push(url);
+-            } catch (err) {
+-            }
+-        }
+-    });
+-    imageDetailsCacheQueue.clear();
+-    sessionStorage.setItem(STORAGE_KEY_IMAGE_DETAILS_LIST, JSON.stringify(cachedImageUrls));
+-}
+-
+-export function writeImageDetailsCache(url: string, imageDetails: ImageDetails): void {
+-    if (!url || !url.startsWith('https://')) {
+-        return;
+-    }
+-    imageDetailsCacheQueue.set(url, imageDetails);
+-    clearTimeout(imageCacheTimeout);
+-    imageCacheTimeout = setTimeout(writeImageDetailsQueue, 1000);
+-}
+-
+-export function readImageDetailsCache(targetMap: Map<string, ImageDetails>): void {
+-    try {
+-        const jsonList = sessionStorage.getItem(STORAGE_KEY_IMAGE_DETAILS_LIST);
+-        if (!jsonList) {
+-            return;
+-        }
+-        const list: string[] = JSON.parse(jsonList);
+-        list.forEach((url) => {
+-            const json = sessionStorage.getItem(`${STORAGE_KEY_IMAGE_DETAILS_PREFIX}${url}`);
+-            if (json) {
+-                const details = JSON.parse(json);
+-                targetMap.set(url, details);
+-            }
+-        });
+-    } catch (err) {
+-    }
+-}
+-
+-export function writeCSSFetchCache(url: string, cssText: string): void {
+-    const key = `${STORAGE_KEY_CSS_FETCH_PREFIX}${url}`;
+-    try {
+-        sessionStorage.setItem(key, cssText);
+-    } catch (err) {
+-    }
+-}
+-
+-export function readCSSFetchCache(url: string): string | null {
+-    const key = `${STORAGE_KEY_CSS_FETCH_PREFIX}${url}`;
+-    try {
+-        return sessionStorage.getItem(key) ?? null;
+-    } catch (err) {
+-    }
+-    return null;
+-}
+diff --git a/src/inject/dynamic-theme/image.ts b/src/inject/dynamic-theme/image.ts
+index 0a27b4d..c16f4dc 100644
+--- a/src/inject/dynamic-theme/image.ts
++++ b/src/inject/dynamic-theme/image.ts
+@@ -8,11 +8,13 @@ import {getHashCode} from '../../utils/text';
+ import {addReadyStateCompleteListener, isReadyStateComplete} from '../utils/dom';
+ import {logWarn} from '../utils/log';
+ 
+-import {bgFetch} from './network';
++import {bgFetch, createResourceOperation} from './network';
++import type {ResourceOperation} from './network';
+ 
+ export interface ImageDetails {
+     src: string;
+     dataURL: string;
++    safeURL?: string;
+     width: number;
+     height: number;
+     isDark: boolean;
+@@ -25,12 +27,21 @@ export interface ImageDetails {
+ 
+ const imageManager = new AsyncQueue();
+ 
+-export async function getImageDetails(url: string): Promise<ImageDetails> {
++export async function getImageDetails(
++    url: string,
++    resourceOperation = createResourceOperation(),
++): Promise<ImageDetails> {
+     // eslint-disable-next-line no-async-promise-executor
+     return new Promise<ImageDetails>(async (resolve, reject) => {
+         try {
+-            let dataURL = url.startsWith('data:') ? url : await getDataURL(url);
+-            const blob = tryConvertDataURLToBlobSync(dataURL) ?? await loadAsBlob(url);
++            let dataURL = url.startsWith('data:') ? url : await getDataURL(url, resourceOperation);
++            if (!resourceOperation.isCurrent()) {
++                throw new Error('The image operation ended before its data was used');
++            }
++            if (!dataURL) {
++                throw new Error('The resource loader did not return authorized image data');
++            }
++            const blob = tryConvertDataURLToBlobSync(dataURL) ?? await loadAsBlob(dataURL);
+             let image: ImageBitmap | HTMLImageElement;
+             let useViewBox = false;
+             if (dataURL.startsWith('data:image/svg+xml')) {
+@@ -70,15 +81,30 @@ export async function getImageDetails(url: string): Promise<ImageDetails> {
+                 image = await tryCreateImageBitmap(blob) ?? await loadImage(dataURL);
+             }
+             imageManager.addTask(() => {
++                if (!resourceOperation.isCurrent()) {
++                    reject(new Error('The image operation ended before image analysis'));
++                    return;
++                }
+                 const analysis = analyzeImage(image);
+-                resolve({
+-                    src: url,
+-                    dataURL: analysis.isLarge ? '' : dataURL,
+-                    width: image.width,
+-                    height: image.height,
+-                    useViewBox,
+-                    ...analysis,
+-                });
++                const remote = isRemoteURL(url);
++                void (async () => {
++                    if (!resourceOperation.isCurrent()) {
++                        throw new Error('The image operation ended before its safe URL was created');
++                    }
++                    const safeURL = remote ? (await tryConvertDataURLToBlobURL(dataURL)) ?? dataURL : undefined;
++                    if (!resourceOperation.isCurrent()) {
++                        throw new Error('The image operation ended before its details were delivered');
++                    }
++                    resolve({
++                        src: url,
++                        dataURL: analysis.isLarge ? '' : dataURL,
++                        safeURL,
++                        width: image.width,
++                        height: image.height,
++                        useViewBox,
++                        ...analysis,
++                    });
++                })().catch(reject);
+             });
+         } catch (error) {
+             reject(error);
+@@ -86,12 +112,24 @@ export async function getImageDetails(url: string): Promise<ImageDetails> {
+     });
+ }
+ 
+-async function getDataURL(url: string): Promise<string> {
++async function getDataURL(url: string, resourceOperation: ResourceOperation): Promise<string> {
+     const parsedURL = new URL(url);
+-    if (parsedURL.origin === location.origin) {
++    if (parsedURL.protocol === 'http:' || parsedURL.protocol === 'https:') {
++        return await bgFetch({url, responseType: 'data-url', origin: location.origin}, resourceOperation);
++    }
++    if (parsedURL.protocol === 'blob:') {
+         return await loadAsDataURL(url);
+     }
+-    return await bgFetch({url, responseType: 'data-url', origin: location.origin});
++    throw new Error('Unsupported image resource URL');
++}
++
++function isRemoteURL(url: string): boolean {
++    try {
++        const protocol = new URL(url).protocol;
++        return protocol === 'http:' || protocol === 'https:';
++    } catch {
++        return false;
++    }
+ }
+ 
+ async function tryCreateImageBitmap(blob: Blob) {
+diff --git a/src/inject/dynamic-theme/index.ts b/src/inject/dynamic-theme/index.ts
+--- a/src/inject/dynamic-theme/index.ts
++++ b/src/inject/dynamic-theme/index.ts
+@@ -20,6 +20,7 @@
+ import {changeMetaThemeColorWhenAvailable, restoreMetaThemeColor} from './meta-theme-color';
+ import {modifyBackgroundColor, modifyBorderColor, modifyForegroundColor} from './modify-colors';
+ import {getModifiedUserAgentStyle, getModifiedFallbackStyle, cleanModificationCache, getSelectionColor, setFilterSelectorHandler} from './modify-css';
++import {invalidateResourceOperations} from './network';
+ import {clearColorPalette, getColorPalette, registerVariablesSheet, releaseVariablesSheet} from './palette';
+ import {mediaFilterSelectors, cleanFilterSelectors, addFilterSelector} from './selectors';
+ import type {FilterSelectorsCollection} from './selectors';
+@@ -1037,46 +1038,67 @@
+ }
+ 
+ export function removeDynamicTheme(): void {
+-    cleanDynamicThemeCache();
+-    shadowPositionObservers.forEach((observer) => observer.disconnect());
+-    shadowPositionObservers.clear();
+-    restoreMetaThemeColor();
+-    restoreInlineChanges();
+-    removeProxy();
+-    removeNode(instanceMarker);
+-    instanceMarker = null;
+-    shadowRootsWithOverrides.clear();
+-    forEach(styleManagers.keys(), (el) => removeManager(el));
+-    loadingStyles.clear();
+-    cleanLoadingLinks();
+-    staticStyles.forEach(removeNode);
+-    staticStyles.clear();
+-    staticStyleMap = new WeakMap();
+-    removeStyleContainer();
++    let hasCleanupFailure = false;
++    let firstCleanupError: unknown;
++    const attemptCleanup = (operation: () => void): void => {
++        try {
++            operation();
++        } catch (error) {
++            if (!hasCleanupFailure) {
++                hasCleanupFailure = true;
++                firstCleanupError = error;
++            }
++        }
++    };
+ 
+-    adoptedStyleManagers.forEach((manager) => manager.destroy());
+-    adoptedStyleManagers.splice(0);
+-
+-    metaObserver && metaObserver.disconnect();
+-    scheduleInversionStyleUpdate.cancel();
++    attemptCleanup(invalidateResourceOperations);
++    shadowPositionObservers.forEach((observer) => attemptCleanup(() => observer.disconnect()));
++    attemptCleanup(() => shadowPositionObservers.clear());
++    attemptCleanup(restoreMetaThemeColor);
++    attemptCleanup(restoreInlineChanges);
++    attemptCleanup(removeProxy);
++    attemptCleanup(() => removeNode(instanceMarker));
++    instanceMarker = null;
++    attemptCleanup(() => shadowRootsWithOverrides.clear());
++    forEach(styleManagers.keys(), (el) => attemptCleanup(() => removeManager(el)));
++    attemptCleanup(() => loadingStyles.clear());
++    attemptCleanup(cleanLoadingLinks);
++    staticStyles.forEach((style) => attemptCleanup(() => removeNode(style)));
++    attemptCleanup(() => staticStyles.clear());
++    staticStyleMap = new WeakMap();
++    attemptCleanup(removeStyleContainer);
+ 
+-    cleaners.forEach((clean) => clean());
+-    cleaners.splice(0);
++    const managers = adoptedStyleManagers.splice(0);
++    managers.forEach((manager) => attemptCleanup(() => manager.destroy()));
+ 
++    if (metaObserver) {
++        attemptCleanup(() => metaObserver?.disconnect());
++    }
++    attemptCleanup(() => scheduleInversionStyleUpdate.cancel());
++
++    const activeCleaners = cleaners.splice(0);
++    activeCleaners.forEach((clean) => attemptCleanup(clean));
++
+     if (__PLUS__) {
+-        removeExtendedStaticOverrides();
++        attemptCleanup(removeExtendedStaticOverrides);
+     }
++
++    // Remove generated styles before releasing object URLs referenced by them.
++    attemptCleanup(cleanDynamicThemeCache);
++    if (hasCleanupFailure) {
++        throw firstCleanupError;
++    }
+ }
+-
+ export function cleanDynamicThemeCache(): void {
++    invalidateResourceOperations();
+     variablesStore.clear();
+     parsedURLCache.clear();
+     cleanFilterSelectors();
+     removeDocumentVisibilityListener();
+     stopWatchingForUpdates();
++    releaseVariablesSheet();
+     cleanModificationCache();
+     clearColorCache();
+-    releaseVariablesSheet();
+     prevTheme = null;
+     prevFixes = null;
+     staticStyleInjector = null;
+diff --git a/src/inject/dynamic-theme/modify-css.ts b/src/inject/dynamic-theme/modify-css.ts
+index 463c739..c36164f 100644
+--- a/src/inject/dynamic-theme/modify-css.ts
++++ b/src/inject/dynamic-theme/modify-css.ts
+@@ -7,13 +7,13 @@ import {clamp} from '../../utils/math';
+ import {isCSSColorSchemePropSupported, isLayerRuleSupported} from '../../utils/platform';
+ import {getMatches} from '../../utils/text';
+ import {getAbsoluteURL} from '../../utils/url';
+-import {readImageDetailsCache, writeImageDetailsCache} from '../cache';
+ import {logWarn, logInfo} from '../utils/log';
+ 
+ import {cssURLRegex, getCSSURLValue, getCSSBaseBath, getRuleMediaText} from './css-rules';
+ import type {ImageDetails} from './image';
+ import {getImageDetails, getFilteredImageURL, getSolidColorImageURL, cleanImageProcessingCache, requestBlobURLCheck, isBlobURLCheckResultReady, tryConvertDataURLToBlobURL} from './image';
+ import {modifyBackgroundColor, modifyBorderColor, modifyForegroundColor, modifyGradientColor, modifyShadowColor, clearColorModificationCache} from './modify-colors';
++import {authorizeResource, createResourceOperation} from './network';
+ import {getSheetScope} from './style-scope';
+ import type {CSSVariableModifier, VariablesStore} from './variables';
+ 
+@@ -343,8 +343,22 @@ function getColorModifier(prop: string, value: string, rule: CSSStyleRule): stri
+ }
+ 
+ const imageDetailsCache = new Map<string, ImageDetails>();
+-const awaitingForImageLoading = new Map<string, Array<(imageDetails: ImageDetails | null) => void>>();
+-let didTryLoadCache = false;
++interface PendingImageLoad {
++    lifetime: unknown;
++    isCurrent: () => boolean;
++    waiters: Array<(imageDetails: ImageDetails | null) => void>;
++}
++
++const awaitingForImageLoading = new Map<string, PendingImageLoad>();
++
++function isRemoteURL(url: string): boolean {
++    try {
++        const protocol = new URL(url).protocol;
++        return protocol === 'http:' || protocol === 'https:';
++    } catch {
++        return false;
++    }
++}
+ 
+ function shouldIgnoreImage(selectorText: string, selectors: string[]) {
+     if (!selectorText || selectors.length === 0) {
+@@ -426,13 +440,13 @@ export function getBgImageModifier(
+     pushFilter: ((type: FilterType) => void) | null = null,
+ ): string | CSSValueModifier | null {
+     try {
+-        if (shouldIgnoreImage(rule.selectorText, ignoreImageSelectors)) {
+-            return value;
+-        }
+-
+         const gradients = parseGradient(value);
+         const urls = getMatches(cssURLRegex, value);
+ 
++        if (shouldIgnoreImage(rule.selectorText, ignoreImageSelectors)) {
++            return urls.length > 0 ? null : value;
++        }
++
+         if (urls.length === 0 && gradients.length === 0) {
+             return value;
+         }
+@@ -451,6 +465,7 @@ export function getBgImageModifier(
+                 .concat(getIndices(urls).map((i) => ({type: 'url', offset: 0, ...i})))
+                 .sort((a, b) => a.index > b.index ? 1 : -1);
+ 
++        const resourceFailure = {denied: false};
+         const getGradientModifier = (gradient: ParsedGradient) => {
+             const {typeGradient, match, hasComma} = gradient;
+ 
+@@ -488,11 +503,6 @@ export function getBgImageModifier(
+         };
+ 
+         const getURLModifier = (urlValue: string) => {
+-            if (!didTryLoadCache) {
+-                didTryLoadCache = true;
+-                readImageDetailsCache(imageDetailsCache);
+-            }
+-
+             let url = getCSSURLValue(urlValue);
+             const isURLEmpty = url.length === 0;
+             const {parentStyleSheet} = rule;
+@@ -502,11 +512,36 @@ export function getBgImageModifier(
+                 getCSSBaseBath(parentStyleSheet.href) :
+                 ownerNode?.baseURI || location.origin;
+             url = getAbsoluteURL(baseURL, url);
++            const remote = isRemoteURL(url);
++            let localResource = false;
++            try {
++                const protocol = new URL(url).protocol;
++                localResource = protocol === 'data:' || protocol === 'blob:';
++            } catch {
++                resourceFailure.denied = true;
++                return async () => null;
++            }
++            if (!remote && !localResource) {
++                resourceFailure.denied = true;
++                return async () => null;
++            }
++            const request = {url, responseType: 'data-url' as const, origin: location.origin};
+ 
+             return async (theme: Theme): Promise<string | null> => {
+                 if (isURLEmpty) {
+                     return "url('')";
+                 }
++                const resourceOperation = createResourceOperation(() => !isCancelled());
++                if (!resourceOperation.isCurrent()) return null;
++                if (remote) {
++                    const authorized = await authorizeResource(request, resourceOperation);
++                    if (!resourceOperation.isCurrent() || !authorized) {
++                        resourceFailure.denied = true;
++                        return null;
++                    }
++                } else if (!resourceOperation.isCurrent()) {
++                    return null;
++                }
+ 
+                 let selector = rule.selectorText;
+                 if (selector) {
+@@ -526,9 +561,18 @@ export function getBgImageModifier(
+                         });
+                     }
+                 }
++                if (!resourceOperation.isCurrent()) return null;
+ 
+                 let imageDetails: ImageDetails | null = null;
+                 if (imageDetailsCache.has(url)) {
++                    if (!resourceOperation.isCurrent()) return null;
++                    if (remote) {
++                        const authorized = await authorizeResource(request, resourceOperation);
++                        if (!resourceOperation.isCurrent() || !authorized) {
++                            resourceFailure.denied = true;
++                            return null;
++                        }
++                    }
+                     imageDetails = imageDetailsCache.get(url)!;
+                 } else {
+                     try {
+@@ -538,41 +582,81 @@ export function getBgImageModifier(
+                                 return null;
+                             }
+                         }
+-                        if (awaitingForImageLoading.has(url)) {
+-                            const awaiters = awaitingForImageLoading.get(url)!;
+-                            imageDetails = await new Promise<ImageDetails | null>((resolve) => awaiters.push(resolve));
++                        const currentPendingImage = awaitingForImageLoading.get(url);
++                        if (
++                            currentPendingImage &&
++                            currentPendingImage.lifetime === resourceOperation.lifetime &&
++                            currentPendingImage.isCurrent()
++                        ) {
++                            const pendingImage = currentPendingImage;
++                            imageDetails = await new Promise<ImageDetails | null>((resolve) => pendingImage.waiters.push(resolve));
++                            if (!pendingImage.isCurrent() || !resourceOperation.isCurrent()) imageDetails = null;
+                             if (!imageDetails) {
++                                if (remote) resourceFailure.denied = true;
+                                 return null;
+                             }
+                         } else {
+-                            awaitingForImageLoading.set(url, []);
+-                            imageDetails = await getImageDetails(url);
+-                            imageDetailsCache.set(url, imageDetails);
+-                            if (!url.startsWith('data:')) {
+-                                const parsedURL = new URL(url);
+-                                if (parsedURL.origin === location.origin) {
+-                                    writeImageDetailsCache(url, imageDetails);
++                            const pendingImage: PendingImageLoad = {
++                                lifetime: resourceOperation.lifetime,
++                                isCurrent: resourceOperation.isCurrent,
++                                waiters: [],
++                            };
++                            awaitingForImageLoading.set(url, pendingImage);
++                            try {
++                                imageDetails = await getImageDetails(url, resourceOperation);
++                            } catch (err) {
++                                pendingImage.waiters.forEach((resolve) => resolve(null));
++                                if (awaitingForImageLoading.get(url) === pendingImage) {
++                                    awaitingForImageLoading.delete(url);
+                                 }
++                                throw err;
++                            }
++                            const authorized = !remote || await authorizeResource(request, resourceOperation);
++                            if (
++                                !resourceOperation.isCurrent() ||
++                                !pendingImage.isCurrent() ||
++                                awaitingForImageLoading.get(url) !== pendingImage ||
++                                !authorized
++                            ) {
++                                imageDetails = null;
++                            }
++                            if (imageDetails) {
++                                imageDetailsCache.set(url, imageDetails);
++                            }
++                            pendingImage.waiters.forEach((resolve) => resolve(imageDetails));
++                            if (awaitingForImageLoading.get(url) === pendingImage) {
++                                awaitingForImageLoading.delete(url);
+                             }
+-                            awaitingForImageLoading.get(url)!.forEach((resolve) => resolve(imageDetails));
+-                            awaitingForImageLoading.delete(url);
+                         }
+-                        if (isCancelled()) {
++                        const authorized = !remote || await authorizeResource(request, resourceOperation);
++                        if (!resourceOperation.isCurrent() || !authorized) {
++                            if (remote) resourceFailure.denied = true;
+                             return null;
+                         }
+                     } catch (err) {
+                         logWarn(err);
+-                        if (awaitingForImageLoading.has(url)) {
+-                            awaitingForImageLoading.get(url)!.forEach((resolve) => resolve(null));
+-                            awaitingForImageLoading.delete(url);
+-                        }
++                        if (remote) resourceFailure.denied = true;
+                     }
+                 }
++                const authorized = !remote || await authorizeResource(request, resourceOperation);
++                if (!resourceOperation.isCurrent() || !authorized) {
++                    if (remote) resourceFailure.denied = true;
++                    return null;
++                }
+                 if (imageDetails) {
+                     const bgImageValue = getBgImageValue(imageDetails, theme);
+                     if (bgImageValue) {
+                         return bgImageValue;
+                     }
++                    if (remote) {
++                        if (imageDetails.safeURL) return `url("${imageDetails.safeURL}")`;
++                        resourceFailure.denied = true;
++                        return null;
++                    }
++                }
++                if (remote) {
++                    resourceFailure.denied = true;
++                    return null;
+                 }
+                 if (url.startsWith('data:')) {
+                     const blobURL = await tryConvertDataURLToBlobURL(url);
+@@ -678,6 +762,7 @@ export function getBgImageModifier(
+             const results = modifiers.filter(Boolean).map((modify) => modify!(theme));
+             if (results.some((r) => r instanceof Promise)) {
+                 return Promise.all(results).then((asyncResults) => {
++                    if (resourceFailure.denied) return null;
+                     return asyncResults.filter(Boolean).join('');
+                 });
+             }
+@@ -784,6 +869,7 @@ export function cleanModificationCache(): void {
+     clearColorModificationCache();
+     imageDetailsCache.clear();
+     cleanImageProcessingCache();
++    awaitingForImageLoading.forEach((pendingImage) => pendingImage.waiters.forEach((resolve) => resolve(null)));
+     awaitingForImageLoading.clear();
+     imageSelectorQueue.clear();
+     classObserver?.disconnect();
+diff --git a/src/inject/dynamic-theme/network.ts b/src/inject/dynamic-theme/network.ts
+index c12cbee..fcbfe1d 100644
+--- a/src/inject/dynamic-theme/network.ts
++++ b/src/inject/dynamic-theme/network.ts
+@@ -1,44 +1,127 @@
+-import type {MessageBGtoCS, MessageCStoBG} from '../../definitions';
+-import {MessageTypeBGtoCS, MessageTypeCStoBG} from '../../utils/message';
+-import {shouldIgnoreCors} from '../../utils/network';
+-import {generateUID} from '../../utils/uid';
+-
+-interface FetchRequest {
++export interface FetchRequest {
+     url: string;
+     responseType: 'data-url' | 'text';
+     mimeType?: string;
+     origin: string;
+ }
+ 
+-const resolvers = new Map<string, (data: string) => void>();
+-const rejectors = new Map<string, (reason?: any) => void>();
++type ResourceAuthorizeHook = (this: object, request: FetchRequest) => boolean | Promise<boolean>;
++type ResourceFetchHook = (
++    this: object,
++    request: FetchRequest,
++) => string | undefined | Promise<string | undefined>;
++
++interface ResourcePluginHooks {
++    authorize?: ResourceAuthorizeHook;
++    fetch?: ResourceFetchHook;
++}
++
++export interface ResourceOperation {
++    readonly lifetime: symbol;
++    readonly isCurrent: () => boolean;
++    readonly plugins: object | undefined;
++    readonly authorize?: ResourceAuthorizeHook;
++    readonly fetch?: ResourceFetchHook;
++}
++
++let resourceOperationLifetime = Symbol('resource operation lifetime');
++
++export function invalidateResourceOperations(): void {
++    resourceOperationLifetime = Symbol('resource operation lifetime');
++}
++
++function isRemoteRequest(request: FetchRequest): boolean {
++    try {
++        const url = new URL(request.url);
++        return (url.protocol === 'http:' || url.protocol === 'https:') && !url.username && !url.password;
++    } catch {
++        return false;
++    }
++}
+ 
+-export async function bgFetch(request: FetchRequest): Promise<string> {
+-    if ((window as any).DarkReader?.Plugins?.fetch) {
+-        return (window as any).DarkReader.Plugins.fetch(request);
+-    }
+-    const parsedURL = new URL(request.url);
+-    if (parsedURL.origin !== request.origin && shouldIgnoreCors(parsedURL)) {
+-        throw new Error('Cross-origin limit reached');
+-    }
+-    return new Promise<string>((resolve, reject) => {
+-        const id = generateUID();
+-        resolvers.set(id, resolve);
+-        rejectors.set(id, reject);
+-        chrome.runtime.sendMessage<MessageCStoBG>({type: MessageTypeCStoBG.FETCH, data: request, id});
++function isResourceAuthorizeHook(value: unknown): value is ResourceAuthorizeHook {
++    return typeof value === 'function';
++}
++
++function isResourceFetchHook(value: unknown): value is ResourceFetchHook {
++    return typeof value === 'function';
++}
++
++function currentResourcePlugins(): object | undefined {
++    const darkReader = (window as Window & {DarkReader?: {Plugins?: unknown}}).DarkReader;
++    const plugins = darkReader?.Plugins;
++    return plugins && typeof plugins === 'object' ? plugins : undefined;
++}
++
++function currentResourcePluginHooks(plugins: object | undefined): ResourcePluginHooks {
++    if (!plugins) return {};
++    const candidate = plugins as {authorize?: unknown; fetch?: unknown};
++    return {
++        authorize: isResourceAuthorizeHook(candidate.authorize) ? candidate.authorize : undefined,
++        fetch: isResourceFetchHook(candidate.fetch) ? candidate.fetch : undefined,
++    };
++}
++
++/** Capture the hooks and lifetime that own one resource operation. */
++export function createResourceOperation(
++    isCurrent: () => boolean = () => true,
++): ResourceOperation {
++    const lifetime = resourceOperationLifetime;
++    const plugins = currentResourcePlugins();
++    const hooks = currentResourcePluginHooks(plugins);
++    const operation = Object.freeze({
++        lifetime,
++        isCurrent: () => lifetime === resourceOperationLifetime && isCurrent(),
++        plugins,
++        authorize: hooks.authorize,
++        fetch: hooks.fetch,
+     });
++    return operation;
++}
++
++/** Recheck permission within the operation that will consume the resource. */
++export async function authorizeResource(
++    request: FetchRequest,
++    operation: ResourceOperation = createResourceOperation(),
++): Promise<boolean> {
++    if (!isRemoteRequest(request) || !operation.isCurrent()) {
++        return false;
++    }
++    const {plugins, authorize} = operation;
++    if (!plugins || !authorize) {
++        return false;
++    }
++    try {
++        const allowed = await authorize.call(plugins, request) === true;
++        return allowed && operation.isCurrent();
++    } catch {
++        return false;
++    }
+ }
+ 
+-chrome.runtime.onMessage.addListener(({type, data, error, id}: MessageBGtoCS) => {
+-    if (type === MessageTypeBGtoCS.FETCH_RESPONSE) {
+-        const resolve = resolvers.get(id!);
+-        const reject = rejectors.get(id!);
+-        resolvers.delete(id!);
+-        rejectors.delete(id!);
+-        if (error) {
+-            reject && reject(typeof error === 'string' ? new Error(error) : error);
+-        } else {
+-            resolve && resolve(data);
+-        }
+-    }
+-});
++export async function bgFetch(
++    request: FetchRequest,
++    operation: ResourceOperation = createResourceOperation(),
++): Promise<string> {
++    if (!isRemoteRequest(request) || !operation.isCurrent()) {
++        throw new Error('Unsupported remote resource URL');
++    }
++    if (!await authorizeResource(request, operation) || !operation.isCurrent()) {
++        throw new Error('Resource authorization denied');
++    }
++    const {plugins, fetch} = operation;
++    if (!plugins || !fetch) {
++        throw new Error('Authorized resource transport is unavailable');
++    }
++    if (!operation.isCurrent()) {
++        throw new Error('The resource operation is no longer current');
++    }
++    const value = await fetch.call(plugins, request);
++    if (!operation.isCurrent() || typeof value !== 'string') {
++        throw new Error('The resource operation ended before the response was used');
++    }
++    if (!await authorizeResource(request, operation) || !operation.isCurrent()) {
++        throw new Error('Resource authorization changed before use');
++    }
++    return value;
++}
+diff --git a/src/inject/dynamic-theme/style-manager.ts b/src/inject/dynamic-theme/style-manager.ts
+index f2e903a..90132c7 100644
+--- a/src/inject/dynamic-theme/style-manager.ts
++++ b/src/inject/dynamic-theme/style-manager.ts
+@@ -1,17 +1,16 @@
+ import type {Theme} from '../../definitions';
+ import {forEach} from '../../utils/array';
+ import {removeCSSComments} from '../../utils/css-text/css-text';
+-import {loadAsText} from '../../utils/network';
+ import {isShadowDomSupported, isSafari, isFirefox} from '../../utils/platform';
+ import {getMatchesWithOffsets} from '../../utils/text';
+ import {getAbsoluteURL, isRelativeHrefOnAbsolutePath} from '../../utils/url';
+-import {readCSSFetchCache, writeCSSFetchCache} from '../cache';
+ import {watchForNodePosition, removeNode, iterateShadowHosts, addReadyStateCompleteListener} from '../utils/dom';
+ import {logInfo, logWarn} from '../utils/log';
+ 
+ import {replaceCSSRelativeURLsWithAbsolute, replaceCSSFontFace, getCSSURLValue, cssImportRegex, getCSSBaseBath, ignoredMedia} from './css-rules';
+ import {getStyleInjectionMode, injectStyleAway} from './injection';
+-import {bgFetch} from './network';
++import {authorizeResource, bgFetch, createResourceOperation} from './network';
++import type {ResourceOperation} from './network';
+ import {createStyleSheetModifier} from './stylesheet-modifier';
+ import {createSheetWatcher} from './watch/sheet-changes';
+ 
+@@ -154,8 +153,9 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
+             // Sometimes when <style> element text is too long, it
+             // may still be loading and contain @import later.
+             const cssText = (element.textContent ?? '').trim();
+-            createOrUpdateCORSCopy(cssText, location.href).then(() => {
+-                if (!cancelAsyncOperations) {
++            const resourceOperation = createResourceOperation(() => !isAsyncCancelled());
++            createOrUpdateCORSCopy(cssText, location.href, resourceOperation).then(() => {
++                if (resourceOperation.isCurrent()) {
+                     update();
+                 }
+             });
+@@ -260,6 +260,7 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
+     const loadingLinkId = ++loadingLinkCounter;
+ 
+     async function getRulesAsync(): Promise<CSSRuleList | null> {
++        const resourceOperation = createResourceOperation(() => !isAsyncCancelled());
+         let cssText: string;
+         let cssBasePath: string;
+ 
+@@ -284,7 +285,7 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
+                     logWarn(err);
+                     wasLoadingError = true;
+                 }
+-                if (cancelAsyncOperations) {
++                if (!resourceOperation.isCurrent()) {
+                     return null;
+                 }
+ 
+@@ -303,13 +304,13 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
+             }
+ 
+             try {
+-                cssText = await loadText(element.href);
++                cssText = await loadText(element.href, resourceOperation);
+             } catch (err) {
+                 logWarn(err);
+                 cssText = '';
+             }
+             cssBasePath = getCSSBaseBath(element.href);
+-            if (cancelAsyncOperations) {
++            if (!resourceOperation.isCurrent()) {
+                 return null;
+             }
+         } else if (containsCSSImport()) {
+@@ -319,7 +320,10 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
+             return null;
+         }
+ 
+-        await createOrUpdateCORSCopy(cssText, cssBasePath);
++        await createOrUpdateCORSCopy(cssText, cssBasePath, resourceOperation);
++        if (!resourceOperation.isCurrent()) {
++            return null;
++        }
+         if (corsCopies.has(element)) {
+             return corsCopies.get(element)!.cssRules;
+         }
+@@ -327,13 +331,13 @@ export function manageStyle(element: StyleElement, {update, loadingStart, loadin
+         return null;
+     }
+ 
+-    async function createOrUpdateCORSCopy(cssText: string, cssBasePath: string) {
++    async function createOrUpdateCORSCopy(cssText: string, cssBasePath: string, resourceOperation: ResourceOperation) {
+         if (cssText) {
+             // Sometimes cross-origin stylesheets are protected from direct access
+             // so need to load CSS text and insert it into style element
+             try {
+-                const fullCSSText = await replaceCSSImports(cssText, cssBasePath);
+-                if (cancelAsyncOperations) {
++                const fullCSSText = await replaceCSSImports(cssText, cssBasePath, resourceOperation);
++                if (!resourceOperation.isCurrent()) {
+                     return;
+                 }
+                 if (corsCopies.has(element)) {
+@@ -601,27 +605,22 @@ function getCSSImportURL(importDeclaration: string) {
+     return getCSSURLValue(importDeclaration.substring(7).trim().replace(/;$/, '').replace(/screen$/, ''));
+ }
+ 
+-async function loadText(url: string) {
+-    if (url.startsWith('data:')) {
+-        return await (await fetch(url)).text();
++async function loadText(url: string, resourceOperation: ResourceOperation) {
++    if (!resourceOperation.isCurrent()) {
++        throw new Error('The stylesheet operation is no longer current');
+     }
+-
+-    const cache = readCSSFetchCache(url);
+-    if (cache) {
+-        return cache;
+-    }
+-
+     const parsedURL = new URL(url);
+-    let text: string;
+-    if (parsedURL.origin === location.origin) {
+-        text = await loadAsText(url, 'text/css', location.origin);
+-    } else {
+-        text = await bgFetch({url, responseType: 'text', mimeType: 'text/css', origin: location.origin});
++    if (parsedURL.protocol === 'data:' || parsedURL.protocol === 'blob:') {
++        const text = await (await fetch(url)).text();
++        if (!resourceOperation.isCurrent()) {
++            throw new Error('The stylesheet operation ended before its response was used');
++        }
++        return text;
+     }
+-    if (parsedURL.origin === location.origin) {
+-        writeCSSFetchCache(url, text);
++    if (parsedURL.protocol !== 'http:' && parsedURL.protocol !== 'https:') {
++        throw new Error('Unsupported stylesheet resource URL');
+     }
+-    return text;
++    return await bgFetch({url, responseType: 'text', mimeType: 'text/css', origin: location.origin}, resourceOperation);
+ }
+ 
+ const MAX_CSS_IMPORT_DEPTH = 32;
+@@ -629,10 +628,11 @@ const MAX_CSS_IMPORT_DEPTH = 32;
+ async function replaceCSSImports(
+     cssText: string,
+     basePath: string,
++    resourceOperation: ResourceOperation,
+     cache = new Map<string, string>(),
+     depth = 0
+ ) {
+-    if (depth > MAX_CSS_IMPORT_DEPTH) {
++    if (depth > MAX_CSS_IMPORT_DEPTH || !resourceOperation.isCurrent()) {
+         return '';
+     }
+ 
+@@ -661,24 +661,45 @@ async function replaceCSSImports(
+         } else {
+             const importURL = getCSSImportURL(match.text);
+             const absoluteURL = getAbsoluteURL(basePath, importURL);
+-            if (cache.has(absoluteURL)) {
+-                importedCSS = cache.get(absoluteURL)!;
+-            } else {
+-                try {
+-                    importedCSS = await loadText(absoluteURL);
+-                    cache.set(absoluteURL, importedCSS);
+-                    importedCSS = await replaceCSSImports(
+-                        importedCSS,
++            const remote = absoluteURL.startsWith('http:') || absoluteURL.startsWith('https:');
++            const request = {url: absoluteURL, responseType: 'text' as const, mimeType: 'text/css', origin: location.origin};
++            try {
++                const authorized = !remote || await authorizeResource(request, resourceOperation);
++                if (!resourceOperation.isCurrent() || !authorized) {
++                    importedCSS = '';
++                } else {
++                    let source: string;
++                    if (cache.has(absoluteURL)) {
++                        source = cache.get(absoluteURL)!;
++                    } else {
++                        source = await loadText(absoluteURL, resourceOperation);
++                        const responseAuthorized = !remote || await authorizeResource(request, resourceOperation);
++                        if (!resourceOperation.isCurrent() || !responseAuthorized) {
++                            importedCSS = '';
++                            source = '';
++                        } else {
++                            cache.set(absoluteURL, source);
++                        }
++                    }
++                    importedCSS = source ? await replaceCSSImports(
++                        source,
+                         getCSSBaseBath(absoluteURL),
++                        resourceOperation,
+                         cache,
+                         depth + 1
+-                    );
+-                } catch (err) {
+-                    logWarn(err);
+-                    importedCSS = '';
++                    ) : '';
++                    // Nested imports can outlive this grant, so check again before returning the sheet.
++                    const deliveryAuthorized = !remote || await authorizeResource(request, resourceOperation);
++                    if (!resourceOperation.isCurrent() || !deliveryAuthorized) importedCSS = '';
+                 }
++            } catch (err) {
++                logWarn(err);
++                importedCSS = '';
+             }
+         }
++        if (!resourceOperation.isCurrent()) {
++            return '';
++        }
+         cssText = (
+             cssText.substring(0, match.offset + diff) +
+             importedCSS +
+@@ -690,5 +711,5 @@ async function replaceCSSImports(
+ 
+     cssText = cssText.trim();
+ 
+-    return cssText;
++    return resourceOperation.isCurrent() ? cssText : '';
+ }
+diff --git a/src/inject/dynamic-theme/inline-style.ts b/src/inject/dynamic-theme/inline-style.ts
+index 5bdb01d..4a22786 100644
+--- a/src/inject/dynamic-theme/inline-style.ts
++++ b/src/inject/dynamic-theme/inline-style.ts
+@@ -10,7 +10,7 @@ import {logWarn} from '../utils/log';
+ 
+ import {iterateCSSDeclarations} from './css-rules';
+ import {getImageDetails} from './image';
+-import {getModifiableCSSDeclaration} from './modify-css';
++import {getModifiableCSSDeclaration, isSafeResourceOutput} from './modify-css';
+ import type {CSSVariableModifier, ModifiedVarDeclaration} from './variables';
+ import {variablesStore} from './variables';
+ 
+@@ -613,6 +613,7 @@ export function overrideInlineStyle(element: HTMLElement, theme: Theme, ignoreIn
+         }
+ 
+         function setStaticValue(value: string) {
++            if (!isSafeResourceOutput(modifierCSSProp, value)) return;
+             if (__PLUS__) {
+                 setInlineStyleValue(element, sourceAttr, sourceCSSProp, targetCSSProp, srcVal, value);
+                 return;
+@@ -639,6 +640,7 @@ export function overrideInlineStyle(element: HTMLElement, theme: Theme, ignoreIn
+                 });
+                 declarations.forEach(({property, value}) => {
+                     if (!(value instanceof Promise)) {
++                        if (!isSafeResourceOutput(property, value)) return;
+                         if (__PLUS__) {
+                             setInlineStyleValue(element, sourceAttr, sourceCSSProp, property, srcVal, value);
+                             return;
+diff --git a/src/inject/dynamic-theme/modify-css.ts b/src/inject/dynamic-theme/modify-css.ts
+index c36164f..37165cc 100644
+--- a/src/inject/dynamic-theme/modify-css.ts
++++ b/src/inject/dynamic-theme/modify-css.ts
+@@ -65,6 +65,51 @@ const bgPropsToCopy = [
+     'background-size',
+ ];
+ 
++const imageResourceProperties = new Set(['background', 'background-image', 'list-style-image']);
++
++function isImageResourceProperty(property: string): boolean {
++    return imageResourceProperties.has(property) || property.startsWith('--darkreader-bgimg') || property === '--darkreader-inline-bgimage';
++}
++
++/** Normalize image values through CSSOM before checking their resource URLs. */
++function normalizeImageResourceValue(property: string, value: string): string | null {
++    const parserProperty = property.startsWith('--') ? 'background-image' : property;
++    const probe = document.createElement('span').style;
++    probe.setProperty(parserProperty, value);
++    const normalized = probe.getPropertyValue(parserProperty);
++    if (!normalized) return /(?:url|image-set|image)\s*\(/i.test(value) ? null : value;
++    return normalized;
++}
++
++/** Reject renderer output that contains a remote or unresolved image resource. */
++export function isSafeResourceOutput(property: string, value: string): boolean {
++    const imageProperty = isImageResourceProperty(property);
++    const parserProperty = imageProperty && !property.startsWith('--') ? property : 'background-image';
++    const probe = document.createElement('span').style;
++    probe.setProperty(parserProperty, value);
++    const normalized = probe.getPropertyValue(parserProperty);
++    if (!normalized) return !/(?:url|image-set|image)\s*\(/i.test(value);
++
++    const variableNames = getMatches(/var\(\s*(--[\w-]+)/gi, normalized);
++    if (imageProperty && variableNames.length > 0) return false;
++
++    const urlValues = getMatches(cssURLRegex, normalized);
++    if (/(?:url|image-set|image)\s*\(/i.test(normalized) && urlValues.length === 0) return false;
++    const valueOutsideURLs = normalized.replace(cssURLRegex, 'url()');
++    if (/image-set\(/i.test(valueOutsideURLs) && /["']/.test(valueOutsideURLs)) return false;
++
++    return urlValues.every((urlValue) => {
++        const url = getCSSURLValue(urlValue);
++        if (url.startsWith('#')) return true;
++        try {
++            const protocol = new URL(url, document.baseURI).protocol;
++            return protocol === 'data:' || protocol === 'blob:';
++        } catch {
++            return false;
++        }
++    });
++}
++
+ export function getModifiableCSSDeclaration(
+     property: string,
+     value: string,
+@@ -73,6 +118,12 @@ export function getModifiableCSSDeclaration(
+     ignoreImageSelectors: string[],
+     isCancelled: () => boolean,
+ ): ModifiableCSSDeclaration | null {
++    const originalValue = value;
++    if (isImageResourceProperty(property) || (property.startsWith('--') && /image-set\s*\(/i.test(value))) {
++        const normalizedValue = normalizeImageResourceValue(property, value);
++        if (normalizedValue === null) return null;
++        value = normalizedValue;
++    }
+     let modifier: ModifiableCSSDeclaration['value'] | null = null;
+     if (property.startsWith('--')) {
+         modifier = getVariableModifier(variablesStore, property, value, rule, ignoreImageSelectors, isCancelled);
+@@ -121,7 +172,7 @@ export function getModifiableCSSDeclaration(
+         return null;
+     }
+ 
+-    return {property, value: modifier, important: getPriority(rule.style, property), sourceValue: value};
++    return {property, value: modifier, important: getPriority(rule.style, property), sourceValue: originalValue};
+ }
+ 
+ function joinSelectors(...selectors: string[]) {
+diff --git a/src/inject/dynamic-theme/stylesheet-modifier.ts b/src/inject/dynamic-theme/stylesheet-modifier.ts
+index 0c0e7d2..5bc9ed5 100644
+--- a/src/inject/dynamic-theme/stylesheet-modifier.ts
++++ b/src/inject/dynamic-theme/stylesheet-modifier.ts
+@@ -5,7 +5,7 @@ import {createAsyncTasksQueue} from '../../utils/throttle';
+ import {iterateCSSRules, iterateCSSDeclarations, isMediaRule, isLayerRule, isContainerRule, isStyleRule} from './css-rules';
+ import {themeCacheKeys} from './modify-colors';
+ import type {ModifiableCSSDeclaration, ModifiableCSSRule} from './modify-css';
+-import {getModifiableCSSDeclaration} from './modify-css';
++import {getModifiableCSSDeclaration, isSafeResourceOutput} from './modify-css';
+ import {variablesStore} from './variables';
+ import type {CSSVariableModifier} from './variables';
+ 
+@@ -203,7 +203,10 @@ export function createStyleSheetModifier(): StyleSheetModifier {
+             let ruleText = `${selectorText} {`;
+             for (const dec of declarations) {
+                 const {property, value, important} = dec;
+-                if (value) {
++                const safeValue = Array.isArray(value)
++                    ? value.every((entry) => isSafeResourceOutput(entry.property, entry.value))
++                    : value === null || isSafeResourceOutput(property, value);
++                if (value && safeValue) {
+                     ruleText += ` ${property}: ${value}${important ? ' !important' : ''};`;
+                 }
+             }

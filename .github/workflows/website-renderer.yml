@@ -4,11 +4,13 @@ on:
   pull_request:
     paths:
       - 'WebsiteRenderer/**'
+      - 'Experiments/PreferenceContracts/Web/**'
       - '.github/workflows/website-renderer.yml'
   push:
     branches: [main, 'codex/**']
     paths:
       - 'WebsiteRenderer/**'
+      - 'Experiments/PreferenceContracts/Web/**'
       - '.github/workflows/website-renderer.yml'
   workflow_dispatch:
 
@@ -33,6 +35,9 @@ jobs:
           cache: npm
           cache-dependency-path: WebsiteRenderer/package-lock.json
       - run: npm ci
+      - name: Install Web package dependencies
+        run: npm ci
+        working-directory: Experiments/PreferenceContracts/Web
       - name: Build and compare generated digests
         run: |
           npm run build

@@ -36,6 +36,7 @@ test("permanent evidence without the approved validity discriminator fails close
     const permanentAccess = native.result;
     const authority = {
         grant: "granted",
+        topLevelURL: "https://example.test/",
         paused: false,
         access: permanentAccess,
         nativeAppearance: "light",
@@ -83,6 +84,7 @@ test("version two non-expiring evidence enables rendering without an expiry time
     }), true);
     const authority = {
         grant: "granted",
+        topLevelURL: "https://example.test/",
         paused: false,
         access: native.result,
         nativeAppearance: "light",
@@ -128,6 +130,7 @@ test("finite verified subscription evidence still enables and later releases ren
     const now = 100;
     const authority = {
         grant: "granted",
+        topLevelURL: "https://example.test/",
         paused: false,
         access: { status: "valid", evidence: { validity: { kind: "finite", validUntil: 200 } } },
         nativeAppearance: "light",

@@ -1,7 +1,11 @@
 import { activationAt, documentEligibility, type DocumentAuthority, type PagePolicy } from "./activation.ts";
 import type { AppearanceChange, NativeAppearanceSource } from "./native-appearance-monitor.ts";
 import { sameReceiver, type ReceiverAddress } from "./popup.ts";
-import { evaluate } from "./resolver.ts";
+import { evaluate, type ResolvedAppearance } from "./resolver.ts";
+import { ResourceOperationLifetime, type ResourceHop } from "./resource-loader.ts";
+
+export { createRendererResourceLoader } from "./resource-loader.ts";
+export type { RendererResourceRequest } from "./resource-loader.ts";
 
 interface Decision {
     recipient: ReceiverAddress;
@@ -10,6 +14,8 @@ interface Decision {
     generation?: number;
     topDocument: string;
     navigation: number;
+    topLevelURL?: string;
+    appearance?: ResolvedAppearance;
     editor?: string;
 }
 type Effect = "active" | "preview";
@@ -28,6 +34,7 @@ interface Evaluation {
 interface AppliedEffectHandle {
     dispose(): void;
     refresh?(sheets?: Iterable<CSSStyleSheet>): unknown;
+    invalidateResource?(origin: string): unknown;
 }
 type AppliedEffectOutput = (() => void) | AppliedEffectHandle;
 
@@ -44,14 +51,13 @@ const wakeAtExpiry: Deadline = (delay, wake, signal) => {
     const timer = setTimeout(wake, Math.min(2_147_483_647, Math.max(0, delay)));
     signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
 };
-type Hop<T> = { redirect: string } | { value: T };
-
 export type PreferenceRead = { status: "committed"; snapshot: unknown } | { status: "unavailable" };
 export interface PreferenceDeliveryContext {
     recipient: ReceiverAddress;
     /** Increase for every fresh evaluation so same-revision environment changes stay ordered. */
     generation: number;
     url: string;
+    topLevelURL: string;
     topDocument: string;
     navigation: number;
     editor?: string;
@@ -65,6 +71,7 @@ interface ResolvedPreferences {
     revision: number;
     activation: ActivationMode;
     useMyTheme: boolean;
+    appearance: ResolvedAppearance;
 }
 
 function isResolvedPreferences(value: unknown): value is ResolvedPreferences {
@@ -73,11 +80,24 @@ function isResolvedPreferences(value: unknown): value is ResolvedPreferences {
     return typeof candidate.revision === "number" && Number.isSafeInteger(candidate.revision) && candidate.revision >= 0 &&
         (candidate.activation === "on" || candidate.activation === "off" ||
             candidate.activation === "follow-system" || candidate.activation === "schedule") &&
-        typeof candidate.useMyTheme === "boolean";
+        typeof candidate.useMyTheme === "boolean" && isResolvedAppearance(candidate.appearance);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isResolvedAppearance(value: unknown): value is ResolvedAppearance {
+    if (!isRecord(value)) return false;
+    const expected = ["theme", "mode", "background", "text", "link", "brightness", "contrast", "saturation", "warmth", "imageDimming"];
+    if (Object.keys(value).length !== expected.length || !expected.every((key) => Object.hasOwn(value, key))) return false;
+    return typeof value.theme === "string" && value.theme.length > 0 &&
+        (value.mode === "adaptive" || value.mode === "palette") &&
+        typeof value.background === "string" && value.background.length > 0 &&
+        typeof value.text === "string" && value.text.length > 0 &&
+        typeof value.link === "string" && value.link.length > 0 &&
+        [value.brightness, value.contrast, value.saturation, value.warmth, value.imageDimming]
+            .every((number) => typeof number === "number" && Number.isFinite(number));
 }
 
 function isReceiverAddress(value: unknown): value is ReceiverAddress {
@@ -103,6 +123,7 @@ function isUsableDeliveryContext(value: unknown): boolean {
     if (!isRecord(value) || !isReceiverAddress(value.recipient)) return false;
     return typeof value.generation === "number" && Number.isSafeInteger(value.generation) && value.generation >= 0 &&
         typeof value.url === "string" && value.url.length > 0 &&
+        typeof value.topLevelURL === "string" && value.topLevelURL.length > 0 &&
         typeof value.topDocument === "string" && value.topDocument.length > 0 &&
         typeof value.navigation === "number" && Number.isSafeInteger(value.navigation) && value.navigation >= 0 &&
         typeof value.systemDark === "boolean" &&
@@ -114,11 +135,12 @@ export class DocumentReceiver {
     readonly #id: ReceiverAddress;
     readonly #authority: () => DocumentAuthority;
     readonly #now: () => number;
-    readonly #apply: (effect: Effect) => AppliedEffectOutput;
+    readonly #apply: (effect: Effect, appearance?: ResolvedAppearance) => AppliedEffectOutput;
     readonly #deadline: Deadline;
     readonly #appearance?: NativeAppearanceSource;
     readonly #rendererConfiguration?: () => unknown;
     #work = new AbortController();
+    #resourceOperations: ResourceOperationLifetime;
     #deadlineWake?: AbortController;
     #appliedEffect?: AppliedEffectOutput;
     #lifetimeIdentity?: readonly unknown[];
@@ -126,11 +148,20 @@ export class DocumentReceiver {
     #decision?: Decision;
     #rendererIdentity?: unknown;
     #hasRendererIdentity = false;
+    #resourceGrantEpochs = new Map<string, number>();
     #revision = -1;
     #generation = -1;
     #closed = false;
+    #newResourceOperations(work: AbortController): ResourceOperationLifetime {
+        return new ResourceOperationLifetime({
+            isCurrent: () =>
+                !this.#closed && this.#work === work && !work.signal.aborted && this.#eligible() !== undefined,
+            grantEpoch: (origin) => this.#resourceGrantEpochs.get(origin) ?? 0,
+        });
+    }
     #cancelWork(next?: AbortController): void {
         const previous = this.#work;
+        const previousResourceOperations = this.#resourceOperations;
         const dispose = this.#appliedEffect;
         const deadlineWake = this.#deadlineWake;
         const stopObserving = this.#stopObserving;
@@ -138,7 +169,15 @@ export class DocumentReceiver {
         this.#appliedEffect = undefined;
         this.#lifetimeIdentity = undefined;
         this.#stopObserving = undefined;
-        if (next) this.#work = next;
+        if (next) {
+            this.#work = next;
+            this.#resourceOperations = this.#newResourceOperations(next);
+        }
+        try {
+            previousResourceOperations.dispose();
+        } catch {
+            // Retire the rest of the receiver work if resource cleanup fails.
+        }
         try {
             previous.abort();
         } catch {
@@ -164,7 +203,7 @@ export class DocumentReceiver {
         id: ReceiverAddress,
         authority: () => DocumentAuthority,
         now: () => number,
-        apply: (effect: Effect) => AppliedEffectOutput,
+        apply: (effect: Effect, appearance?: ResolvedAppearance) => AppliedEffectOutput,
         deadline: Deadline = wakeAtExpiry,
         environment: ReceiverEnvironment = {},
     ) {
@@ -175,6 +214,7 @@ export class DocumentReceiver {
         this.#deadline = deadline;
         this.#appearance = environment.appearance;
         this.#rendererConfiguration = environment.rendererConfiguration;
+        this.#resourceOperations = this.#newResourceOperations(this.#work);
     }
     /** Check that a committed read belongs to this receiver and its current document.
      * A stale or malformed identity returns false without cancelling current work.
@@ -186,6 +226,7 @@ export class DocumentReceiver {
                 typeof value.generation !== "number" || !Number.isSafeInteger(value.generation) ||
                 value.generation < 0 || value.generation <= this.#generation ||
                 typeof value.topDocument !== "string" || value.topDocument.length === 0 ||
+                typeof value.topLevelURL !== "string" || value.topLevelURL.length === 0 ||
                 typeof value.navigation !== "number" || !Number.isSafeInteger(value.navigation) || value.navigation < 0 ||
                 !sameReceiver(this.#id, value.recipient)
             ) return false;
@@ -206,7 +247,8 @@ export class DocumentReceiver {
             this.disconnect();
             return false;
         }
-        return local.topDocument === value.topDocument && local.navigation === value.navigation;
+        return local.topDocument === value.topDocument && local.navigation === value.navigation &&
+            local.topLevelURL === value.topLevelURL;
     }
     deliver(decision: Decision): boolean {
         if (
@@ -230,7 +272,8 @@ export class DocumentReceiver {
             !Number.isSafeInteger(decision.navigation) ||
             typeof decision.policy?.preview !== "boolean" ||
             typeof decision.policy.active !== "boolean" ||
-            typeof decision.policy.useMyTheme !== "boolean"
+            typeof decision.policy.useMyTheme !== "boolean" ||
+            (decision.appearance !== undefined && !isResolvedAppearance(decision.appearance))
         )
             return false;
         const previousRevision = this.#revision;
@@ -246,9 +289,11 @@ export class DocumentReceiver {
             this.disconnect();
             return false;
         }
+        const topLevelURL = decision.topLevelURL ?? local.topLevelURL;
         if (
             local.topDocument !== decision.topDocument ||
             local.navigation !== decision.navigation ||
+            typeof topLevelURL !== "string" || topLevelURL.length === 0 || local.topLevelURL !== topLevelURL ||
             (decision.policy.preview && (!decision.editor || decision.editor !== local.editor))
         )
             return false;
@@ -261,7 +306,12 @@ export class DocumentReceiver {
         if (this.#closed || this.#revision !== previousRevision || this.#generation !== previousGeneration) return false;
         this.#revision = decision.revision;
         if (decision.generation !== undefined) this.#generation = decision.generation;
-        this.#decision = { ...decision, policy: { ...decision.policy } };
+        this.#decision = {
+            ...decision,
+            topLevelURL,
+            appearance: decision.appearance ? { ...decision.appearance } : undefined,
+            policy: { ...decision.policy },
+        };
         this.#rendererIdentity = rendererIdentity;
         this.#hasRendererIdentity = this.#rendererConfiguration !== undefined;
         this.refresh();
@@ -289,6 +339,7 @@ export class DocumentReceiver {
             if (
                 local.topDocument !== decision.topDocument ||
                 local.navigation !== decision.navigation ||
+                local.topLevelURL !== decision.topLevelURL ||
                 (decision.policy.preview && (!decision.editor || decision.editor !== local.editor))
             ) {
                 this.#decision = undefined;
@@ -317,6 +368,7 @@ export class DocumentReceiver {
                 if (
                     local.topDocument !== decision.topDocument ||
                     local.navigation !== decision.navigation ||
+                    local.topLevelURL !== decision.topLevelURL ||
                     (decision.policy.preview && (!decision.editor || decision.editor !== local.editor))
                 ) {
                     this.#decision = undefined;
@@ -359,6 +411,7 @@ export class DocumentReceiver {
                     decision.policy.active,
                     decision.policy.useMyTheme,
                     decision.policy.preview,
+                    decision.appearance,
                     local.grant,
                     local.paused,
                     local.access.status,
@@ -441,7 +494,7 @@ export class DocumentReceiver {
                 this.#scheduleDeadline(current, evaluation.validUntil);
                 return;
             }
-            const appliedEffect = this.#apply(evaluation.effect);
+            const appliedEffect = this.#apply(evaluation.effect, decision.appearance);
             if (!this.#isCurrentEvaluation(decision, generation) || current.signal.aborted || this.#work !== current) {
                 releaseEffect(appliedEffect);
                 return;
@@ -511,40 +564,55 @@ export class DocumentReceiver {
         this.#decision = undefined;
         this.#cancelWork();
     }
+    /** Cancel reads associated with an origin after its trusted resource grant changes. */
+    resourceGrantChanged(address: string): void {
+        let origin: string;
+        try {
+            const url = new URL(address);
+            if (
+                (url.protocol !== "http:" && url.protocol !== "https:") ||
+                url.username || url.password
+            ) return;
+            origin = url.origin;
+        } catch {
+            return;
+        }
+        this.#resourceGrantEpochs.set(origin, (this.#resourceGrantEpochs.get(origin) ?? 0) + 1);
+        this.#resourceOperations.invalidateOrigin(origin);
+        const applied = this.#appliedEffect;
+        if (applied) {
+            try {
+                if (typeof applied === "function" || !applied.invalidateResource) {
+                    this.disconnect();
+                } else {
+                    if (applied.invalidateResource(origin) === false) this.disconnect();
+                }
+            } catch {
+                this.disconnect();
+            }
+        }
+    }
+    /** Capture the resource scope owned by the receiver's current work identity. */
+    captureResourceLifetime(): ResourceOperationLifetime {
+        return this.#resourceOperations;
+    }
+    /** Recheck a resource grant before consuming a receiver-scoped cache entry. */
+    async isResourceAuthorized(
+        address: string,
+        granted: (url: string) => boolean | Promise<boolean>,
+    ): Promise<boolean> {
+        const result = await this.#resourceOperations.authorize(address, granted);
+        return result.value && result.isCurrent();
+    }
     /** The transport must return one hop without automatic redirect following. Nested imports enter here again. */
     async readResource<T>(
         address: string,
-        granted: (url: string) => boolean,
-        readOne: (url: string, signal: AbortSignal) => Promise<Hop<T>>,
+        granted: (url: string) => boolean | Promise<boolean>,
+        readOne: (url: string, signal: AbortSignal) => Promise<ResourceHop<T>>,
+        callerSignal?: AbortSignal,
     ): Promise<T | undefined> {
-        const { signal } = this.#work;
-        const allowed = (url: string) =>
-            !signal.aborted && this.#eligible() !== undefined && granted(url) === true;
-        const parse = (input: string, base?: string): URL | undefined => {
-            try {
-                return new URL(input, base);
-            } catch {
-                return undefined;
-            }
-        };
-        let url = parse(address);
-        const visited = new Set<string>();
-        while (
-            url &&
-            (url.protocol === "http:" || url.protocol === "https:") &&
-            !url.username &&
-            !url.password
-        ) {
-            const next = url.href;
-            if (visited.has(next) || visited.size >= 20 || !allowed(next)) return undefined;
-            visited.add(next);
-            const reply = await readOne(next, signal);
-            // A grant for an earlier origin may have been withdrawn while the last hop was pending.
-            if (![...visited].every(allowed)) return undefined;
-            if ("value" in reply) return reply.value;
-            url = parse(reply.redirect, next);
-        }
-        return undefined;
+        const result = await this.#resourceOperations.read(address, granted, readOne, callerSignal);
+        return result.isCurrent() ? result.value : undefined;
     }
 }
 
@@ -565,7 +633,7 @@ export function deliverCommittedPreferences(
             receiver.disconnect();
             return false;
         }
-        const resolved: unknown = evaluate({ op: "resolve", source: "committed", url: context.url, saved: read.snapshot });
+        const resolved: unknown = evaluate({ op: "resolve", source: "committed", url: context.topLevelURL, saved: read.snapshot });
         if (!isResolvedPreferences(resolved)) {
             receiver.disconnect();
             return false;
@@ -577,6 +645,8 @@ export function deliverCommittedPreferences(
             generation: context.generation,
             topDocument: context.topDocument,
             navigation: context.navigation,
+            topLevelURL: context.topLevelURL,
+            appearance: resolved.appearance,
             editor: context.editor,
             policy: {
                 active,
