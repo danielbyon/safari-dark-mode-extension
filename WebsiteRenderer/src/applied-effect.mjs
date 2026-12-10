@@ -113,6 +113,8 @@ function readWebsiteSynchronously(readWebsite) {
  * Composed main-world style notifications also preserve website edits to
  * inline properties that the renderer currently owns.
  * The MAIN-world bridge stop event disposes the effect before event dispatch returns.
+ * Remote resource hooks are installed before rendering starts and remain bound to
+ * this effect. Resource invalidation disables output before clearing loader data.
  * `refresh` sends selected stylesheets to the renderer's incremental refresh
  * API. An empty selection refreshes all sheets.
  *
@@ -121,15 +123,19 @@ function readWebsiteSynchronously(readWebsite) {
  *   refreshStylesheets?: (sheets: CSSStyleSheet[]) => unknown,
  *   outputOwnership?: {isOwnedNode?: (node: Node) => boolean, ownsAttribute?: (node: Element, name: string) => boolean,
  *     ownsStyleProperty?: (node: HTMLElement, name: string) => boolean, clear?: () => void}},
- *   enableArguments?: unknown[], isCurrent: () => boolean, onMutation?: (records: MutationRecord[]) => void,
+ *   enableArguments?: unknown[], resourceLoader?: {authorize: (request: object) => boolean | Promise<boolean>,
+ *     fetch: (request: object) => Promise<string | undefined>, invalidate: (origin: string) => void,
+ *     dispose: () => void}, isCurrent: () => boolean, onMutation?: (records: MutationRecord[]) => void,
  *   inlineStyles?: ReturnType<typeof createInlineStyleLease>}} options
  * @returns {{refresh: (sheets?: Iterable<CSSStyleSheet>) => boolean,
- *   withOutputSuspended: <T>(readWebsite: () => T) => T | false, dispose: () => void}}
+ *   withOutputSuspended: <T>(readWebsite: () => T) => T | false,
+ *   invalidateResource: (address: string) => boolean, dispose: () => void}}
  */
 function createAppliedEffect({
     document,
     renderer,
     enableArguments = [],
+    resourceLoader,
     isCurrent,
     onMutation,
     inlineStyles,
@@ -142,13 +148,21 @@ function createAppliedEffect({
     }
     if (!isCurrent()) {
         inlineStyles?.dispose();
-        return {refresh: () => false, dispose() {}};
+        resourceLoader?.dispose?.();
+        return {refresh: () => false, invalidateResource: () => false, dispose() {}};
+    }
+    if (resourceLoader && (typeof resourceLoader.authorize !== "function" ||
+        typeof resourceLoader.fetch !== "function" || typeof resourceLoader.invalidate !== "function" ||
+        typeof resourceLoader.dispose !== "function")) {
+        throw new TypeError("A complete receiver-scoped resource loader is required");
     }
 
     let activeInlineStyles;
     const MutationObserverConstructor = document.defaultView.MutationObserver;
     let state = "active";
     let generation = 0;
+    let resourceTransition = false;
+    let resourceHooks;
     let suspensionDepth = 0;
     let notifyingOutputSuspended = false;
     let acceptingDisposalInlineWrites = false;
@@ -322,6 +336,118 @@ function createAppliedEffect({
 
     function runSuspensionRendererOperation(operation) {
         return runTrackedRendererOperation(operation);
+    }
+
+    function resourceCallIsCurrent() {
+        if (state !== "active" || resourceTransition) return false;
+        if (!isCurrent()) {
+            dispose();
+            return false;
+        }
+        return true;
+    }
+
+    function installResourceHooks() {
+        if (!resourceLoader) return;
+        const rendererDescriptor = Object.getOwnPropertyDescriptor(renderer, "Plugins");
+        let plugins = renderer.Plugins;
+        let createdPlugins = false;
+        if (plugins == null) {
+            plugins = {};
+            Object.defineProperty(renderer, "Plugins", {
+                configurable: true,
+                enumerable: rendererDescriptor?.enumerable ?? true,
+                writable: true,
+                value: plugins,
+            });
+            createdPlugins = true;
+        }
+        if (typeof plugins !== "object" || plugins === null) {
+            throw new TypeError("Dark Reader resource hooks are unavailable");
+        }
+        const fetchDescriptor = Object.getOwnPropertyDescriptor(plugins, "fetch");
+        const authorizeDescriptor = Object.getOwnPropertyDescriptor(plugins, "authorize");
+        const previousFetch = plugins.fetch;
+        const previousAuthorize = plugins.authorize;
+        const fetch = async (request) => {
+            if (!resourceCallIsCurrent()) return undefined;
+            const result = await resourceLoader.fetch(request);
+            return resourceCallIsCurrent() && typeof result === "string" ? result : undefined;
+        };
+        const authorize = async (request) => {
+            if (!resourceCallIsCurrent()) return false;
+            const result = await resourceLoader.authorize(request);
+            return resourceCallIsCurrent() && result === true;
+        };
+        try {
+            Object.defineProperty(plugins, "fetch", {configurable: true, enumerable: true, writable: true, value: fetch});
+            Object.defineProperty(plugins, "authorize", {configurable: true, enumerable: true, writable: true, value: authorize});
+        } catch (error) {
+            if (plugins.fetch === fetch) {
+                if (fetchDescriptor) Object.defineProperty(plugins, "fetch", fetchDescriptor);
+                else delete plugins.fetch;
+            }
+            if (plugins.authorize === authorize) {
+                if (authorizeDescriptor) Object.defineProperty(plugins, "authorize", authorizeDescriptor);
+                else delete plugins.authorize;
+            }
+            if (createdPlugins && renderer.Plugins === plugins) {
+                if (rendererDescriptor) Object.defineProperty(renderer, "Plugins", rendererDescriptor);
+                else delete renderer.Plugins;
+            }
+            throw error;
+        }
+        resourceHooks = () => {
+            if (plugins.fetch === fetch) {
+                if (fetchDescriptor) Object.defineProperty(plugins, "fetch", fetchDescriptor);
+                else delete plugins.fetch;
+            }
+            if (plugins.authorize === authorize) {
+                if (authorizeDescriptor) Object.defineProperty(plugins, "authorize", authorizeDescriptor);
+                else delete plugins.authorize;
+            }
+            if (createdPlugins && renderer.Plugins === plugins &&
+                plugins.fetch === previousFetch && plugins.authorize === previousAuthorize) {
+                if (rendererDescriptor) Object.defineProperty(renderer, "Plugins", rendererDescriptor);
+                else delete renderer.Plugins;
+            }
+            resourceHooks = undefined;
+        };
+    }
+
+    function invalidateResource(address) {
+        if (state !== "active" || !resourceLoader) return false;
+        if (!resourceCallIsCurrent()) return false;
+        let origin;
+        try {
+            const url = new URL(address);
+            if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password) return false;
+            origin = url.origin;
+        } catch {
+            return false;
+        }
+        const entryGeneration = generation;
+        resourceTransition = true;
+        try {
+            runTrackedRendererOperation(() => renderer.disable());
+            if (state !== "active" || generation !== entryGeneration || !isCurrent()) {
+                dispose();
+                return false;
+            }
+            resourceLoader.invalidate(origin);
+            if (state !== "active" || generation !== entryGeneration || !isCurrent()) {
+                dispose();
+                return false;
+            }
+            resourceTransition = false;
+            runTrackedRendererOperation(() => renderer.enable(...enableArguments));
+            return state === "active" && generation === entryGeneration;
+        } catch (error) {
+            dispose();
+            throw error;
+        } finally {
+            if (state === "active") resourceTransition = false;
+        }
     }
 
     function queueRefresh(sheets) {
@@ -572,6 +698,10 @@ function createAppliedEffect({
         attempt(() => activeInlineStyles.restoreLatest());
         attempt(() => activeInlineStyles.dispose());
         attempt(() => renderer.outputOwnership?.clear?.());
+        attempt(() => resourceHooks?.());
+        if (failures.length === 0 && state === "disposing") {
+            attempt(() => resourceLoader?.dispose());
+        }
         state = "disposed";
         if (outermost) {
             suspensionDepth--;
@@ -583,6 +713,7 @@ function createAppliedEffect({
 
     document.addEventListener(INLINE_STYLE_STOP_EVENT, onBridgeRetired, true);
     try {
+        installResourceHooks();
         runTrackedRendererOperation(() => renderer.enable(...enableArguments));
     } catch (error) {
         try {
@@ -593,7 +724,7 @@ function createAppliedEffect({
         throw error;
     }
 
-    return {refresh, withOutputSuspended, dispose};
+    return {refresh, withOutputSuspended, invalidateResource, dispose};
 }
 
 globalThis.WebsiteRenderer ??= {};

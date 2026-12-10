@@ -3,6 +3,7 @@ import {readFile} from "node:fs/promises";
 import test from "node:test";
 import {JSDOM} from "jsdom";
 import {NativeAppearanceMonitor} from "../../Experiments/PreferenceContracts/Web/src/native-appearance-monitor.ts";
+import {createRendererResourceLoader, DocumentReceiver} from "../../Experiments/PreferenceContracts/Web/src/receiver.ts";
 import "../src/inline-style-lease.mjs";
 import "../src/applied-effect.mjs";
 import {readAdaptedRenderer} from "../scripts/adapted-renderer.mjs";
@@ -49,6 +50,380 @@ test("static marker collisions retain their original nodes and contents across e
     renderer.disable();
     verifySiteNodes();
     assert.deepEqual([...document.head.children], siteNodes);
+});
+
+test("denied same-origin images and imported stylesheets keep site-authored styling", async (t) => {
+    const sourceURL = "http://localhost/private.png";
+    const stylesheetURL = "http://localhost/private.css";
+    const authored = `url("${sourceURL}")`;
+    const {document, renderer, window} = page(t, `
+        <style>@import url("${stylesheetURL}"); p { color: red; }</style>
+    `);
+    const body = document.body;
+    body.style.backgroundImage = authored;
+    const authority = {
+        grant: "granted",
+        paused: false,
+        access: {status: "valid", evidence: {validity: {kind: "nonExpiring"}}},
+        nativeAppearance: "light",
+        topDocument: "top",
+        navigation: 0,
+        topLevelURL: window.location.href,
+    };
+    const recipient = {
+        profile: "normal",
+        privateBrowsing: false,
+        tab: 1,
+        frame: 1,
+        document: "child",
+        connection: "resource-denial",
+    };
+    let transportCalls = 0;
+    let pageFetches = 0;
+    const authorizationChecks = [];
+    let receiver;
+    window.fetch = async () => {
+        pageFetches++;
+        throw new Error("The renderer must not bypass the resource loader");
+    };
+    receiver = new DocumentReceiver(
+        recipient,
+        () => authority,
+        () => 1,
+        () => createAppliedEffect({
+            document,
+            renderer,
+            resourceLoader: createRendererResourceLoader(receiver, {
+                granted: (url) => {
+                    authorizationChecks.push(url);
+                    return false;
+                },
+                fetch: async () => {
+                    transportCalls++;
+                    throw new Error("Denied resources must not reach transport");
+                },
+            }),
+            isCurrent: () => true,
+        }),
+        () => {},
+    );
+    assert.equal(receiver.deliver({
+        recipient,
+        revision: 1,
+        generation: 1,
+        topDocument: "top",
+        topLevelURL: window.location.href,
+        navigation: 0,
+        policy: {active: true, useMyTheme: false, preview: false},
+    }), true);
+    await frame(window);
+    await frame(window);
+
+    const rendererText = [...document.querySelectorAll("style")]
+        .filter((node) => node.classList.contains("darkreader"))
+        .map((node) => node.textContent)
+        .join("\n");
+    const rendererInlineText = [...document.querySelectorAll("*")].flatMap((element) =>
+        Array.from({length: element.style.length}, (_, index) => element.style.item(index))
+            .filter((name) => name.startsWith("--darkreader-"))
+            .map((name) => element.style.getPropertyValue(name))
+    ).join("\n");
+
+    assert.ok(authorizationChecks.includes(sourceURL));
+    assert.ok(authorizationChecks.includes(stylesheetURL));
+    assert.equal(transportCalls, 0);
+    assert.equal(pageFetches, 0);
+    assert.equal(body.style.getPropertyValue("--darkreader-inline-bgimage"), "");
+    assert.equal(body.hasAttribute("data-darkreader-inline-bgimage"), false);
+    assert.doesNotMatch(`${rendererText}\n${rendererInlineText}`, /localhost\/private\.png/);
+    assert.equal(body.style.backgroundImage, authored);
+    receiver.disconnect();
+    assert.equal(body.style.backgroundImage, authored);
+});
+
+test("stylesheet transport failure leaves page-authored CSS untouched", async (t) => {
+    const stylesheetURL = "http://localhost/unavailable.css";
+    const {document, renderer, window} = page(t, `
+        <style>@import url("${stylesheetURL}"); p { color: red; }</style>
+    `);
+    const sourceStyle = document.querySelector("style");
+    const authoredText = sourceStyle.textContent;
+    const authority = {
+        grant: "granted",
+        paused: false,
+        access: {status: "valid", evidence: {validity: {kind: "nonExpiring"}}},
+        nativeAppearance: "light",
+        topDocument: "top",
+        navigation: 0,
+        topLevelURL: window.location.href,
+    };
+    const recipient = {
+        profile: "normal",
+        privateBrowsing: false,
+        tab: 1,
+        frame: 1,
+        document: "transport-failure",
+        connection: "transport-failure",
+    };
+    let receiver;
+    const authorizationChecks = [];
+    let transportCalls = 0;
+    let pageFetches = 0;
+    window.fetch = async () => {
+        pageFetches++;
+        throw new Error("The renderer must not bypass the resource loader");
+    };
+    receiver = new DocumentReceiver(
+        recipient,
+        () => authority,
+        () => 1,
+        () => createAppliedEffect({
+            document,
+            renderer,
+            resourceLoader: createRendererResourceLoader(receiver, {
+                granted: (url) => {
+                    authorizationChecks.push(url);
+                    return true;
+                },
+                fetch: async () => {
+                    transportCalls++;
+                    throw new Error("The authorized stylesheet transport failed");
+                },
+            }),
+            isCurrent: () => true,
+        }),
+        () => {},
+    );
+    t.after(() => receiver?.disconnect());
+    assert.equal(receiver.deliver({
+        recipient,
+        revision: 1,
+        generation: 1,
+        topDocument: "top",
+        topLevelURL: window.location.href,
+        navigation: 0,
+        policy: {active: true, useMyTheme: false, preview: false},
+    }), true);
+    await frame(window);
+    await frame(window);
+
+    assert.ok(authorizationChecks.includes(stylesheetURL));
+    assert.equal(transportCalls, 1);
+    assert.equal(pageFetches, 0);
+    assert.equal(sourceStyle.textContent, authoredText);
+    assert.ok(document.documentElement.contains(sourceStyle));
+});
+
+test("remote font-face declarations stay in site CSS and do not enter renderer output", async (t) => {
+    const fontURL = "https://fonts.example/private.woff2";
+    const {document, renderer, window} = page(t, `
+        <style>@font-face { font-family: private-font; src: url("${fontURL}") format("woff2"); }</style>
+    `, '<p style="font-family: private-font">site text</p>');
+    const authoredStyle = document.querySelector("style");
+    const authoredText = authoredStyle.textContent;
+    let fetches = 0;
+    window.fetch = async () => {
+        fetches++;
+        throw new Error("The renderer must not fetch an unprocessed font URL");
+    };
+
+    renderer.enable();
+    await frame(window);
+    await frame(window);
+
+    const rendererText = [...document.querySelectorAll("style.darkreader")]
+        .map((node) => node.textContent)
+        .join("\n");
+    assert.equal(authoredStyle.textContent, authoredText);
+    assert.doesNotMatch(rendererText, /fonts\.example\/private\.woff2/);
+    assert.equal(fetches, 0);
+
+    renderer.disable();
+    assert.equal(authoredStyle.textContent, authoredText);
+});
+
+test("remote image transport failure leaves authored CSS and avoids page fetch fallback", async (t) => {
+    const imageURL = "https://images.example/background.png";
+    const {document, renderer, window} = page(t, `
+        <style>.photo { background-image: url("${imageURL}"); }</style>
+    `, '<div class="photo">site content</div>');
+    const sourceStyle = document.querySelector("style");
+    const authoredText = sourceStyle.textContent;
+    const authority = {
+        grant: "granted",
+        paused: false,
+        access: {status: "valid", evidence: {validity: {kind: "nonExpiring"}}},
+        nativeAppearance: "light",
+        topDocument: "top",
+        navigation: 0,
+        topLevelURL: window.location.href,
+    };
+    const recipient = {
+        profile: "normal",
+        privateBrowsing: false,
+        tab: 1,
+        frame: 1,
+        document: "image-transport-failure",
+        connection: "image-transport-failure",
+    };
+    let receiver;
+    const authorizationChecks = [];
+    let transportCalls = 0;
+    let pageFetches = 0;
+    window.fetch = async () => {
+        pageFetches++;
+        throw new Error("The renderer must not bypass the resource loader");
+    };
+    receiver = new DocumentReceiver(
+        recipient,
+        () => authority,
+        () => 1,
+        () => createAppliedEffect({
+            document,
+            renderer,
+            resourceLoader: createRendererResourceLoader(receiver, {
+                granted: (url) => {
+                    authorizationChecks.push(url);
+                    return true;
+                },
+                fetch: async () => {
+                    transportCalls++;
+                    throw new Error("The authorized image transport failed");
+                },
+            }),
+            isCurrent: () => true,
+        }),
+        () => {},
+    );
+    t.after(() => receiver?.disconnect());
+    assert.equal(receiver.deliver({
+        recipient,
+        revision: 1,
+        generation: 1,
+        topDocument: "top",
+        topLevelURL: window.location.href,
+        navigation: 0,
+        policy: {active: true, useMyTheme: false, preview: false},
+    }), true);
+
+    await frame(window);
+    await frame(window);
+    await frame(window);
+    await frame(window);
+
+    assert.ok(authorizationChecks.includes(imageURL));
+    assert.equal(transportCalls, 1);
+    assert.equal(pageFetches, 0);
+    assert.equal(sourceStyle.textContent, authoredText);
+    assert.ok(document.documentElement.contains(sourceStyle));
+});
+
+test("revoking an outer stylesheet during a cross-origin nested import drops its renderer output", async (t) => {
+    const outerURL = "http://localhost/outer.css";
+    const nestedURL = "https://cdn.example/nested.css";
+    const {document, renderer, window} = page(t,
+        `<style>@import url("${outerURL}"); p { color: red; }</style>`,
+        '<p id="revocation-sentinel">site text</p>');
+    const authority = {
+        grant: "granted",
+        paused: false,
+        access: {status: "valid", evidence: {validity: {kind: "nonExpiring"}}},
+        nativeAppearance: "light",
+        topDocument: "top",
+        navigation: 0,
+        topLevelURL: window.location.href,
+    };
+    const recipient = {
+        profile: "normal",
+        privateBrowsing: false,
+        tab: 1,
+        frame: 1,
+        document: "nested-revocation",
+        connection: "nested-revocation",
+    };
+    let receiver;
+    let outerAllowed = true;
+    let nestedFinished = false;
+    let outerChecksAfterNestedFinished = 0;
+    let nestedSignal;
+    let markNestedStarted;
+    let finishNestedResponse;
+    const requests = [];
+    const nestedStarted = new Promise((resolve) => { markNestedStarted = resolve; });
+    const nestedResponse = new Promise((resolve) => { finishNestedResponse = resolve; });
+    window.fetch = async () => {
+        throw new Error("The renderer must not bypass the resource loader");
+    };
+    receiver = new DocumentReceiver(
+        recipient,
+        () => authority,
+        () => 1,
+        () => createAppliedEffect({
+            document,
+            renderer,
+            resourceLoader: createRendererResourceLoader(receiver, {
+                granted: (url) => {
+                    if (url === outerURL && nestedFinished) outerChecksAfterNestedFinished++;
+                    return new URL(url).origin !== new URL(outerURL).origin || outerAllowed;
+                },
+                fetch: async (url, options) => {
+                    requests.push(url);
+                    const path = new URL(url).pathname;
+                    if (path === "/outer.css") {
+                        return new globalThis.Response(
+                            `@import url("${nestedURL}"); #revocation-sentinel { color: rgb(11, 23, 37); }`,
+                            {status: 200, headers: {"Content-Type": "text/css"}},
+                        );
+                    }
+                    if (path === "/nested.css") {
+                        nestedSignal = options.signal;
+                        markNestedStarted();
+                        return nestedResponse;
+                    }
+                    throw new Error(`Unexpected stylesheet URL: ${url}`);
+                },
+            }),
+            isCurrent: () => true,
+        }),
+        () => {},
+    );
+    t.after(() => receiver?.disconnect());
+    assert.equal(receiver.deliver({
+        recipient,
+        revision: 1,
+        generation: 1,
+        topDocument: "top",
+        topLevelURL: window.location.href,
+        navigation: 0,
+        policy: {active: true, useMyTheme: false, preview: false},
+    }), true);
+
+    await frame(window);
+    await frame(window);
+    let nestedStartTimer;
+    const nestedDidStart = await Promise.race([
+        nestedStarted.then(() => true),
+        new Promise((resolve) => {
+            nestedStartTimer = window.setTimeout(() => resolve(false), 1000);
+        }),
+    ]);
+    window.clearTimeout(nestedStartTimer);
+    assert.equal(nestedDidStart, true, `Nested import did not start; requests: ${requests.join(", ")}`);
+    outerAllowed = false;
+    receiver.resourceGrantChanged(outerURL);
+    assert.equal(nestedSignal.aborted, false);
+    await frame(window);
+    await frame(window);
+    nestedFinished = true;
+    finishNestedResponse(new globalThis.Response("", {status: 200, headers: {"Content-Type": "text/css"}}));
+    await frame(window);
+    await frame(window);
+
+    const rendererText = [...document.querySelectorAll("style.darkreader")]
+        .map((node) => node.textContent)
+        .join("\n");
+    assert.ok(outerChecksAfterNestedFinished > 0);
+    assert.doesNotMatch(rendererText, /revocation-sentinel/);
 });
 
 test("site instance metadata stays authored without preventing this renderer from starting", (t) => {
@@ -995,6 +1370,10 @@ async function holdInlineImageRequest(renderer, window) {
             });
         };
     });
+    renderer.Plugins = {
+        authorize: async () => true,
+        fetch: ({url}) => window.fetch(url),
+    };
     const body = window.document.body;
     body.style.backgroundImage = 'url("/pending.png")';
     renderer.enable();
@@ -1048,7 +1427,8 @@ test("renders an image-only body after the first request finishes while the body
     await frame(window);
     await frame(window);
 
-    assert.match(body.style.getPropertyValue("--darkreader-inline-bgimage"), /pending\.png/);
+    assert.equal(body.style.getPropertyValue("--darkreader-inline-bgimage"), "");
+    assert.equal(body.style.backgroundImage, 'url("/pending.png")');
     renderer.disable();
     assert.equal(body.style.getPropertyValue("--darkreader-inline-bgimage"), "");
 });

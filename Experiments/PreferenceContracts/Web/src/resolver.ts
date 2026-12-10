@@ -12,6 +12,7 @@ type AppearanceValues = {
     warmth: number;
     imageDimming: number;
 };
+export type ResolvedAppearance = AppearanceValues & { theme: string };
 type Values = AppearanceValues & { theme: string; activation: Activation; useMyTheme: boolean; paused: boolean };
 type Field = keyof Values;
 type Edits = { [K in Field]?: Values[K] | null };

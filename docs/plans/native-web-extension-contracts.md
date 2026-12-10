@@ -94,6 +94,10 @@ Keep a handle for each owned effect. Reentrant disable, unsubscribe or late comp
 
 Native code supplies the versioned access result and remains the only purchase authority. The extension does not verify StoreKit transactions or assign an offline grace period.
 
+Every renderer-owned HTTP(S) resource must use the receiver's loader. This includes same-origin images, external stylesheets, nested `@import` rules, and cache reads. The receiver checks frame eligibility and the resource grant before starting transport and before returning cached data. Requests omit credentials and reject redirects. The loader reads response bodies incrementally and refuses responses over 16 MiB before text or data-URL conversion. Unsupported schemes, denied resources, and oversized responses leave page-authored styling and requests intact.
+
+When a resource grant changes, cancel reads for that origin. Remove generated output before releasing renderer caches and temporary URLs, then render again. This permission stays independent of appearance inheritance and the page's own requests.
+
 ### Access evidence wire
 
 | Version | Evidence | Browser meaning |

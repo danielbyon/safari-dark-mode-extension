@@ -99,6 +99,187 @@ test("refresh delegates selected sheets to the maintained incremental interface"
     effect.dispose();
 });
 
+test("the receiver-scoped resource loader owns Dark Reader hooks for the effect lifetime", async (t) => {
+    const window = new JSDOM("<!doctype html><html><head></head><body></body></html>", {runScripts: "outside-only"}).window;
+    t.after(() => window.close());
+    const {createAppliedEffect} = loadRuntime(window);
+    const previousFetch = async () => "previous";
+    const previousAuthorize = async () => true;
+    const plugins = {fetch: previousFetch, authorize: previousAuthorize, retained: "other-plugin"};
+    const events = [];
+    let ownedFetch;
+    const resourceLoader = {
+        async authorize(request) {
+            events.push(["authorize", request.url]);
+            return true;
+        },
+        async fetch(request) {
+            events.push(["fetch", request.url]);
+            return "data:text/css,authorized";
+        },
+        invalidate(origin) { events.push(["invalidate", origin]); },
+        dispose() { events.push(["loader-dispose"]); },
+    };
+    const renderer = {
+        Plugins: plugins,
+        enable() { ownedFetch = plugins.fetch; events.push(["enable"]); },
+        disable() { events.push(["disable"]); },
+    };
+    const effect = createAppliedEffect({
+        document: window.document,
+        renderer,
+        resourceLoader,
+        isCurrent: () => true,
+    });
+    const request = {url: "https://cdn.example/theme.css", responseType: "text", origin: "https://site.example"};
+
+    assert.notEqual(ownedFetch, previousFetch);
+    assert.equal(await plugins.authorize(request), true);
+    assert.equal(await ownedFetch(request), "data:text/css,authorized");
+    effect.dispose();
+    assert.equal(plugins.fetch, previousFetch);
+    assert.equal(plugins.authorize, previousAuthorize);
+    assert.equal(plugins.retained, "other-plugin");
+    assert.deepEqual(events.map(([kind]) => kind), ["enable", "authorize", "fetch", "disable", "loader-dispose"]);
+});
+
+test("restores inherited Dark Reader hooks without creating own properties", (t) => {
+    const window = new JSDOM("<!doctype html><html><head></head><body></body></html>", {runScripts: "outside-only"}).window;
+    t.after(() => window.close());
+    const {createAppliedEffect} = loadRuntime(window);
+    const previousFetch = async () => "previous";
+    const previousAuthorize = async () => true;
+    const plugins = Object.create({fetch: previousFetch, authorize: previousAuthorize});
+    const renderer = {Plugins: plugins, enable() {}, disable() {}};
+    const effect = createAppliedEffect({
+        document: window.document,
+        renderer,
+        resourceLoader: {
+            authorize: async () => true,
+            fetch: async () => "data:text/css,authorized",
+            invalidate() {},
+            dispose() {},
+        },
+        isCurrent: () => true,
+    });
+
+    assert.equal(Object.hasOwn(plugins, "fetch"), true);
+    assert.equal(Object.hasOwn(plugins, "authorize"), true);
+    effect.dispose();
+    assert.equal(Object.hasOwn(plugins, "fetch"), false);
+    assert.equal(Object.hasOwn(plugins, "authorize"), false);
+    assert.equal(plugins.fetch, previousFetch);
+    assert.equal(plugins.authorize, previousAuthorize);
+});
+
+test("rolls back the first resource hook when the second hook cannot be installed", (t) => {
+    const window = new JSDOM("<!doctype html><html><head></head><body></body></html>", {runScripts: "outside-only"}).window;
+    t.after(() => window.close());
+    const {createAppliedEffect} = loadRuntime(window);
+    const previousFetch = async () => "previous";
+    const previousAuthorize = async () => true;
+    const plugins = {fetch: previousFetch};
+    Object.defineProperty(plugins, "authorize", {
+        configurable: false,
+        enumerable: true,
+        writable: false,
+        value: previousAuthorize,
+    });
+    let enables = 0;
+    const renderer = {
+        Plugins: plugins,
+        enable() { enables++; },
+        disable() {},
+    };
+
+    assert.throws(() => createAppliedEffect({
+        document: window.document,
+        renderer,
+        resourceLoader: {
+            authorize: async () => true,
+            fetch: async () => "data:text/css,authorized",
+            invalidate() {},
+            dispose() {},
+        },
+        isCurrent: () => true,
+    }));
+    assert.equal(enables, 0);
+    assert.equal(plugins.fetch, previousFetch);
+    assert.equal(plugins.authorize, previousAuthorize);
+});
+
+test("resource invalidation removes renderer output before invalidating origin data", (t) => {
+    const window = new JSDOM("<!doctype html><html><head></head><body></body></html>", {runScripts: "outside-only"}).window;
+    t.after(() => window.close());
+    const {createAppliedEffect} = loadRuntime(window);
+    const events = [];
+    let output;
+    const renderer = {
+        Plugins: {},
+        enable() {
+            output = window.document.createElement("style");
+            output.className = "renderer-output";
+            window.document.head.append(output);
+            events.push("enable");
+        },
+        disable() {
+            window.document.querySelectorAll("style.renderer-output").forEach((node) => node.remove());
+            output = undefined;
+            events.push("disable");
+        },
+    };
+    const effect = createAppliedEffect({
+        document: window.document,
+        renderer,
+        resourceLoader: {
+            authorize: async () => true,
+            fetch: async () => "data:image/png;base64,AA==",
+            invalidate(origin) {
+                assert.equal(window.document.querySelector("style.renderer-output"), null);
+                events.push(`invalidate:${origin}`);
+            },
+            dispose() {},
+        },
+        isCurrent: () => true,
+    });
+
+    assert.equal(effect.invalidateResource("https://cdn.example/image.png"), true);
+    assert.deepEqual(events, ["enable", "disable", "invalidate:https://cdn.example", "enable"]);
+    assert.ok(window.document.querySelector("style.renderer-output"));
+    effect.dispose();
+});
+
+test("a resource result from a disposed effect cannot reach the renderer", async (t) => {
+    const window = new JSDOM("<!doctype html><html><head></head><body></body></html>", {runScripts: "outside-only"}).window;
+    t.after(() => window.close());
+    const {createAppliedEffect} = loadRuntime(window);
+    const deferred = Promise.withResolvers();
+    let hook;
+    let current = true;
+    const renderer = {
+        Plugins: {},
+        enable() { hook = renderer.Plugins.fetch; },
+        disable() {},
+    };
+    const effect = createAppliedEffect({
+        document: window.document,
+        renderer,
+        resourceLoader: {
+            authorize: async () => true,
+            fetch: () => deferred.promise,
+            invalidate() {},
+            dispose() {},
+        },
+        isCurrent: () => current,
+    });
+    const result = hook({url: "https://cdn.example/image.png", responseType: "data-url"});
+    current = false;
+    effect.dispose();
+    deferred.resolve("data:image/png;base64,AA==");
+
+    assert.equal(await result, undefined);
+});
+
 test("output suspension exposes website appearance and restores transformed output", (t) => {
     const window = new JSDOM("<!doctype html><html><head></head><body></body></html>", {runScripts: "outside-only"}).window;
     t.after(() => window.close());

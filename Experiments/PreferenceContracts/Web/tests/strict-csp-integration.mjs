@@ -36,6 +36,7 @@ function makeDecision(recipient, revision, generation, useMyTheme) {
         revision,
         generation,
         topDocument: "strict-csp-document",
+        topLevelURL: document.URL,
         navigation: 1,
         policy: { active: true, useMyTheme, preview: false },
     };
@@ -69,6 +70,7 @@ export async function start() {
             access: { status: "valid", evidence: { validity: { kind: "nonExpiring" } } },
             nativeAppearance: "light",
             topDocument: "strict-csp-document",
+            topLevelURL: document.URL,
             navigation: 1,
         };
 

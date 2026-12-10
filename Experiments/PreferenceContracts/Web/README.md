@@ -10,6 +10,10 @@ A new policy revision or generation, navigation or receiver replacement starts a
 
 Appearance sampling uses Foundation F's `withOutputSuspended()` interface to remove renderer output while reading the website's appearance. The receiver checks authority and generation after the read and before applying an effect. A revocation or newer decision during sampling cannot apply stale work.
 
+## Renderer resource access
+
+`createRendererResourceLoader()` connects Dark Reader's resource hooks to the active receiver. Each frame checks its own eligibility and host grant, including same-origin requests. The loader omits credentials, rejects redirects, caps each response at 16 MiB, and forwards cancellation to transport. When a grant changes, the receiver cancels pending reads for that origin. Ending the effect aborts remaining requests. Larger responses are refused, leaving the website's authored styles and requests intact.
+
 ## Stylesheet observation
 
 `NativeAppearanceMonitor` combines DOM, media-query, and CSSOM signals. It observes ordinary and adopted stylesheets, nested rule edits, deletion-only changes, in-place adopted-list edits, and stylesheets in open shadow roots. It also observes open roots attached later. Renderer output writes do not feed back as website changes.
