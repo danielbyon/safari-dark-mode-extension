@@ -440,6 +440,29 @@ test("resource fallbacks and wrapped image variables cannot expose denied URLs",
     assert.equal(wrapped.style.getPropertyValue("background-image"), "var(--renderer-image)");
 });
 
+test("a site variable cannot shadow a denied renderer image variable", async (t) => {
+    const imageURL = "https://images.example/shadowed-renderer-variable.png";
+    const {document, renderer, window} = page(t, `
+        <style>:root {
+            --renderer-image: url("${imageURL}");
+            --darkreader-bgimg--renderer-image: url("${imageURL}");
+        }</style>
+    `);
+    const authoredValue = "var(--renderer-image)";
+    document.body.style.setProperty("background-image", authoredValue);
+    const sourceStyle = document.querySelector("style");
+    const authoredStyleText = sourceStyle.textContent;
+    const denied = connectDenyingResourceReceiver(t, {document, renderer, window, id: "shadowed-image-variable-denial"});
+
+    for (let attempt = 0; attempt < 6; attempt++) await frame(window);
+
+    assert.doesNotMatch(getRendererOwnedOutput(document), /var\(--darkreader-bgimg--renderer-image/);
+    assert.equal(denied.transportCalls, 0);
+    assert.equal(denied.pageFetches, 0);
+    assert.equal(sourceStyle.textContent, authoredStyleText);
+    assert.equal(document.body.style.getPropertyValue("background-image"), authoredValue);
+});
+
 test("CSSOM-supported image-set string URLs remain behind resource authorization", async (t) => {
     const imageURL = "https://images.example/image-set.png";
     const {document, renderer, window} = page(t);

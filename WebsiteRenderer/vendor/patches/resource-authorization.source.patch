@@ -993,7 +993,7 @@ index c36164f..37165cc 100644
 +    if (!normalized) return !/(?:url|image-set|image)\s*\(/i.test(value);
 +
 +    const variableNames = getMatches(/var\(\s*(--[\w-]+)/gi, normalized);
-+    if (imageProperty && variableNames.some((name) => !name.startsWith('--darkreader-bgimg'))) return false;
++    if (imageProperty && variableNames.length > 0) return false;
 +
 +    const urlValues = getMatches(cssURLRegex, normalized);
 +    if (/(?:url|image-set|image)\s*\(/i.test(normalized) && urlValues.length === 0) return false;
