@@ -421,12 +421,12 @@ test("resource fallbacks and wrapped image variables cannot expose denied URLs",
     const {document, renderer, window} = page(t, `
         <style>:root { --renderer-image: url("${wrappedURL}"); }</style>
     `);
-    const fallback = document.createElement("div");
+    const fallback = document.body;
     const fallbackValue = `var(--missing-image, url("${fallbackURL}"))`;
     fallback.style.setProperty("background-image", fallbackValue);
     const wrapped = document.createElement("div");
     wrapped.style.setProperty("background-image", "var(--renderer-image)");
-    document.body.append(fallback, wrapped);
+    document.body.append(wrapped);
     const denied = connectDenyingResourceReceiver(t, {document, renderer, window, id: "variable-fallback-denial"});
 
     for (let attempt = 0; attempt < 6; attempt++) await frame(window);
@@ -456,7 +456,9 @@ test("a site variable cannot shadow a denied renderer image variable", async (t)
 
     for (let attempt = 0; attempt < 6; attempt++) await frame(window);
 
-    assert.doesNotMatch(getRendererOwnedOutput(document), /var\(--darkreader-bgimg--renderer-image/);
+    const rendererOutput = getRendererOwnedOutput(document);
+    assert.equal(rendererOutput.includes(imageURL), false);
+    assert.doesNotMatch(rendererOutput, /var\(--darkreader-bgimg--renderer-image/);
     assert.equal(denied.transportCalls, 0);
     assert.equal(denied.pageFetches, 0);
     assert.equal(sourceStyle.textContent, authoredStyleText);
@@ -466,11 +468,12 @@ test("a site variable cannot shadow a denied renderer image variable", async (t)
 test("CSSOM-supported image-set string URLs remain behind resource authorization", async (t) => {
     const imageURL = "https://images.example/image-set.png";
     const {document, renderer, window} = page(t);
-    const imageSet = document.createElement("div");
     const imageSetValue = `image-set("${imageURL}" 1x, url("data:image/png;base64,AA==") 2x)`;
-    imageSet.style.setProperty("background-image", imageSetValue);
-    assert.match(imageSet.style.getPropertyValue("background-image"), /image-set\(url\(/);
-    document.body.append(imageSet);
+    const imageSet = document.createElement("style");
+    imageSet.textContent = `body { background-image: ${imageSetValue}; }`;
+    const authoredImageSetStyle = imageSet.textContent;
+    document.head.append(imageSet);
+    assert.match(imageSet.sheet.cssRules[0].style.getPropertyValue("background-image"), /image-set\(url\(/);
     const denied = connectDenyingResourceReceiver(t, {document, renderer, window, id: "image-set-denial"});
 
     for (let attempt = 0; attempt < 6; attempt++) await frame(window);
@@ -478,7 +481,8 @@ test("CSSOM-supported image-set string URLs remain behind resource authorization
     assert.equal(getRendererOwnedOutput(document).includes(imageURL), false);
     assert.equal(denied.transportCalls, 0);
     assert.equal(denied.pageFetches, 0);
-    assert.match(imageSet.style.getPropertyValue("background-image"), /image-set\(url\(/);
+    assert.equal(imageSet.textContent, authoredImageSetStyle);
+    assert.match(imageSet.sheet.cssRules[0].style.getPropertyValue("background-image"), /image-set\(url\(/);
 });
 
 test("revoking a nested stylesheet grant during its import drops its renderer output", async (t) => {
