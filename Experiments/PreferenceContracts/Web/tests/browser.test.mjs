@@ -1213,6 +1213,71 @@ test("renderer transport refuses oversized response bodies", async () => {
     receiver.disconnect();
 });
 
+test("resource-grant revocation cancels a stalled response-body read", async (t) => {
+    const receiver = new DocumentReceiver(id, () => local, now, () => ({
+        invalidateResource() {},
+        dispose() {},
+    }), () => {});
+    assert.equal(receiver.deliver({
+        recipient: id,
+        revision: 1,
+        generation: 1,
+        topDocument: "first",
+        navigation: 1,
+        policy: shared,
+    }), true);
+
+    const url = "https://cdn.example/stalled.txt";
+    const readStarted = pending();
+    let signal;
+    let cancellations = 0;
+    const reader = {
+        read() {
+            readStarted.resolve();
+            return new Promise(() => {});
+        },
+        cancel() {
+            cancellations++;
+            return Promise.resolve();
+        },
+        releaseLock() {},
+    };
+    const loader = createRendererResourceLoader(receiver, {
+        granted: () => true,
+        fetch: async (_requestedURL, options) => {
+            signal = options.signal;
+            return {
+                ok: true,
+                status: 200,
+                redirected: false,
+                headers: {get: () => "text/plain"},
+                body: {getReader: () => reader},
+            };
+        },
+    });
+    t.after(() => {
+        loader.dispose();
+        receiver.disconnect();
+    });
+
+    const read = loader.fetch({url, responseType: "text"});
+    await readStarted.promise;
+    receiver.resourceGrantChanged(url);
+    assert.equal(signal.aborted, true);
+
+    let timer;
+    const result = await Promise.race([
+        read,
+        new Promise((resolve) => {
+            timer = globalThis.setTimeout(() => resolve("stalled"), 1000);
+        }),
+    ]);
+    globalThis.clearTimeout(timer);
+
+    assert.equal(result, undefined);
+    assert.equal(cancellations, 1);
+});
+
 test("disposing a renderer resource loader cancels and discards non-cooperative responses", async () => {
     const receiver = new DocumentReceiver(id, () => local, now, () => ({
         invalidateResource() {},
@@ -1609,6 +1674,177 @@ test("withdrawal at an earlier redirect hop invalidates the pending result", asy
     permitted.delete(first);
     answer.resolve({ value: "obsolete" });
     assert.equal(await result, undefined);
+});
+
+test("a grant revoked after authorization cannot start a non-cooperative transport", async () => {
+    const {receiver, publish} = receiverFixture();
+    publish(1);
+    const address = "https://resource.example/theme.css";
+    const authorization = pending();
+    let transportCalls = 0;
+    const result = receiver.readResource(
+        address,
+        () => authorization.promise,
+        async () => {
+            transportCalls++;
+            return {value: "obsolete"};
+        },
+    );
+
+    authorization.resolve(true);
+    queueMicrotask(() => receiver.resourceGrantChanged(address));
+
+    assert.equal(await result, undefined);
+    assert.equal(transportCalls, 0);
+});
+
+function grantThenRevokeBeforeCallerResumes(receiver, address) {
+    queueMicrotask(() => queueMicrotask(() => receiver.resourceGrantChanged(address)));
+    return Promise.resolve(true);
+}
+
+test("authorization is rechecked after its final epoch check before delivery", async () => {
+    const {receiver, publish} = receiverFixture();
+    publish(1);
+    const address = "https://resource.example/theme.css";
+    const loader = createRendererResourceLoader(receiver, {
+        granted: () => grantThenRevokeBeforeCallerResumes(receiver, address),
+    });
+
+    const authorized = await loader.authorize({url: address, responseType: "text"});
+    assert.equal(authorized, false);
+    loader.dispose();
+});
+
+test("a resource value is rechecked after its final epoch check before delivery", async () => {
+    const {receiver, publish} = receiverFixture();
+    publish(1);
+    const address = "https://resource.example/theme.css";
+    let grantChecks = 0;
+    let transportCalls = 0;
+    const result = receiver.readResource(
+        address,
+        () => {
+            grantChecks++;
+            if (grantChecks !== 2) return true;
+            return grantThenRevokeBeforeCallerResumes(receiver, address);
+        },
+        async () => {
+            transportCalls++;
+            return {value: "obsolete"};
+        },
+    );
+
+    assert.equal(await result, undefined);
+    assert.equal(grantChecks, 2);
+    assert.equal(transportCalls, 1);
+});
+
+test("a renderer loader drops a resource value revoked before caller delivery", async () => {
+    const {receiver, publish} = receiverFixture();
+    publish(1);
+    const address = "https://resource.example/theme.css";
+    let grantChecks = 0;
+    let transportCalls = 0;
+    const loader = createRendererResourceLoader(receiver, {
+        granted: () => {
+            grantChecks++;
+            return grantChecks === 2 ? grantThenRevokeBeforeCallerResumes(receiver, address) : true;
+        },
+        fetch: async () => {
+            transportCalls++;
+            return new Response("obsolete", {status: 200});
+        },
+    });
+
+    const result = await loader.fetch({url: address, responseType: "text"});
+
+    assert.equal(result, undefined);
+    assert.equal(grantChecks, 2);
+    assert.equal(transportCalls, 1);
+    loader.dispose();
+});
+
+test("the final multi-hop check revalidates every visited origin before returning", async () => {
+    const {receiver, publish} = receiverFixture();
+    publish(1);
+    const first = "https://first.example/input.css";
+    const last = "https://last.example/output.css";
+    const finalCheckEntered = pending();
+    const finalAnswer = pending();
+    let lastGrantChecks = 0;
+    let transportCalls = 0;
+    const result = receiver.readResource(
+        first,
+        (url) => {
+            if (url === last && ++lastGrantChecks === 2) {
+                finalCheckEntered.resolve();
+                return finalAnswer.promise;
+            }
+            return true;
+        },
+        async (url) => {
+            transportCalls++;
+            return url === first ? {redirect: last} : {value: "obsolete"};
+        },
+    );
+
+    await finalCheckEntered.promise;
+    finalAnswer.resolve(true);
+    queueMicrotask(() => receiver.resourceGrantChanged(first));
+
+    assert.equal(await result, undefined);
+    assert.equal(transportCalls, 2);
+});
+
+test("a disposed resource loader cannot authorize after its grant check resolves", async () => {
+    const {receiver, publish} = receiverFixture();
+    publish(1);
+    const entered = pending();
+    const authorization = pending();
+    const loader = createRendererResourceLoader(receiver, {
+        granted: () => {
+            entered.resolve();
+            return authorization.promise;
+        },
+        fetch: async () => new Response("obsolete"),
+    });
+    const result = loader.authorize({
+        url: "https://resource.example/theme.css",
+        responseType: "text",
+    });
+
+    await entered.promise;
+    loader.dispose();
+    authorization.resolve(true);
+
+    assert.equal(await result, false);
+});
+
+test("a loader created for a superseded decision cannot use the replacement receiver work", async () => {
+    const {receiver, publish} = receiverFixture();
+    publish(1);
+    let transportCalls = 0;
+    const loader = createRendererResourceLoader(receiver, {
+        granted: () => true,
+        fetch: async () => {
+            transportCalls++;
+            return new Response("obsolete");
+        },
+    });
+    publish(2);
+    const request = {
+        url: "https://resource.example/theme.css",
+        responseType: "text",
+    };
+
+    const authorized = await loader.authorize(request);
+    const fetched = await loader.fetch(request);
+
+    assert.equal(authorized, false);
+    assert.equal(fetched, undefined);
+    assert.equal(transportCalls, 0);
+    loader.dispose();
 });
 
 test("an idle receiver restores owned effects and cancels pending work at native expiry", () => {

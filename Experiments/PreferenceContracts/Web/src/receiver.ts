@@ -2,6 +2,10 @@ import { activationAt, documentEligibility, type DocumentAuthority, type PagePol
 import type { AppearanceChange, NativeAppearanceSource } from "./native-appearance-monitor.ts";
 import { sameReceiver, type ReceiverAddress } from "./popup.ts";
 import { evaluate, type ResolvedAppearance } from "./resolver.ts";
+import { ResourceOperationLifetime, type ResourceHop } from "./resource-loader.ts";
+
+export { createRendererResourceLoader } from "./resource-loader.ts";
+export type { RendererResourceRequest } from "./resource-loader.ts";
 
 interface Decision {
     recipient: ReceiverAddress;
@@ -47,13 +51,6 @@ const wakeAtExpiry: Deadline = (delay, wake, signal) => {
     const timer = setTimeout(wake, Math.min(2_147_483_647, Math.max(0, delay)));
     signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
 };
-type Hop<T> = { redirect: string } | { value: T };
-interface ResourceReadOperation {
-    controller: AbortController;
-    origins: Set<string>;
-    epochs: Map<string, number>;
-}
-
 export type PreferenceRead = { status: "committed"; snapshot: unknown } | { status: "unavailable" };
 export interface PreferenceDeliveryContext {
     recipient: ReceiverAddress;
@@ -68,12 +65,6 @@ export interface PreferenceDeliveryContext {
     instant: Date;
     timeZone: string;
     schedule?: { weekdays: number[]; start: number; end: number };
-}
-export interface RendererResourceRequest {
-    url: string;
-    responseType: "data-url" | "text";
-    mimeType?: string;
-    origin?: string;
 }
 type ActivationMode = Parameters<typeof activationAt>[0];
 interface ResolvedPreferences {
@@ -149,6 +140,7 @@ export class DocumentReceiver {
     readonly #appearance?: NativeAppearanceSource;
     readonly #rendererConfiguration?: () => unknown;
     #work = new AbortController();
+    #resourceOperations: ResourceOperationLifetime;
     #deadlineWake?: AbortController;
     #appliedEffect?: AppliedEffectOutput;
     #lifetimeIdentity?: readonly unknown[];
@@ -156,13 +148,20 @@ export class DocumentReceiver {
     #decision?: Decision;
     #rendererIdentity?: unknown;
     #hasRendererIdentity = false;
-    #resourceReadOperations = new Set<ResourceReadOperation>();
     #resourceGrantEpochs = new Map<string, number>();
     #revision = -1;
     #generation = -1;
     #closed = false;
+    #newResourceOperations(work: AbortController): ResourceOperationLifetime {
+        return new ResourceOperationLifetime({
+            isCurrent: () =>
+                !this.#closed && this.#work === work && !work.signal.aborted && this.#eligible() !== undefined,
+            grantEpoch: (origin) => this.#resourceGrantEpochs.get(origin) ?? 0,
+        });
+    }
     #cancelWork(next?: AbortController): void {
         const previous = this.#work;
+        const previousResourceOperations = this.#resourceOperations;
         const dispose = this.#appliedEffect;
         const deadlineWake = this.#deadlineWake;
         const stopObserving = this.#stopObserving;
@@ -170,7 +169,15 @@ export class DocumentReceiver {
         this.#appliedEffect = undefined;
         this.#lifetimeIdentity = undefined;
         this.#stopObserving = undefined;
-        if (next) this.#work = next;
+        if (next) {
+            this.#work = next;
+            this.#resourceOperations = this.#newResourceOperations(next);
+        }
+        try {
+            previousResourceOperations.dispose();
+        } catch {
+            // Retire the rest of the receiver work if resource cleanup fails.
+        }
         try {
             previous.abort();
         } catch {
@@ -207,6 +214,7 @@ export class DocumentReceiver {
         this.#deadline = deadline;
         this.#appearance = environment.appearance;
         this.#rendererConfiguration = environment.rendererConfiguration;
+        this.#resourceOperations = this.#newResourceOperations(this.#work);
     }
     /** Check that a committed read belongs to this receiver and its current document.
      * A stale or malformed identity returns false without cancelling current work.
@@ -570,9 +578,7 @@ export class DocumentReceiver {
             return;
         }
         this.#resourceGrantEpochs.set(origin, (this.#resourceGrantEpochs.get(origin) ?? 0) + 1);
-        for (const operation of this.#resourceReadOperations) {
-            if (operation.origins.has(origin)) operation.controller.abort();
-        }
+        this.#resourceOperations.invalidateOrigin(origin);
         const applied = this.#appliedEffect;
         if (applied) {
             try {
@@ -586,229 +592,28 @@ export class DocumentReceiver {
             }
         }
     }
+    /** Capture the resource scope owned by the receiver's current work identity. */
+    captureResourceLifetime(): ResourceOperationLifetime {
+        return this.#resourceOperations;
+    }
     /** Recheck a resource grant before consuming a receiver-scoped cache entry. */
     async isResourceAuthorized(
         address: string,
         granted: (url: string) => boolean | Promise<boolean>,
     ): Promise<boolean> {
-        const lifetime = this.#work;
-        let url: URL;
-        try {
-            url = new URL(address);
-            if ((url.protocol !== "http:" && url.protocol !== "https:") || url.username || url.password) return false;
-        } catch {
-            return false;
-        }
-        const origin = url.origin;
-        const epoch = this.#resourceGrantEpochs.get(origin) ?? 0;
-        const current = () =>
-            !this.#closed && this.#work === lifetime && !lifetime.signal.aborted &&
-            (this.#resourceGrantEpochs.get(origin) ?? 0) === epoch && this.#eligible() !== undefined;
-        if (!current()) return false;
-        let permitted: boolean;
-        try {
-            permitted = await granted(url.href);
-        } catch {
-            return false;
-        }
-        return current() && permitted === true;
+        const result = await this.#resourceOperations.authorize(address, granted);
+        return result.value && result.isCurrent();
     }
     /** The transport must return one hop without automatic redirect following. Nested imports enter here again. */
     async readResource<T>(
         address: string,
         granted: (url: string) => boolean | Promise<boolean>,
-        readOne: (url: string, signal: AbortSignal) => Promise<Hop<T>>,
+        readOne: (url: string, signal: AbortSignal) => Promise<ResourceHop<T>>,
         callerSignal?: AbortSignal,
     ): Promise<T | undefined> {
-        const lifetime = this.#work;
-        const operation: ResourceReadOperation = {
-            controller: new AbortController(),
-            origins: new Set(),
-            epochs: new Map(),
-        };
-        const abortForLifetime = () => operation.controller.abort();
-        const abortForCaller = () => operation.controller.abort();
-        if (lifetime.signal.aborted) abortForLifetime();
-        else lifetime.signal.addEventListener("abort", abortForLifetime, { once: true });
-        if (callerSignal?.aborted) abortForCaller();
-        else callerSignal?.addEventListener("abort", abortForCaller, { once: true });
-        const { signal } = operation.controller;
-        this.#resourceReadOperations.add(operation);
-        const current = () =>
-            !signal.aborted && !this.#closed && this.#work === lifetime && this.#eligible() !== undefined;
-        const allowed = async (url: string) => {
-            let origin: string;
-            try {
-                origin = new URL(url).origin;
-            } catch {
-                return false;
-            }
-            const knownEpoch = operation.epochs.get(origin);
-            const epoch = knownEpoch ?? this.#resourceGrantEpochs.get(origin) ?? 0;
-            operation.origins.add(origin);
-            operation.epochs.set(origin, epoch);
-            if (!current() || (this.#resourceGrantEpochs.get(origin) ?? 0) !== epoch) return false;
-            let permitted: boolean;
-            try {
-                permitted = await granted(url);
-            } catch {
-                return false;
-            }
-            return current() && (this.#resourceGrantEpochs.get(origin) ?? 0) === epoch && permitted === true;
-        };
-        const parse = (input: string, base?: string): URL | undefined => {
-            try {
-                return new URL(input, base);
-            } catch {
-                return undefined;
-            }
-        };
-        let url = parse(address);
-        const visited = new Set<string>();
-        try {
-            while (
-                url &&
-                (url.protocol === "http:" || url.protocol === "https:") &&
-                !url.username &&
-                !url.password
-            ) {
-                const next = url.href;
-                if (visited.has(next) || visited.size >= 20 || !(await allowed(next))) return undefined;
-                visited.add(next);
-                let reply: Hop<T>;
-                try {
-                    reply = await readOne(next, signal);
-                } catch (error) {
-                    if (!current()) return undefined;
-                    throw error;
-                }
-                // Recheck every previous hop before exposing a response to its consumer.
-                for (const visitedURL of visited) {
-                    if (!(await allowed(visitedURL))) return undefined;
-                }
-                if ("value" in reply) return reply.value;
-                url = parse(reply.redirect, next);
-            }
-            return undefined;
-        } finally {
-            this.#resourceReadOperations.delete(operation);
-            lifetime.signal.removeEventListener("abort", abortForLifetime);
-            callerSignal?.removeEventListener("abort", abortForCaller);
-        }
+        const result = await this.#resourceOperations.read(address, granted, readOne, callerSignal);
+        return result.isCurrent() ? result.value : undefined;
     }
-}
-
-function isRendererResourceRequest(value: unknown): value is RendererResourceRequest {
-    return isRecord(value) && typeof value.url === "string" && value.url.length > 0 &&
-        (value.responseType === "text" || value.responseType === "data-url") &&
-        (value.mimeType === undefined || typeof value.mimeType === "string");
-}
-
-const maximumRendererResourceBytes = 16 * 1024 * 1024;
-
-async function readRendererResourceBytes(response: Response): Promise<Uint8Array> {
-    const reader = response.body?.getReader();
-    if (!reader) return new Uint8Array();
-    const chunks: Uint8Array[] = [];
-    let byteLength = 0;
-    try {
-        while (true) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            byteLength += value.byteLength;
-            if (byteLength > maximumRendererResourceBytes) {
-                try {
-                    await reader.cancel();
-                } catch {
-                    // The size limit remains enforced if cancellation fails.
-                }
-                throw new Error("Resource response exceeds 16 MiB");
-            }
-            chunks.push(value);
-        }
-    } finally {
-        reader.releaseLock();
-    }
-    const bytes = new Uint8Array(byteLength);
-    let offset = 0;
-    for (const chunk of chunks) {
-        bytes.set(chunk, offset);
-        offset += chunk.byteLength;
-    }
-    return bytes;
-}
-
-function dataURLFromBytes(bytes: Uint8Array, mimeType: string | null): string {
-    let binary = "";
-    for (let start = 0; start < bytes.length; start += 0x8000) {
-        binary += String.fromCharCode(...bytes.subarray(start, start + 0x8000));
-    }
-    return `data:${mimeType || "application/octet-stream"};base64,${btoa(binary)}`;
-}
-
-/**
- * Routes renderer resource hooks through the receiving frame's current authority.
- *
- * Checks permission before transport and before returning cached data. Network
- * requests omit credentials and reject redirects. Disposing the loader aborts
- * outstanding requests.
- */
-export function createRendererResourceLoader(
-    receiver: DocumentReceiver,
-    options: {
-        granted: (url: string) => boolean | Promise<boolean>;
-        fetch?: (url: string, init: RequestInit) => Promise<Response>;
-    },
-) {
-    if (!options || typeof options.granted !== "function") {
-        throw new TypeError("A resource-grant check is required");
-    }
-    const fetchResource = options.fetch ?? ((url, init) => globalThis.fetch(url, init));
-    const lifetime = new AbortController();
-    let disposed = false;
-    const valid = (request: unknown): request is RendererResourceRequest =>
-        !disposed && isRendererResourceRequest(request);
-    return {
-        authorize: async (request: unknown): Promise<boolean> => {
-            if (!valid(request)) return false;
-            return receiver.isResourceAuthorized(request.url, options.granted);
-        },
-        fetch: async (request: unknown): Promise<string | undefined> => {
-            if (!valid(request)) return undefined;
-            return receiver.readResource(request.url, options.granted, async (url, signal) => {
-                const response = await fetchResource(url, {
-                    method: "GET",
-                    credentials: "omit",
-                    cache: "no-store",
-                    redirect: "error",
-                    referrerPolicy: "no-referrer",
-                    signal,
-                });
-                if (response.redirected || (response.status >= 300 && response.status < 400)) {
-                    throw new Error("Redirecting resource responses are refused");
-                }
-                if (!response.ok) {
-                    throw new Error(`Resource request failed with status ${response.status}`);
-                }
-                const contentType = response.headers.get("Content-Type");
-                if (request.mimeType && !(contentType === request.mimeType || contentType?.startsWith(`${request.mimeType};`))) {
-                    throw new Error("Resource response has an unexpected MIME type");
-                }
-                const bytes = await readRendererResourceBytes(response);
-                const value = request.responseType === "text"
-                    ? new TextDecoder().decode(bytes)
-                    : dataURLFromBytes(bytes, contentType);
-                return { value };
-            }, lifetime.signal);
-        },
-        /** Renderer caches are cleared before this hook runs. */
-        invalidate() {},
-        dispose() {
-            if (disposed) return;
-            disposed = true;
-            lifetime.abort();
-        },
-    };
 }
 
 /** Resolve a read tied to this receiver’s current request and document. */

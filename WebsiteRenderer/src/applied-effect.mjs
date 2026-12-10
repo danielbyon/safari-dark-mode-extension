@@ -147,8 +147,21 @@ function createAppliedEffect({
         throw new TypeError("A browser document and renderer are required");
     }
     if (!isCurrent()) {
-        inlineStyles?.dispose();
-        resourceLoader?.dispose?.();
+        let cleanupError;
+        let cleanupFailed = false;
+        try {
+            inlineStyles?.dispose();
+        } catch (error) {
+            cleanupError = error;
+            cleanupFailed = true;
+        }
+        try {
+            resourceLoader?.dispose?.();
+        } catch (error) {
+            if (!cleanupFailed) cleanupError = error;
+            cleanupFailed = true;
+        }
+        if (cleanupFailed) throw cleanupError;
         return {refresh: () => false, invalidateResource: () => false, dispose() {}};
     }
     if (resourceLoader && (typeof resourceLoader.authorize !== "function" ||
@@ -295,16 +308,34 @@ function createAppliedEffect({
             isAuthoredChange: (event) => acceptedAuthoredEvents.has(event),
         });
     } catch (error) {
-        observer?.disconnect();
-        document.removeEventListener(INLINE_STYLE_CHANGE_EVENT, forwardAuthoredStyleMutation, true);
-        document.removeEventListener(STYLESHEET_REPLACED_EVENT, onStylesheetReplaced, true);
+        const attemptCleanup = (operation) => {
+            try {
+                operation();
+            } catch {
+                // The setup error remains the failure reported to the caller.
+            }
+        };
+        attemptCleanup(() => observer?.disconnect());
+        attemptCleanup(() => document.removeEventListener(INLINE_STYLE_CHANGE_EVENT, forwardAuthoredStyleMutation, true));
+        attemptCleanup(() => document.removeEventListener(STYLESHEET_REPLACED_EVENT, onStylesheetReplaced, true));
+        attemptCleanup(() => resourceLoader?.dispose());
         throw error;
     }
     if (!isCurrent()) {
-        activeInlineStyles.dispose();
-        observer?.disconnect();
-        document.removeEventListener(INLINE_STYLE_CHANGE_EVENT, forwardAuthoredStyleMutation, true);
-        document.removeEventListener(STYLESHEET_REPLACED_EVENT, onStylesheetReplaced, true);
+        const failures = [];
+        const attempt = (operation) => {
+            try {
+                operation();
+            } catch (error) {
+                failures.push(error);
+            }
+        };
+        attempt(() => activeInlineStyles.dispose());
+        attempt(() => observer?.disconnect());
+        attempt(() => document.removeEventListener(INLINE_STYLE_CHANGE_EVENT, forwardAuthoredStyleMutation, true));
+        attempt(() => document.removeEventListener(STYLESHEET_REPLACED_EVENT, onStylesheetReplaced, true));
+        attempt(() => resourceLoader?.dispose());
+        if (failures.length > 0) throw failures[0];
         return {refresh: () => false, dispose() {}};
     }
 
@@ -699,9 +730,7 @@ function createAppliedEffect({
         attempt(() => activeInlineStyles.dispose());
         attempt(() => renderer.outputOwnership?.clear?.());
         attempt(() => resourceHooks?.());
-        if (failures.length === 0 && state === "disposing") {
-            attempt(() => resourceLoader?.dispose());
-        }
+        attempt(() => resourceLoader?.dispose());
         state = "disposed";
         if (outermost) {
             suspensionDepth--;

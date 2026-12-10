@@ -318,7 +318,7 @@ test("remote image transport failure leaves authored CSS and avoids page fetch f
     assert.ok(document.documentElement.contains(sourceStyle));
 });
 
-test("revoking an outer stylesheet during a cross-origin nested import drops its renderer output", async (t) => {
+test("revoking a nested stylesheet grant during its import drops its renderer output", async (t) => {
     const outerURL = "http://localhost/outer.css";
     const nestedURL = "https://cdn.example/nested.css";
     const {document, renderer, window} = page(t,
@@ -342,14 +342,17 @@ test("revoking an outer stylesheet during a cross-origin nested import drops its
         connection: "nested-revocation",
     };
     let receiver;
-    let outerAllowed = true;
-    let nestedFinished = false;
-    let outerChecksAfterNestedFinished = 0;
+    let nestedAllowed = true;
     let nestedSignal;
+    let nestedResponseFinished = false;
+    let nestedChecksAfterResponse = 0;
+    let markNestedGrantRechecked;
     let markNestedStarted;
     let finishNestedResponse;
     const requests = [];
+    const authorizationChecks = [];
     const nestedStarted = new Promise((resolve) => { markNestedStarted = resolve; });
+    const nestedGrantRechecked = new Promise((resolve) => { markNestedGrantRechecked = resolve; });
     const nestedResponse = new Promise((resolve) => { finishNestedResponse = resolve; });
     window.fetch = async () => {
         throw new Error("The renderer must not bypass the resource loader");
@@ -363,15 +366,20 @@ test("revoking an outer stylesheet during a cross-origin nested import drops its
             renderer,
             resourceLoader: createRendererResourceLoader(receiver, {
                 granted: (url) => {
-                    if (url === outerURL && nestedFinished) outerChecksAfterNestedFinished++;
-                    return new URL(url).origin !== new URL(outerURL).origin || outerAllowed;
+                    authorizationChecks.push(url);
+                    const isNestedOrigin = new URL(url).origin === new URL(nestedURL).origin;
+                    if (nestedResponseFinished && isNestedOrigin) {
+                        nestedChecksAfterResponse++;
+                        markNestedGrantRechecked();
+                    }
+                    return !isNestedOrigin || nestedAllowed;
                 },
                 fetch: async (url, options) => {
                     requests.push(url);
                     const path = new URL(url).pathname;
                     if (path === "/outer.css") {
                         return new globalThis.Response(
-                            `@import url("${nestedURL}"); #revocation-sentinel { color: rgb(11, 23, 37); }`,
+                            `@import url("${nestedURL}");`,
                             {status: 200, headers: {"Content-Type": "text/css"}},
                         );
                     }
@@ -408,21 +416,40 @@ test("revoking an outer stylesheet during a cross-origin nested import drops its
         }),
     ]);
     window.clearTimeout(nestedStartTimer);
-    assert.equal(nestedDidStart, true, `Nested import did not start; requests: ${requests.join(", ")}`);
-    outerAllowed = false;
-    receiver.resourceGrantChanged(outerURL);
+    assert.equal(
+        nestedDidStart,
+        true,
+        `Nested import did not start; requests: ${requests.join(", ")}; grants: ${authorizationChecks.join(", ")}`,
+    );
+    nestedAllowed = false;
     assert.equal(nestedSignal.aborted, false);
     await frame(window);
     await frame(window);
-    nestedFinished = true;
-    finishNestedResponse(new globalThis.Response("", {status: 200, headers: {"Content-Type": "text/css"}}));
+    nestedResponseFinished = true;
+    finishNestedResponse(new globalThis.Response(".revocation-sentinel { color: rgb(11, 23, 37); }", {
+        status: 200,
+        headers: {"Content-Type": "text/css"},
+    }));
+    let grantRecheckTimer;
+    const nestedWasRechecked = await Promise.race([
+        nestedGrantRechecked.then(() => true),
+        new Promise((resolve) => {
+            grantRecheckTimer = window.setTimeout(() => resolve(false), 1000);
+        }),
+    ]);
+    window.clearTimeout(grantRecheckTimer);
+    assert.equal(
+        nestedWasRechecked,
+        true,
+        `The active nested import rechecks its grant after the response arrives; requests: ${requests.join(", ")}; grants: ${authorizationChecks.join(", ")}`,
+    );
     await frame(window);
     await frame(window);
 
     const rendererText = [...document.querySelectorAll("style.darkreader")]
         .map((node) => node.textContent)
         .join("\n");
-    assert.ok(outerChecksAfterNestedFinished > 0);
+    assert.ok(nestedChecksAfterResponse > 0, "the active operation rechecks the nested grant before delivery");
     assert.doesNotMatch(rendererText, /revocation-sentinel/);
 });
 
@@ -1380,6 +1407,217 @@ async function holdInlineImageRequest(renderer, window) {
     assert.equal(await requested, "http://localhost/pending.png");
     return {body, failRequest};
 }
+
+test("an in-flight image read stays with its original renderer hooks", {timeout: 3000}, async (t) => {
+    const {document, renderer, window} = page(t);
+    document.body.style.backgroundImage = 'url("/retired.png")';
+    let authorizationCalls = 0;
+    let retired = false;
+    let originalFetchCalls = 0;
+    let replacementAuthorizationCalls = 0;
+    let replacementFetchCalls = 0;
+    const replacementPlugins = {
+        authorize: async () => {
+            replacementAuthorizationCalls++;
+            return true;
+        },
+        fetch: async () => {
+            replacementFetchCalls++;
+            return "p { color: blue; }";
+        },
+    };
+    renderer.Plugins = {
+        authorize: () => {
+            authorizationCalls++;
+            if (authorizationCalls !== 2) return true;
+            return new Promise((resolve) => {
+                resolve(true);
+                queueMicrotask(() => {
+                    retired = true;
+                    renderer.disable();
+                    document.body.style.backgroundImage = "none";
+                    renderer.Plugins = replacementPlugins;
+                    renderer.enable();
+                });
+            });
+        },
+        fetch: async () => {
+            originalFetchCalls++;
+            return "p { color: green; }";
+        },
+    };
+
+    renderer.enable();
+    for (let attempt = 0; attempt < 8 && !retired; attempt++) await frame(window);
+    assert.equal(retired, true);
+    for (let attempt = 0; attempt < 4; attempt++) await frame(window);
+
+    assert.deepEqual(
+        {authorizationCalls, originalFetchCalls, replacementAuthorizationCalls, replacementFetchCalls},
+        {authorizationCalls: 2, originalFetchCalls: 0, replacementAuthorizationCalls: 0, replacementFetchCalls: 0},
+    );
+    assert.equal(replacementAuthorizationCalls, 0);
+    assert.equal(replacementFetchCalls, 0);
+    renderer.disable();
+});
+
+test("a late response cannot ask replacement renderer hooks for authority", {timeout: 3000}, async (t) => {
+    const {document, renderer, window} = page(t);
+    document.body.style.backgroundImage = 'url("/retired.png")';
+    let authorizationCalls = 0;
+    let originalFetchCalls = 0;
+    let replacementAuthorizationCalls = 0;
+    let replacementFetchCalls = 0;
+    let resolveOriginalFetch;
+    const replacementPlugins = {
+        authorize: async () => {
+            replacementAuthorizationCalls++;
+            return true;
+        },
+        fetch: async () => {
+            replacementFetchCalls++;
+            return "p { color: blue; }";
+        },
+    };
+    renderer.Plugins = {
+        authorize: async () => {
+            authorizationCalls++;
+            return true;
+        },
+        fetch: () => {
+            originalFetchCalls++;
+            return new Promise((resolve) => {
+                resolveOriginalFetch = resolve;
+            });
+        },
+    };
+
+    renderer.enable();
+    for (let attempt = 0; attempt < 8 && originalFetchCalls === 0; attempt++) await frame(window);
+    assert.equal(originalFetchCalls, 1);
+
+    renderer.disable();
+    document.body.style.backgroundImage = "none";
+    renderer.Plugins = replacementPlugins;
+    renderer.enable();
+    resolveOriginalFetch("p { color: green; }");
+    for (let attempt = 0; attempt < 4; attempt++) await frame(window);
+
+    assert.deepEqual(
+        {authorizationCalls, originalFetchCalls, replacementAuthorizationCalls, replacementFetchCalls},
+        {authorizationCalls: 2, originalFetchCalls: 1, replacementAuthorizationCalls: 0, replacementFetchCalls: 0},
+    );
+    renderer.disable();
+});
+
+const pendingImageDataURL = "data:image/png;base64,AA==";
+
+function holdSameURLImageRequests(renderer, window) {
+    const requests = [];
+    window.createImageBitmap = async () => ({width: 1, height: 1, close() {}});
+    window.HTMLCanvasElement.prototype.getContext = () => ({
+        imageSmoothingEnabled: false,
+        clearRect() {},
+        drawImage() {},
+        getImageData: () => ({data: new Uint8ClampedArray([255, 255, 255, 255])}),
+    });
+    window.URL.createObjectURL = () => "blob:http://localhost/image";
+    window.fetch = (url) => new Promise((resolve, reject) => {
+        const request = {
+            url,
+            settled: false,
+            resolve(value) {
+                request.settled = true;
+                resolve(value);
+            },
+            reject(reason) {
+                request.settled = true;
+                reject(reason);
+            },
+        };
+        requests.push(request);
+    });
+    renderer.Plugins = {
+        authorize: async () => true,
+        fetch: ({url}) => window.fetch(url),
+    };
+    const body = window.document.body;
+    body.style.backgroundImage = "url('/pending.png')";
+    return {body, requests};
+}
+
+async function waitForImageRequests(window, requests, count) {
+    for (let attempt = 0; attempt < 8 && requests.length < count; attempt++) {
+        await frame(window);
+    }
+    assert.equal(requests.length, count);
+}
+
+async function exerciseOldImageCompletion(t, settleOld, settleCurrent, expectedCurrentValue) {
+    const {renderer, window} = page(t);
+    const {body, requests} = holdSameURLImageRequests(renderer, window);
+    renderer.enable();
+    await waitForImageRequests(window, requests, 1);
+
+    renderer.disable();
+    renderer.enable();
+    await waitForImageRequests(window, requests, 2);
+
+    settleOld(requests[0]);
+    await frame(window);
+    await frame(window);
+    assert.equal(requests[1].settled, false, "the retired owner cannot settle the active request");
+
+    settleCurrent(requests[1]);
+    for (let attempt = 0; attempt < 6; attempt++) await frame(window);
+
+    assert.equal(requests.length, 2, "the active image owner should settle its own waiters without another transport");
+    const actualCurrentValue = body.style.getPropertyValue("--darkreader-inline-bgimage");
+    assert.equal(actualCurrentValue !== "", expectedCurrentValue);
+    renderer.disable();
+}
+
+test("late image fulfillment cannot settle waiters owned by a reactivated renderer", {timeout: 3000}, async (t) => {
+    await exerciseOldImageCompletion(
+        t,
+        (request) => request.resolve(pendingImageDataURL),
+        (request) => request.reject(new Error("The active read should remain independent")),
+        false,
+    );
+});
+
+test("late image rejection cannot settle waiters owned by a reactivated renderer", {timeout: 3000}, async (t) => {
+    await exerciseOldImageCompletion(
+        t,
+        (request) => request.reject(new Error("Retired image read failed")),
+        (request) => request.resolve(pendingImageDataURL),
+        true,
+    );
+});
+
+test("renderer cleanup continues after a registered cleaner throws", {timeout: 3000}, (t) => {
+    const {renderer, window} = page(t);
+    renderer.enable();
+    const originalRemoveEventListener = window.EventTarget.prototype.removeEventListener;
+    const cleanupFailure = new Error("renderer cleaner failed");
+    let shouldFail = true;
+    let removals = 0;
+    window.EventTarget.prototype.removeEventListener = function (...args) {
+        removals++;
+        if (shouldFail) {
+            shouldFail = false;
+            throw cleanupFailure;
+        }
+        return originalRemoveEventListener.apply(this, args);
+    };
+    try {
+        assert.throws(() => renderer.disable(), (error) => error === cleanupFailure);
+    } finally {
+        window.EventTarget.prototype.removeEventListener = originalRemoveEventListener;
+    }
+
+    assert.ok(removals > 1, "later registered cleanups still run after the first failure");
+});
 
 test("drops a pending inline image result after the site detaches and edits the body", {timeout: 3000}, async (t) => {
     const {document, renderer, window} = page(t);

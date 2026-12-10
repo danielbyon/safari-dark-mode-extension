@@ -559,7 +559,7 @@ test("asynchronous renderer nodes and inline variables do not feed back as websi
     effect.dispose();
 });
 
-test("dispose retires observation and restores inline values even when renderer cleanup throws", (t) => {
+test("dispose retires observation and restores inline values even when renderer cleanup throws", async (t) => {
     const window = new JSDOM("<!doctype html><html><head></head><body></body></html>", {
         runScripts: "outside-only",
     }).window;
@@ -568,14 +568,34 @@ test("dispose retires observation and restores inline values even when renderer 
     const failure = new Error("renderer cleanup failed");
     const restoreFailure = new Error("style restoration failed");
     const stopFailure = new Error("style lease disposal failed");
+    const resourceAbort = new AbortController();
+    let cancelResource;
+    const pendingResource = new Promise((resolve) => {
+        cancelResource = () => resolve("late resource");
+        resourceAbort.signal.addEventListener("abort", cancelResource, {once: true});
+    });
     const operations = [];
+    const plugins = {};
     const effect = createAppliedEffect({
         document: window.document,
         renderer: {
+            Plugins: plugins,
             enable() {},
             disable() {
                 operations.push("renderer");
                 throw failure;
+            },
+        },
+        resourceLoader: {
+            authorize: async () => true,
+            fetch() {
+                operations.push("resource-fetch");
+                return pendingResource;
+            },
+            invalidate() {},
+            dispose() {
+                operations.push("resource-dispose");
+                resourceAbort.abort();
             },
         },
         isCurrent: () => true,
@@ -590,10 +610,17 @@ test("dispose retires observation and restores inline values even when renderer 
             },
         },
     });
+    const operation = plugins.fetch({
+        url: "https://cdn.example/pending.css",
+        responseType: "text",
+        origin: "https://site.example",
+    });
 
     assert.throws(() => effect.dispose(), (error) => error === failure);
+    assert.equal(resourceAbort.signal.aborted, true);
+    assert.equal(await operation, undefined);
     effect.dispose();
-    assert.deepEqual(operations, ["renderer", "restore", "stop"]);
+    assert.deepEqual(operations, ["resource-fetch", "renderer", "restore", "stop", "resource-dispose"]);
 });
 
 test("startup failure keeps its original error after attempting cleanup", (t) => {
@@ -945,26 +972,60 @@ test("stale authority at construction does not start the renderer or observation
     effect.dispose();
 });
 
-test("authority expiring during inline lease setup retires the partial effect", (t) => {
+test("stale authority still disposes a resource loader when inline cleanup throws", (t) => {
+    const window = new JSDOM("<!doctype html><html><head></head><body></body></html>", {runScripts: "outside-only"}).window;
+    t.after(() => window.close());
+    const {createAppliedEffect} = loadRuntime(window);
+    const cleanupFailure = new Error("inline cleanup failed");
+    const operationAbort = new AbortController();
+    let loaderDisposals = 0;
+
+    assert.throws(() => createAppliedEffect({
+        document: window.document,
+        renderer: {enable() {}, disable() {}},
+        isCurrent: () => false,
+        inlineStyles: {
+            dispose() { throw cleanupFailure; },
+        },
+        resourceLoader: {
+            dispose() {
+                loaderDisposals++;
+                operationAbort.abort();
+            },
+        },
+    }), (error) => error === cleanupFailure);
+    assert.equal(operationAbort.signal.aborted, true);
+    assert.equal(loaderDisposals, 1);
+});
+
+test("authority expiring during inline lease setup completes partial cleanup after lease disposal throws", (t) => {
     const window = new JSDOM("<!doctype html><html><head></head><body></body></html>", {runScripts: "outside-only"}).window;
     t.after(() => window.close());
     const getObserver = useManualObserver(window);
     const {createAppliedEffect} = loadRuntime(window);
     const originalLeaseFactory = globalThis.WebsiteRenderer.createInlineStyleLease;
+    const cleanupFailure = new Error("partial inline cleanup failed");
+    const operationAbort = new AbortController();
     let current = true;
     let disposed = 0;
+    let loaderDisposals = 0;
     let enabled = 0;
     let disabled = 0;
     let refreshed = 0;
     globalThis.WebsiteRenderer.createInlineStyleLease = () => {
         current = false;
-        return {dispose() { disposed++; }};
+        return {
+            dispose() {
+                disposed++;
+                throw cleanupFailure;
+            },
+        };
     };
     t.after(() => {
         globalThis.WebsiteRenderer.createInlineStyleLease = originalLeaseFactory;
     });
 
-    const effect = createAppliedEffect({
+    assert.throws(() => createAppliedEffect({
         document: window.document,
         renderer: {
             enable() { enabled++; },
@@ -972,27 +1033,45 @@ test("authority expiring during inline lease setup retires the partial effect", 
             refreshStylesheets() { refreshed++; },
         },
         isCurrent: () => current,
-    });
+        resourceLoader: {
+            authorize: async () => true,
+            fetch: async () => undefined,
+            invalidate() {},
+            dispose() {
+                loaderDisposals++;
+                operationAbort.abort();
+            },
+        },
+    }), (error) => error === cleanupFailure);
 
     assert.equal(disposed, 1);
     assert.equal(getObserver().disconnected, true);
+    assert.equal(operationAbort.signal.aborted, true);
+    assert.equal(loaderDisposals, 1);
     assert.equal(enabled, 0);
     assert.equal(disabled, 0);
-    assert.equal(effect.refresh(), false);
     assert.equal(refreshed, 0);
-    effect.dispose();
 });
 
-test("inline lease setup failure disconnects partial observation", (t) => {
+test("inline lease setup failure completes partial cleanup and preserves the setup error", (t) => {
     const window = new JSDOM("<!doctype html><html><head></head><body></body></html>", {runScripts: "outside-only"}).window;
     t.after(() => window.close());
     const getObserver = useManualObserver(window);
     const {createAppliedEffect} = loadRuntime(window);
     const originalLeaseFactory = globalThis.WebsiteRenderer.createInlineStyleLease;
     const failure = new Error("inline lease setup failed");
+    const cleanupFailure = new Error("observer cleanup failed");
+    const operationAbort = new AbortController();
+    let loaderDisposals = 0;
     let enabled = 0;
     let disabled = 0;
     globalThis.WebsiteRenderer.createInlineStyleLease = () => {
+        const observer = getObserver();
+        const disconnect = observer.disconnect.bind(observer);
+        observer.disconnect = () => {
+            disconnect();
+            throw cleanupFailure;
+        };
         throw failure;
     };
     t.after(() => {
@@ -1006,9 +1085,20 @@ test("inline lease setup failure disconnects partial observation", (t) => {
             disable() { disabled++; },
         },
         isCurrent: () => true,
+        resourceLoader: {
+            authorize: async () => true,
+            fetch: async () => undefined,
+            invalidate() {},
+            dispose() {
+                loaderDisposals++;
+                operationAbort.abort();
+            },
+        },
     }), (error) => error === failure);
 
     assert.equal(getObserver().disconnected, true);
+    assert.equal(operationAbort.signal.aborted, true);
+    assert.equal(loaderDisposals, 1);
     assert.equal(enabled, 0);
     assert.equal(disabled, 0);
 });
