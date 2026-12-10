@@ -380,7 +380,10 @@ function connectDenyingResourceReceiver(t, {document, renderer, window, id}) {
 
 function getRendererOwnedOutput(document) {
     const rendererText = [...document.querySelectorAll("style.darkreader")]
-        .map((node) => node.textContent)
+        .flatMap((node) => [
+            node.textContent,
+            ...Array.from(node.sheet?.cssRules ?? [], (rule) => rule.cssText),
+        ])
         .join("\n");
     const inlineText = [...document.querySelectorAll("*")].flatMap((element) =>
         Array.from({length: element.style.length}, (_, index) => element.style.item(index))
@@ -389,6 +392,20 @@ function getRendererOwnedOutput(document) {
     ).join("\n");
     return `${rendererText}\n${inlineText}`;
 }
+
+test("renderer-owned output collection sees CSSOM-inserted stylesheet rules", async (t) => {
+    const {document, renderer, window} = page(t, "<style>body { color: #123456; }</style>");
+    renderer.enable();
+
+    for (let attempt = 0; attempt < 6; attempt++) await frame(window);
+
+    const insertedRule = [...document.querySelectorAll("style.darkreader")]
+        .flatMap((style) => Array.from(style.sheet?.cssRules ?? [], (rule) => ({style, rule})))
+        .find(({style, rule}) => rule.cssText && !style.textContent.includes(rule.cssText));
+
+    assert.ok(insertedRule, "the renderer should insert a stylesheet rule through CSSOM");
+    assert.ok(getRendererOwnedOutput(document).includes(insertedRule.rule.cssText));
+});
 
 test("a variable-dependent gradient cannot carry an unauthorized image URL into renderer output", async (t) => {
     const imageURL = "https://images.example/mixed-gradient.png";
