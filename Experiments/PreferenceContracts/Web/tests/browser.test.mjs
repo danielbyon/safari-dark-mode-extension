@@ -1140,11 +1140,18 @@ test("renderer transport uses receiver authorization and rejects redirects befor
         navigation: 1,
         policy: shared,
     }), true);
+    const imageURL = "https://cdn.example/image.png";
     const calls = [];
     const loader = createRendererResourceLoader(receiver, {
-        granted: async (url) => url === "https://cdn.example/theme.css",
+        granted: async (url) => url === "https://cdn.example/theme.css" || url === imageURL,
         fetch: async (url, options) => {
             calls.push([url, options]);
+            if (url === imageURL) {
+                return new Response(new Uint8Array([0]), {
+                    status: 200,
+                    headers: {"Content-Type": "image/png"},
+                });
+            }
             return new Response("authorized stylesheet", {
                 status: 200,
                 headers: {"Content-Type": "text/css; charset=utf-8"},
@@ -1165,8 +1172,17 @@ test("renderer transport uses receiver authorization and rejects redirects befor
     assert.equal(calls[0][1].credentials, "omit");
     assert.equal(calls[0][1].cache, "no-store");
     assert.ok(calls[0][1].signal instanceof AbortSignal);
+    const imageRequest = {
+        url: imageURL,
+        responseType: "data-url",
+        mimeType: "image/png",
+        origin: "https://example.com",
+    };
+    assert.equal(await loader.authorize(imageRequest), true);
+    assert.equal(await loader.fetch(imageRequest), "data:image/png;base64,AA==");
+    assert.equal(calls.length, 2);
     assert.equal(await loader.fetch({...request, url: "https://denied.example/theme.css"}), undefined);
-    assert.equal(calls.length, 1);
+    assert.equal(calls.length, 2);
     loader.dispose();
     receiver.disconnect();
 });

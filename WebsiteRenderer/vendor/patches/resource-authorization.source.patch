@@ -930,3 +930,135 @@ index f2e903a..90132c7 100644
 -    return cssText;
 +    return resourceOperation.isCurrent() ? cssText : '';
  }
+diff --git a/src/inject/dynamic-theme/inline-style.ts b/src/inject/dynamic-theme/inline-style.ts
+index 5bdb01d..4a22786 100644
+--- a/src/inject/dynamic-theme/inline-style.ts
++++ b/src/inject/dynamic-theme/inline-style.ts
+@@ -10,7 +10,7 @@ import {logWarn} from '../utils/log';
+ 
+ import {iterateCSSDeclarations} from './css-rules';
+ import {getImageDetails} from './image';
+-import {getModifiableCSSDeclaration} from './modify-css';
++import {getModifiableCSSDeclaration, isSafeResourceOutput} from './modify-css';
+ import type {CSSVariableModifier, ModifiedVarDeclaration} from './variables';
+ import {variablesStore} from './variables';
+ 
+@@ -613,6 +613,7 @@ export function overrideInlineStyle(element: HTMLElement, theme: Theme, ignoreIn
+         }
+ 
+         function setStaticValue(value: string) {
++            if (!isSafeResourceOutput(modifierCSSProp, value)) return;
+             if (__PLUS__) {
+                 setInlineStyleValue(element, sourceAttr, sourceCSSProp, targetCSSProp, srcVal, value);
+                 return;
+@@ -639,6 +640,7 @@ export function overrideInlineStyle(element: HTMLElement, theme: Theme, ignoreIn
+                 });
+                 declarations.forEach(({property, value}) => {
+                     if (!(value instanceof Promise)) {
++                        if (!isSafeResourceOutput(property, value)) return;
+                         if (__PLUS__) {
+                             setInlineStyleValue(element, sourceAttr, sourceCSSProp, property, srcVal, value);
+                             return;
+diff --git a/src/inject/dynamic-theme/modify-css.ts b/src/inject/dynamic-theme/modify-css.ts
+index c36164f..37165cc 100644
+--- a/src/inject/dynamic-theme/modify-css.ts
++++ b/src/inject/dynamic-theme/modify-css.ts
+@@ -65,6 +65,51 @@ const bgPropsToCopy = [
+     'background-size',
+ ];
+ 
++const imageResourceProperties = new Set(['background', 'background-image', 'list-style-image']);
++
++function isImageResourceProperty(property: string): boolean {
++    return imageResourceProperties.has(property) || property.startsWith('--darkreader-bgimg') || property === '--darkreader-inline-bgimage';
++}
++
++/** Normalize image values through CSSOM before checking their resource URLs. */
++function normalizeImageResourceValue(property: string, value: string): string | null {
++    const parserProperty = property.startsWith('--') ? 'background-image' : property;
++    const probe = document.createElement('span').style;
++    probe.setProperty(parserProperty, value);
++    const normalized = probe.getPropertyValue(parserProperty);
++    if (!normalized) return /(?:url|image-set|image)\s*\(/i.test(value) ? null : value;
++    return normalized;
++}
++
++/** Reject renderer output that contains a remote or unresolved image resource. */
++export function isSafeResourceOutput(property: string, value: string): boolean {
++    const imageProperty = isImageResourceProperty(property);
++    const parserProperty = imageProperty && !property.startsWith('--') ? property : 'background-image';
++    const probe = document.createElement('span').style;
++    probe.setProperty(parserProperty, value);
++    const normalized = probe.getPropertyValue(parserProperty);
++    if (!normalized) return !/(?:url|image-set|image)\s*\(/i.test(value);
++
++    const variableNames = getMatches(/var\(\s*(--[\w-]+)/gi, normalized);
++    if (imageProperty && variableNames.some((name) => !name.startsWith('--darkreader-bgimg'))) return false;
++
++    const urlValues = getMatches(cssURLRegex, normalized);
++    if (/(?:url|image-set|image)\s*\(/i.test(normalized) && urlValues.length === 0) return false;
++    const valueOutsideURLs = normalized.replace(cssURLRegex, 'url()');
++    if (/image-set\(/i.test(valueOutsideURLs) && /["']/.test(valueOutsideURLs)) return false;
++
++    return urlValues.every((urlValue) => {
++        const url = getCSSURLValue(urlValue);
++        if (url.startsWith('#')) return true;
++        try {
++            const protocol = new URL(url, document.baseURI).protocol;
++            return protocol === 'data:' || protocol === 'blob:';
++        } catch {
++            return false;
++        }
++    });
++}
++
+ export function getModifiableCSSDeclaration(
+     property: string,
+     value: string,
+@@ -73,6 +118,12 @@ export function getModifiableCSSDeclaration(
+     ignoreImageSelectors: string[],
+     isCancelled: () => boolean,
+ ): ModifiableCSSDeclaration | null {
++    const originalValue = value;
++    if (isImageResourceProperty(property) || (property.startsWith('--') && /image-set\s*\(/i.test(value))) {
++        const normalizedValue = normalizeImageResourceValue(property, value);
++        if (normalizedValue === null) return null;
++        value = normalizedValue;
++    }
+     let modifier: ModifiableCSSDeclaration['value'] | null = null;
+     if (property.startsWith('--')) {
+         modifier = getVariableModifier(variablesStore, property, value, rule, ignoreImageSelectors, isCancelled);
+@@ -121,7 +172,7 @@ export function getModifiableCSSDeclaration(
+         return null;
+     }
+ 
+-    return {property, value: modifier, important: getPriority(rule.style, property), sourceValue: value};
++    return {property, value: modifier, important: getPriority(rule.style, property), sourceValue: originalValue};
+ }
+ 
+ function joinSelectors(...selectors: string[]) {
+diff --git a/src/inject/dynamic-theme/stylesheet-modifier.ts b/src/inject/dynamic-theme/stylesheet-modifier.ts
+index 0c0e7d2..5bc9ed5 100644
+--- a/src/inject/dynamic-theme/stylesheet-modifier.ts
++++ b/src/inject/dynamic-theme/stylesheet-modifier.ts
+@@ -5,7 +5,7 @@ import {createAsyncTasksQueue} from '../../utils/throttle';
+ import {iterateCSSRules, iterateCSSDeclarations, isMediaRule, isLayerRule, isContainerRule, isStyleRule} from './css-rules';
+ import {themeCacheKeys} from './modify-colors';
+ import type {ModifiableCSSDeclaration, ModifiableCSSRule} from './modify-css';
+-import {getModifiableCSSDeclaration} from './modify-css';
++import {getModifiableCSSDeclaration, isSafeResourceOutput} from './modify-css';
+ import {variablesStore} from './variables';
+ import type {CSSVariableModifier} from './variables';
+ 
+@@ -203,7 +203,10 @@ export function createStyleSheetModifier(): StyleSheetModifier {
+             let ruleText = `${selectorText} {`;
+             for (const dec of declarations) {
+                 const {property, value, important} = dec;
+-                if (value) {
++                const safeValue = Array.isArray(value)
++                    ? value.every((entry) => isSafeResourceOutput(entry.property, entry.value))
++                    : value === null || isSafeResourceOutput(property, value);
++                if (value && safeValue) {
+                     ruleText += ` ${property}: ${value}${important ? ' !important' : ''};`;
+                 }
+             }

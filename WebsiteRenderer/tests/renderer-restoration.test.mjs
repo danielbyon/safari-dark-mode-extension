@@ -318,6 +318,146 @@ test("remote image transport failure leaves authored CSS and avoids page fetch f
     assert.ok(document.documentElement.contains(sourceStyle));
 });
 
+/** Starts a renderer whose receiver denies every resource and counts transport attempts. */
+function connectDenyingResourceReceiver(t, {document, renderer, window, id}) {
+    const authority = {
+        grant: "granted",
+        paused: false,
+        access: {status: "valid", evidence: {validity: {kind: "nonExpiring"}}},
+        nativeAppearance: "light",
+        topDocument: "top",
+        navigation: 0,
+        topLevelURL: window.location.href,
+    };
+    const recipient = {
+        profile: "normal",
+        privateBrowsing: false,
+        tab: 1,
+        frame: 1,
+        document: id,
+        connection: id,
+    };
+    let receiver;
+    let transportCalls = 0;
+    let pageFetches = 0;
+    window.fetch = async () => {
+        pageFetches++;
+        throw new Error("The renderer must not bypass the resource loader");
+    };
+    receiver = new DocumentReceiver(
+        recipient,
+        () => authority,
+        () => 1,
+        () => createAppliedEffect({
+            document,
+            renderer,
+            resourceLoader: createRendererResourceLoader(receiver, {
+                granted: async () => false,
+                fetch: async () => {
+                    transportCalls++;
+                    throw new Error("Denied resources must not reach transport");
+                },
+            }),
+            isCurrent: () => true,
+        }),
+        () => {},
+    );
+    t.after(() => receiver?.disconnect());
+    assert.equal(receiver.deliver({
+        recipient,
+        revision: 1,
+        generation: 1,
+        topDocument: "top",
+        topLevelURL: window.location.href,
+        navigation: 0,
+        policy: {active: true, useMyTheme: false, preview: false},
+    }), true);
+    return {
+        get transportCalls() { return transportCalls; },
+        get pageFetches() { return pageFetches; },
+    };
+}
+
+function getRendererOwnedOutput(document) {
+    const rendererText = [...document.querySelectorAll("style.darkreader")]
+        .map((node) => node.textContent)
+        .join("\n");
+    const inlineText = [...document.querySelectorAll("*")].flatMap((element) =>
+        Array.from({length: element.style.length}, (_, index) => element.style.item(index))
+            .filter((name) => name.startsWith("--darkreader-"))
+            .map((name) => element.style.getPropertyValue(name))
+    ).join("\n");
+    return `${rendererText}\n${inlineText}`;
+}
+
+test("a variable-dependent gradient cannot carry an unauthorized image URL into renderer output", async (t) => {
+    const imageURL = "https://images.example/mixed-gradient.png";
+    const {document, renderer, window} = page(t, `
+        <style>:root { --foreground: #343434; }</style>
+    `);
+    const authoredValue = `linear-gradient(var(--foreground), white), url("${imageURL}")`;
+    document.body.style.setProperty("background-image", authoredValue);
+    const colorOnly = document.createElement("div");
+    colorOnly.style.setProperty("color", "var(--foreground)");
+    document.body.append(colorOnly);
+    const sourceStyle = document.querySelector("style");
+    const authoredStyleText = sourceStyle.textContent;
+    const denied = connectDenyingResourceReceiver(t, {document, renderer, window, id: "mixed-gradient-denial"});
+
+    for (let attempt = 0; attempt < 6; attempt++) await frame(window);
+
+    const rendererOutput = getRendererOwnedOutput(document);
+    assert.equal(rendererOutput.includes(imageURL), false);
+    assert.equal(denied.transportCalls, 0);
+    assert.equal(denied.pageFetches, 0);
+    assert.ok(colorOnly.style.getPropertyValue("--darkreader-inline-color"));
+    assert.equal(sourceStyle.textContent, authoredStyleText);
+    assert.equal(document.body.style.getPropertyValue("background-image"), authoredValue);
+});
+
+test("resource fallbacks and wrapped image variables cannot expose denied URLs", async (t) => {
+    const fallbackURL = "https://images.example/fallback.png";
+    const wrappedURL = "https://images.example/wrapped-variable.png";
+    const {document, renderer, window} = page(t, `
+        <style>:root { --renderer-image: url("${wrappedURL}"); }</style>
+    `);
+    const fallback = document.createElement("div");
+    const fallbackValue = `var(--missing-image, url("${fallbackURL}"))`;
+    fallback.style.setProperty("background-image", fallbackValue);
+    const wrapped = document.createElement("div");
+    wrapped.style.setProperty("background-image", "var(--renderer-image)");
+    document.body.append(fallback, wrapped);
+    const denied = connectDenyingResourceReceiver(t, {document, renderer, window, id: "variable-fallback-denial"});
+
+    for (let attempt = 0; attempt < 6; attempt++) await frame(window);
+
+    const output = getRendererOwnedOutput(document);
+    assert.equal(output.includes(fallbackURL), false);
+    assert.equal(output.includes(wrappedURL), false);
+    assert.equal(denied.transportCalls, 0);
+    assert.equal(denied.pageFetches, 0);
+    assert.equal(fallback.style.getPropertyValue("background-image"), fallbackValue);
+    assert.equal(wrapped.style.getPropertyValue("background-image"), "var(--renderer-image)");
+});
+
+test("CSSOM-supported image-set string URLs remain behind resource authorization", async (t) => {
+    const imageURL = "https://images.example/image-set.png";
+    const {document, renderer, window} = page(t);
+    const imageSet = document.createElement("div");
+    const imageSetValue = `image-set("${imageURL}" 1x, url("data:image/png;base64,AA==") 2x)`;
+    imageSet.style.setProperty("background-image", imageSetValue);
+    assert.match(imageSet.style.getPropertyValue("background-image"), /image-set\(url\(/);
+    document.body.append(imageSet);
+    const denied = connectDenyingResourceReceiver(t, {document, renderer, window, id: "image-set-denial"});
+
+    for (let attempt = 0; attempt < 6; attempt++) await frame(window);
+
+    assert.equal(getRendererOwnedOutput(document).includes(imageURL), false);
+    assert.equal(denied.transportCalls, 0);
+    assert.equal(denied.pageFetches, 0);
+    assert.match(imageSet.style.getPropertyValue("background-image"), /image-set\(url\(/);
+});
+
 test("revoking a nested stylesheet grant during its import drops its renderer output", async (t) => {
     const outerURL = "http://localhost/outer.css";
     const nestedURL = "https://cdn.example/nested.css";
