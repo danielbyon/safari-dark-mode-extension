@@ -568,7 +568,7 @@ test("dispose retires observation and restores inline values even when renderer 
     const failure = new Error("renderer cleanup failed");
     const restoreFailure = new Error("style restoration failed");
     const stopFailure = new Error("style lease disposal failed");
-    const resourceAbort = new AbortController();
+    const resourceAbort = new window.AbortController();
     let cancelResource;
     const pendingResource = new Promise((resolve) => {
         cancelResource = () => resolve("late resource");
@@ -977,7 +977,7 @@ test("stale authority still disposes a resource loader when inline cleanup throw
     t.after(() => window.close());
     const {createAppliedEffect} = loadRuntime(window);
     const cleanupFailure = new Error("inline cleanup failed");
-    const operationAbort = new AbortController();
+    const operationAbort = new window.AbortController();
     let loaderDisposals = 0;
 
     assert.throws(() => createAppliedEffect({
@@ -1005,7 +1005,7 @@ test("authority expiring during inline lease setup completes partial cleanup aft
     const {createAppliedEffect} = loadRuntime(window);
     const originalLeaseFactory = globalThis.WebsiteRenderer.createInlineStyleLease;
     const cleanupFailure = new Error("partial inline cleanup failed");
-    const operationAbort = new AbortController();
+    const operationAbort = new window.AbortController();
     let current = true;
     let disposed = 0;
     let loaderDisposals = 0;
@@ -1061,7 +1061,7 @@ test("inline lease setup failure completes partial cleanup and preserves the set
     const originalLeaseFactory = globalThis.WebsiteRenderer.createInlineStyleLease;
     const failure = new Error("inline lease setup failed");
     const cleanupFailure = new Error("observer cleanup failed");
-    const operationAbort = new AbortController();
+    const operationAbort = new window.AbortController();
     let loaderDisposals = 0;
     let enabled = 0;
     let disabled = 0;

@@ -1432,7 +1432,7 @@ test("an in-flight image read stays with its original renderer hooks", {timeout:
             if (authorizationCalls !== 2) return true;
             return new Promise((resolve) => {
                 resolve(true);
-                queueMicrotask(() => {
+                window.queueMicrotask(() => {
                     retired = true;
                     renderer.disable();
                     document.body.style.backgroundImage = "none";
