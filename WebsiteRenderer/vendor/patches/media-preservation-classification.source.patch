@@ -17,3 +17,13 @@ index c36164f..b8d1f68 100644
 +                    return urlValue;
 +                }
                  if (imageDetails) {
+diff --git a/src/inject/dynamic-theme/inline-style.ts b/src/inject/dynamic-theme/inline-style.ts
+--- a/src/inject/dynamic-theme/inline-style.ts
++++ b/src/inject/dynamic-theme/inline-style.ts
+@@ -672,5 +672,5 @@
+                 if (value && targetCSSProp === 'background-image') {
+-                    if ((element === document.documentElement || element === document.body) && value === sourceValue) {
++                    if (theme.mode !== 1 && (element === document.documentElement || element === document.body) && value === sourceValue) {
+                         // Remove big bright backgrounds from root or body
+                         value = 'none';
+                     }

@@ -271,7 +271,8 @@ final class OfflineSample: NSObject, ObservableObject, WKNavigationDelegate {
             const probe = document.createElement('span').style;
             for (let index = 0; index < candidates.length; index++) {
                 const value = candidates[index].trim();
-                if (/^(currentcolor|inherit|initial|unset|revert|revert-layer)$/i.test(value) || /var\\s*\\(/i.test(value)) continue;
+                // The pinned renderer does not strip CSS comments accepted by CSS.supports.
+                if (value.includes('/*') || /^(currentcolor|inherit|initial|unset|revert|revert-layer)$/i.test(value) || /var\\s*\\(/i.test(value)) continue;
                 if (!CSS.supports('color', value)) continue;
                 probe.color = '';
                 probe.color = value;

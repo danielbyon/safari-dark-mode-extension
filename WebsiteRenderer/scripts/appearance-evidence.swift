@@ -1513,7 +1513,8 @@ private struct AppearanceEvidence {
         ) else {
             throw EvidenceError.message("Could not allocate the normalized pixel buffer")
         }
-        context.interpolationQuality = .high
+        // Direct sampling keeps neighboring edge colors out of strict pixel comparisons.
+        context.interpolationQuality = .none
         // Keep snapshot rows aligned with WebKit's top-origin region coordinates.
         context.draw(source, in: CGRect(x: 0, y: 0, width: width, height: height))
         guard let data = context.data, let normalized = context.makeImage() else {
@@ -1521,6 +1522,63 @@ private struct AppearanceEvidence {
         }
         let bytes = Array(UnsafeBufferPointer(start: data.assumingMemoryBound(to: UInt8.self), count: height * rowBytes))
         return PixelImage(width: width, height: height, bytes: bytes, cgImage: normalized)
+    }
+
+    static func verifyPixelNormalization() throws {
+        let sourceWidth = width * 2
+        let sourceHeight = height * 2
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+        let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+        guard let sourceContext = CGContext(
+            data: nil,
+            width: sourceWidth,
+            height: sourceHeight,
+            bitsPerComponent: 8,
+            bytesPerRow: sourceWidth * 4,
+            space: colorSpace,
+            bitmapInfo: bitmapInfo
+        ) else {
+            throw EvidenceError.message("Could not allocate the normalization regression bitmap")
+        }
+        guard let sourceBytes = sourceContext.data?.assumingMemoryBound(to: UInt8.self) else {
+            throw EvidenceError.message("Could not access the normalization regression bitmap")
+        }
+        for sourceY in 0..<sourceHeight {
+            let outputY = sourceY / 2
+            for sourceX in 0..<sourceWidth {
+                let outputX = sourceX / 2
+                let offset = (sourceY * sourceWidth + sourceX) * 4
+                sourceBytes[offset] = UInt8(outputX & 0xff)
+                sourceBytes[offset + 1] = UInt8(outputY & 0xff)
+                sourceBytes[offset + 2] = UInt8((outputX * 31 + outputY * 17) & 0xff)
+                sourceBytes[offset + 3] = 255
+            }
+        }
+        guard let source = sourceContext.makeImage() else {
+            throw EvidenceError.message("Could not create the normalization regression bitmap")
+        }
+        let image = NSImage(cgImage: source, size: NSSize(width: sourceWidth, height: sourceHeight))
+        let normalized = try normalize(image)
+        guard normalized.width == width, normalized.height == height else {
+            throw EvidenceError.message("Retina snapshot normalization changed the required 960 by 800 output dimensions")
+        }
+        for y in 0..<height {
+            for x in 0..<width {
+                let offset = (y * width + x) * 4
+                let expected: [UInt8] = [
+                    UInt8(x & 0xff),
+                    UInt8(y & 0xff),
+                    UInt8((x * 31 + y * 17) & 0xff),
+                    255,
+                ]
+                let actual = Array(normalized.bytes[offset..<(offset + 4)])
+                guard actual == expected else {
+                    throw EvidenceError.message(
+                        "Retina snapshot normalization changed the sample at (\(x), \(y)): expected \(expected), got \(actual)"
+                    )
+                }
+            }
+        }
     }
 
     private static func savePNG(_ image: CGImage, at url: URL) throws {
@@ -1570,6 +1628,16 @@ private extension AppearanceEvidence {
 private struct AppearanceEvidenceApp {
     @MainActor
     static func main() async {
+        if CommandLine.arguments.contains("--verify-pixel-normalization") {
+            do {
+                try AppearanceEvidence.verifyPixelNormalization()
+                print("pixel-normalization-regression=PASS")
+                exit(0)
+            } catch {
+                fputs("pixel-normalization-regression=FAIL error=\(error)\n", stderr)
+                exit(1)
+            }
+        }
         let evidenceRoot = AppearanceEvidence.discoverRoot()
         do {
             let evidence = try AppearanceEvidence(root: evidenceRoot)

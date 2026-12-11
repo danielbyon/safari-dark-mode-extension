@@ -11,7 +11,8 @@ const FORM_CONTROL_SELECTOR = "button, input:not([type='image']), select, textar
 function isColor(value) {
     if (typeof value !== "string") return false;
     const candidate = value.trim();
-    if (/^(currentcolor|inherit|initial|unset|revert|revert-layer)$/i.test(candidate) || /var\s*\(/i.test(candidate)) {
+    // The pinned renderer does not strip CSS comments accepted by CSS.supports.
+    if (candidate.includes("/*") || /^(currentcolor|inherit|initial|unset|revert|revert-layer)$/i.test(candidate) || /var\s*\(/i.test(candidate)) {
         return false;
     }
     if (/^#[\da-f]{3}(?:[\da-f]{3})?$/i.test(value)) return true;

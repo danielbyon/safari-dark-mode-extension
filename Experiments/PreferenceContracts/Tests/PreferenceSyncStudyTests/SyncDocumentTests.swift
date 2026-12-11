@@ -71,6 +71,39 @@ final class SyncDocumentTests: XCTestCase {
         XCTAssertEqual(rename.catalogVersion, 2)
     }
 
+    func testLegacyCatalogReplayAdoptsMigratedVersionAndKeepsIDReuseChecks() throws {
+        let original = catalogMutation(
+            operationID: "10000000-0000-4000-8000-000000000123",
+            themeID: "legacy-version-replay",
+            name: "Forest",
+            baseRevision: 100,
+            catalogVersion: 101
+        )
+        let legacy = try legacyCatalogMutation(original)
+        let migrated = catalogMutation(
+            operationID: original.operationID,
+            themeID: original.themeID,
+            name: "Forest",
+            baseRevision: original.baseRevision,
+            catalogVersion: 102
+        )
+        var document = SyncDocument(configurationID: "cloud-main")
+        try document.applyCatalogMutation(legacy)
+        try document.applyCatalogMutation(migrated)
+        XCTAssertEqual(document.effectiveCatalogEntries().first?.requestedName, "Forest")
+
+        let reused = catalogMutation(
+            operationID: original.operationID,
+            themeID: original.themeID,
+            name: "Forest",
+            baseRevision: original.baseRevision,
+            catalogVersion: 103
+        )
+        XCTAssertThrowsError(try document.applyCatalogMutation(reused)) { error in
+            XCTAssertEqual(error as? PreferenceSyncStudyError, .operationIDReused)
+        }
+    }
+
     func testDistinctOfflineCollisionGroupsWithTruncatedCopyNamesConvergeAcrossDeliveryOrders() throws {
         let firstName = String(repeating: "A", count: 64)
         let secondName = String(repeating: "a", count: 59) + "b" + String(repeating: "c", count: 4)
@@ -1082,5 +1115,17 @@ final class SyncDocumentTests: XCTestCase {
             value: .set(value),
             version: EditVersion(timestamp: timestamp, replicaID: replica, operationID: operationID)
         )
+    }
+
+    private func legacyCatalogMutation(
+        _ mutation: PreferenceSyncStudyCatalogMutation
+    ) throws -> PreferenceSyncStudyCatalogMutation {
+        var object = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(mutation)) as? [String: Any]
+        )
+        object.removeValue(forKey: "catalogVersion")
+        object.removeValue(forKey: "isCreation")
+        let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes])
+        return try JSONDecoder().decode(PreferenceSyncStudyCatalogMutation.self, from: data)
     }
 }

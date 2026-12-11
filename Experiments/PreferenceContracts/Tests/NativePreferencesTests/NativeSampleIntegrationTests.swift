@@ -133,6 +133,72 @@ final class NativeSampleIntegrationTests: XCTestCase {
         XCTAssertEqual(view.store.saved.revision, second.settings.revision + 1)
     }
 
+    func testNativeHostEditsBackgroundAndTextIndependentlyInAdaptiveAndPaletteModes() async throws {
+        _ = NSApplication.shared
+        let cases: [(mode: String, field: PreferenceEditor.EditableField)] = [
+            ("adaptive", .background),
+            ("adaptive", .text),
+            ("palette", .background),
+            ("palette", .text),
+        ]
+
+        for (mode, field) in cases {
+            let db = try SampleDatabase()
+            let originalBackground = "#202830"
+            let originalText = "#e8eaed"
+            _ = try db.commit(db.host, [
+                "mode": .string(mode),
+                "background": .string(originalBackground),
+                "text": .string(originalText),
+            ])
+            let view = try await openSample(db)
+            let host = NSHostingView(rootView: view)
+            host.frame.size = host.fittingSize
+            host.layoutSubtreeIfNeeded()
+            let mounted = try await waitForSampleView(view, in: host)
+            XCTAssertTrue(mounted)
+            view.store.send(.scopeSelected(db.host))
+
+            let changedColor = field == .background ? "#355a7c" : "#d08b4f"
+            let appearanceBeforeEdit = try await view.render()
+            view.stringBinding(field, appearanceBeforeEdit).wrappedValue = changedColor
+
+            let appearance = try await view.render()
+            XCTAssertEqual(appearance.string("mode"), mode, "\(mode) \(field.rawValue)")
+            XCTAssertEqual(appearance.string(field.rawValue), changedColor, "\(mode) \(field.rawValue)")
+            XCTAssertEqual(
+                appearance.string(field == .background ? "text" : "background"),
+                field == .background ? originalText : originalBackground,
+                "editing \(field.rawValue) leaves the other color unchanged in \(mode) mode"
+            )
+            XCTAssertEqual(view.store.draft?.fields, [field: .string(changedColor)])
+
+            let expectedBackground = field == .background ? "rgb(53, 90, 124)" : "rgb(32, 40, 48)"
+            let expectedText = field == .text ? "rgb(208, 139, 79)" : "rgb(232, 234, 237)"
+            let displayedBackground = try await view.sample.webView.callAsyncJavaScript(
+                "return getComputedStyle(document.querySelector('article')).backgroundColor;",
+                contentWorld: .page
+            )
+            let displayedText = try await view.sample.webView.callAsyncJavaScript(
+                "return getComputedStyle(document.querySelector('article')).color;",
+                contentWorld: .page
+            )
+            XCTAssertEqual(displayedBackground as? String, expectedBackground, "\(mode) \(field.rawValue)")
+            XCTAssertEqual(displayedText as? String, expectedText, "\(mode) \(field.rawValue)")
+
+            XCTAssertEqual(try db.settings().revision, 1, "preview edits remain drafts")
+            XCTAssertEqual(
+                try PreferenceStore.open(at: db.url).read(db.host).fields,
+                [
+                    "mode": .string(mode),
+                    "background": .string(originalBackground),
+                    "text": .string(originalText),
+                ],
+                "previewing \(field.rawValue) does not rewrite the saved host record"
+            )
+        }
+    }
+
     func testReplacementEncodingPreservesCanonicalEquivalentRetiredIDs() async throws {
         _ = NSApplication.shared
         let db = try SampleDatabase()
@@ -392,6 +458,24 @@ final class NativeSampleIntegrationTests: XCTestCase {
         XCTAssertEqual(appearance.renderedString("background"), "#202124")
         XCTAssertTrue(appearance.unsupportedColorFields.contains("background"))
         XCTAssertEqual(try PreferenceStore.open(at: db.url).read(db.host).fields["background"], .string("currentColor"))
+    }
+
+    func testCommentDecoratedColorFallsBackWithoutRewritingTheSavedValue() async throws {
+        _ = NSApplication.shared
+        let sample = try OfflineSample(resolverBytes: ResolverFixtures.bundle())
+        let acceptedIndex = try await sample.firstAcceptedCSSColor(in: ["papayawhip/**/", "papayawhip"])
+        XCTAssertEqual(acceptedIndex, 1)
+
+        let invalid = "papayawhip/**/"
+        let db = try SampleDatabase()
+        _ = try db.commit(db.host, ["background": .string(invalid), "mode": .string("palette")])
+        let view = try await openSample(db)
+        let appearance = try await view.render()
+
+        XCTAssertEqual(appearance.string("background"), invalid)
+        XCTAssertEqual(appearance.renderedString("background"), "#202124")
+        XCTAssertTrue(appearance.unsupportedColorFields.contains("background"))
+        XCTAssertEqual(try PreferenceStore.open(at: db.url).read(db.host).fields["background"], .string(invalid))
     }
 
     func testLegacyOutOfRangeAdjustmentUsesRenderFallbackWithoutChangingTheSavedValue() async throws {

@@ -273,10 +273,16 @@ struct SyncDocument: Equatable, Sendable {
             throw PreferenceSyncStudyError.operationIDReused
         }
         if let prior = catalogOperationsByID[mutation.operationID] {
-            guard let priorPayload = exactCatalogMutationPayload(prior),
-                  let replayPayload = exactCatalogMutationPayload(mutation),
-                  priorPayload == replayPayload else {
+            guard prior.matchesForRetry(mutation) else {
                 throw PreferenceSyncStudyError.operationIDReused
+            }
+
+            if !prior.catalogVersionWasPresent, mutation.catalogVersionWasPresent {
+                catalogOperationsByID[mutation.operationID] = mutation
+                let identifier = ThemeReferenceID(mutation.themeID)
+                if let current = catalogByThemeID[identifier], current.operationID == mutation.operationID {
+                    catalogByThemeID[identifier] = mutation
+                }
             }
 
             return
@@ -421,12 +427,6 @@ struct SyncDocument: Equatable, Sendable {
         }
 
         return record.scope
-    }
-
-    private func exactCatalogMutationPayload(_ mutation: PreferenceSyncStudyCatalogMutation) -> Data? {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        return try? encoder.encode(mutation)
     }
 
     private func catalogMutationWins(

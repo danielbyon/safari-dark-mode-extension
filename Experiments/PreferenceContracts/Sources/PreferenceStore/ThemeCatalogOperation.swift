@@ -273,7 +273,15 @@ package struct PreferenceSyncStudyCatalogMutation: Equatable, Sendable, Codable 
     package let operationID: String
     package let baseRevision: Int
     package let catalogVersion: Int
+    /// Tracks whether an older payload omitted the synchronized catalog version.
+    package let catalogVersionWasPresent: Bool
+    /// Marks a version changed during migration so earlier retries can still match.
+    package let catalogVersionWasMigrated: Bool
+    /// Original version when the migrated payload already had one.
+    package let catalogVersionBeforeMigration: Int?
     package let isCreation: Bool
+    /// Tracks whether an older payload omitted the creation marker.
+    package let isCreationWasPresent: Bool
     package let themeID: String
     package let incarnation: String?
     package let requestedName: String?
@@ -291,12 +299,19 @@ package struct PreferenceSyncStudyCatalogMutation: Equatable, Sendable, Codable 
         isDeleted: Bool,
         replacement: ThemeCatalogReplacement?,
         catalogVersion: Int? = nil,
-        isCreation: Bool = false
+        isCreation: Bool = false,
+        isCreationWasPresent: Bool = true,
+        catalogVersionWasMigrated: Bool = false,
+        catalogVersionBeforeMigration: Int? = nil
     ) {
         self.operationID = operationID
         self.baseRevision = baseRevision
         self.catalogVersion = catalogVersion ?? baseRevision
+        catalogVersionWasPresent = true
+        self.catalogVersionWasMigrated = catalogVersionWasMigrated
+        self.catalogVersionBeforeMigration = catalogVersionBeforeMigration
         self.isCreation = isCreation
+        self.isCreationWasPresent = isCreationWasPresent
         self.themeID = themeID
         self.incarnation = incarnation
         self.requestedName = requestedName
@@ -309,6 +324,8 @@ package struct PreferenceSyncStudyCatalogMutation: Equatable, Sendable, Codable 
         case operationID
         case baseRevision
         case catalogVersion
+        case catalogVersionWasMigrated
+        case catalogVersionBeforeMigration
         case isCreation
         case themeID
         case incarnation
@@ -322,14 +339,120 @@ package struct PreferenceSyncStudyCatalogMutation: Equatable, Sendable, Codable 
         let container = try decoder.container(keyedBy: CodingKeys.self)
         operationID = try container.decode(String.self, forKey: .operationID)
         baseRevision = try container.decode(Int.self, forKey: .baseRevision)
-        catalogVersion = try container.decodeIfPresent(Int.self, forKey: .catalogVersion) ?? baseRevision
-        isCreation = try container.decodeIfPresent(Bool.self, forKey: .isCreation) ?? false
+        let decodedCatalogVersion = try container.decodeIfPresent(Int.self, forKey: .catalogVersion)
+        catalogVersion = decodedCatalogVersion ?? baseRevision
+        catalogVersionWasPresent = decodedCatalogVersion != nil
+        catalogVersionWasMigrated = try container.decodeIfPresent(Bool.self, forKey: .catalogVersionWasMigrated) ?? false
+        catalogVersionBeforeMigration = try container.decodeIfPresent(Int.self, forKey: .catalogVersionBeforeMigration)
+        if container.contains(.isCreation) {
+            isCreation = try container.decode(Bool.self, forKey: .isCreation)
+            isCreationWasPresent = true
+        } else {
+            isCreation = false
+            isCreationWasPresent = false
+        }
         themeID = try container.decode(String.self, forKey: .themeID)
         incarnation = try container.decodeIfPresent(String.self, forKey: .incarnation)
         requestedName = try container.decodeIfPresent(String.self, forKey: .requestedName)
         appearance = try container.decode([String: PreferenceValue].self, forKey: .appearance)
         isDeleted = try container.decode(Bool.self, forKey: .isDeleted)
         replacement = try container.decodeIfPresent(ThemeCatalogReplacement.self, forKey: .replacement)
+    }
+
+    package func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(operationID, forKey: .operationID)
+        try container.encode(baseRevision, forKey: .baseRevision)
+        if catalogVersionWasPresent {
+            try container.encode(catalogVersion, forKey: .catalogVersion)
+        }
+        if catalogVersionWasMigrated {
+            try container.encode(true, forKey: .catalogVersionWasMigrated)
+            try container.encodeIfPresent(catalogVersionBeforeMigration, forKey: .catalogVersionBeforeMigration)
+        }
+        if isCreationWasPresent {
+            try container.encode(isCreation, forKey: .isCreation)
+        }
+        try container.encode(themeID, forKey: .themeID)
+        try container.encodeIfPresent(incarnation, forKey: .incarnation)
+        try container.encodeIfPresent(requestedName, forKey: .requestedName)
+        try container.encode(appearance, forKey: .appearance)
+        try container.encode(isDeleted, forKey: .isDeleted)
+        try container.encodeIfPresent(replacement, forKey: .replacement)
+    }
+
+    /// Legacy retries may omit the catalog version or creation marker; compare each when both are present.
+    package func matchesForRetry(_ other: Self) -> Bool {
+        guard matchesMutationContent(as: other) else {
+            return false
+        }
+
+        let catalogVersionsMatch = matchesCatalogVersionForRetry(as: other)
+        let creationMarkersMatch = !isCreationWasPresent || !other.isCreationWasPresent ||
+            isCreation == other.isCreation
+        return catalogVersionsMatch && creationMarkersMatch
+    }
+
+    private func matchesCatalogVersionForRetry(as other: Self) -> Bool {
+        if catalogVersionWasMigrated && other.catalogVersionWasMigrated {
+            return catalogVersionBeforeMigration == other.catalogVersionBeforeMigration ||
+                catalogVersion == other.catalogVersion
+        }
+        if catalogVersionWasMigrated {
+            return !other.catalogVersionWasPresent || catalogVersion == other.catalogVersion ||
+                catalogVersionBeforeMigration == other.catalogVersion
+        }
+        if other.catalogVersionWasMigrated {
+            return other.matchesCatalogVersionForRetry(as: self)
+        }
+        return !catalogVersionWasPresent || !other.catalogVersionWasPresent || catalogVersion == other.catalogVersion
+    }
+
+    package static func == (left: Self, right: Self) -> Bool {
+        left.matchesMutationContent(as: right)
+            && left.catalogVersion == right.catalogVersion
+            && left.isCreation == right.isCreation
+    }
+
+    /// Compares the mutation content shared by ordinary equality and legacy retries.
+    private func matchesMutationContent(as other: Self) -> Bool {
+        guard operationID.utf8.elementsEqual(other.operationID.utf8),
+              baseRevision == other.baseRevision,
+              themeID.utf8.elementsEqual(other.themeID.utf8),
+              Self.sameUTF8(incarnation, other.incarnation),
+              Self.sameUTF8(requestedName, other.requestedName),
+              isDeleted == other.isDeleted,
+              Self.sameReplacement(replacement, other.replacement),
+              let leftAppearance = try? canonicalJSON(appearance),
+              let rightAppearance = try? canonicalJSON(other.appearance),
+              leftAppearance.utf8.elementsEqual(rightAppearance.utf8)
+        else {
+            return false
+        }
+
+        return true
+    }
+
+    private static func sameUTF8(_ left: String?, _ right: String?) -> Bool {
+        switch (left, right) {
+        case (nil, nil):
+            true
+        case let (.some(left), .some(right)):
+            left.utf8.elementsEqual(right.utf8)
+        default:
+            false
+        }
+    }
+
+    private static func sameReplacement(_ left: ThemeCatalogReplacement?, _ right: ThemeCatalogReplacement?) -> Bool {
+        switch (left, right) {
+        case (nil, nil), (.some(.inherit), .some(.inherit)):
+            true
+        case let (.some(.replace(leftID)), .some(.replace(rightID))):
+            leftID.utf8.elementsEqual(rightID.utf8)
+        default:
+            false
+        }
     }
 }
 

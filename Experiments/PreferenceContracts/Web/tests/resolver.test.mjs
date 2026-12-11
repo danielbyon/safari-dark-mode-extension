@@ -69,24 +69,47 @@ test("matching scope discovery returns the domain and every canonical nested sec
     ]);
 });
 
-test("render candidates use the effective owner before the selected theme and omit broader owners", () => {
+test("render candidates fall back from invalid effective values to the selected theme before broader owners", () => {
     const custom = theme("custom");
     const value = evaluate({op: "render", url, saved: snapshot(
-        record(host, {background: "blue", brightness: 80, theme: "custom"}),
-        record(page, {background: "currentColor", brightness: 250}),
-        record(custom, {background: "papayawhip", brightness: 112}),
+        record(host, {
+            theme: "custom", background: "blue", text: "navy", link: "green",
+            brightness: 80, contrast: 90, saturation: 95, warmth: 20, imageDimming: 15,
+        }),
+        record(page, {
+            background: "currentColor", text: "var(--missing-text)", link: "inherit",
+            brightness: 250, contrast: -1, saturation: 201, warmth: 101, imageDimming: -1,
+        }),
+        record(custom, {
+            background: "papayawhip", text: "ivory", link: "tomato",
+            brightness: 112, contrast: 125, saturation: 120, warmth: 35, imageDimming: 60,
+        }),
     )});
 
-    assert.deepEqual(value.colorCandidates.background, [
-        {value: "currentColor", source: page},
-        {value: "papayawhip", source: custom},
-        {value: "#202124", source: theme("graphite")},
-    ]);
-    assert.deepEqual(value.numericCandidates.brightness, [
-        {value: 250, source: page},
-        {value: 112, source: custom},
-        {value: 100, source: theme("graphite")},
-    ]);
+    const expectedColorValues = {
+        background: ["currentColor", "papayawhip", "#202124"],
+        text: ["var(--missing-text)", "ivory", "#e8eaed"],
+        link: ["inherit", "tomato", "#90bfff"],
+    };
+    const expectedNumericValues = {
+        brightness: [250, 112, 100],
+        contrast: [-1, 125, 100],
+        saturation: [201, 120, 100],
+        warmth: [101, 35, 0],
+        imageDimming: [-1, 60, 0],
+    };
+    const expectedSources = [page, custom, theme("graphite")];
+
+    for (const [field, expectedValues] of Object.entries(expectedColorValues)) {
+        const candidates = value.colorCandidates[field];
+        assert.deepEqual(candidates.map(({value: candidate}) => candidate), expectedValues, field);
+        assert.deepEqual(candidates.map(({source}) => source), expectedSources, field);
+    }
+    for (const [field, expectedValues] of Object.entries(expectedNumericValues)) {
+        const candidates = value.numericCandidates[field];
+        assert.deepEqual(candidates.map(({value: candidate}) => candidate), expectedValues, field);
+        assert.deepEqual(candidates.map(({source}) => source), expectedSources, field);
+    }
 });
 
 test("preview retargets the same edits, uses the latest snapshot, and discards without saving", () => {

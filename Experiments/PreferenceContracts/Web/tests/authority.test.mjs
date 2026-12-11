@@ -508,7 +508,7 @@ test("committed delivery advances through resolver candidates before applying an
     receiver.disconnect();
 });
 
-test("committed delivery skips contextual colors and chooses theme values before valid broader owners", () => {
+test("committed delivery skips contextual and comment-decorated colors before choosing theme values", () => {
     const originalCSS = Object.getOwnPropertyDescriptor(globalThis, "CSS");
     Object.defineProperty(globalThis, "CSS", {
         configurable: true,
@@ -546,11 +546,13 @@ test("committed delivery skips contextual colors and chooses theme values before
                 {scope: {kind: "page", host: "books.example", path: "/"}, fields: {
                     background: "currentColor",
                     text: "var(--page-text)",
+                    link: "papayawhip/**/",
                     brightness: 250,
                 }},
                 {scope: {kind: "theme", themeID: "night"}, fields: {
                     background: "papayawhip",
                     text: "rgb(8 9 10)",
+                    link: "purple",
                     brightness: 112,
                 }},
             ],
@@ -570,6 +572,7 @@ test("committed delivery skips contextual colors and chooses theme values before
         assert.equal(delivered, true);
         assert.equal(applied?.background, "papayawhip");
         assert.equal(applied?.text, "rgb(8 9 10)");
+        assert.equal(applied?.link, "purple");
         assert.equal(applied?.brightness, 112);
         receiver.disconnect();
     } finally {

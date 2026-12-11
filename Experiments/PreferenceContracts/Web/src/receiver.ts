@@ -119,7 +119,8 @@ function isResolvedRenderCandidates(value: Record<string, unknown>): boolean {
 function isRenderableColor(value: string): boolean {
     try {
         const candidate = value.trim();
-        if (/^(currentcolor|inherit|initial|unset|revert|revert-layer)$/i.test(candidate) || /var\s*\(/i.test(candidate)) {
+        // The pinned renderer does not strip CSS comments accepted by CSS.supports.
+        if (candidate.includes("/*") || /^(currentcolor|inherit|initial|unset|revert|revert-layer)$/i.test(candidate) || /var\s*\(/i.test(candidate)) {
             return false;
         }
         const css = globalThis.CSS;

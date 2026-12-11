@@ -93,3 +93,45 @@ test("popup writes only changed numeric fields in one version-one edit", async (
     assert.equal(messages[1].action, "edit");
     assert.equal(messages[1].baseRevision, 21);
 });
+
+test("popup edits background and text independently in adaptive and palette modes", async (t) => {
+    for (const modeValue of ["adaptive", "palette"]) {
+        for (const [field, color] of [["background", "#355a7c"], ["text", "#d08b4f"]]) {
+            const document = makeDocument(t);
+            const messages = [];
+            const send = async (message) => {
+                messages.push(message);
+                if (message.action === "read") {
+                    return reply(31, {
+                        mode: modeValue,
+                        background: "#202830",
+                        text: "#e8eaed",
+                        link: "#90bfff",
+                        brightness: 100,
+                        contrast: 100,
+                        saturation: 100,
+                        warmth: 0,
+                        imageDimming: 0,
+                    });
+                }
+                return {
+                    worker: "worker",
+                    reply: {version: 1, revision: 32, operationID: message.operationID},
+                };
+            };
+
+            await mountPopup(document, send);
+            assert.equal(document.querySelector("#mode").value, modeValue);
+
+            const control = document.querySelector(`#${field}`);
+            control.value = color;
+            control.dispatchEvent(new document.defaultView.Event("input", {bubbles: true}));
+            await document.querySelector("#write").onclick();
+
+            assert.equal(messages[1].action, "edit", `${modeValue} ${field}`);
+            assert.equal(messages[1].baseRevision, 31, `${modeValue} ${field}`);
+            assert.deepEqual(messages[1].edits, {[field]: color}, `${modeValue} ${field}`);
+            assert.equal(messages.length, 2, `${modeValue} ${field} sends one read and one edit`);
+        }
+    }
+});

@@ -362,9 +362,103 @@ public final class PreferenceStore {
     }
 
     /// Separates synchronized catalog ordering from each device's local store revision.
+    /// Advances queued version-three catalog mutations beyond the versions already stored for each theme.
     private static func migrateCatalogOrdering(in db: SQLiteDatabase) throws {
         try db.execute("ALTER TABLE theme_catalog ADD COLUMN catalog_version INTEGER NOT NULL DEFAULT 0")
         try db.execute("UPDATE theme_catalog SET catalog_version=MAX(name_version, lifecycle_version)")
+
+        var catalogVersions = [Data: (themeID: String, version: Int)]()
+        try db.forEachRow("SELECT theme_id, catalog_version FROM theme_catalog") { row in
+            guard let themeID = storedText(row, 0) else {
+                throw PreferenceStoreError.database(SQLITE_CORRUPT, "Malformed theme ID during catalog ordering migration")
+            }
+            catalogVersions[Data(themeID.utf8)] = (themeID, Int(sqlite3_column_int64(row, 1)))
+        }
+
+        var pending: [(sequence: Int, operationID: String, entry: PreferenceSyncStudyCatalogOutboxEntry)] = []
+        try db.forEachRow("""
+        SELECT sequence, operation_id, payload FROM study_sync_catalog_outbox ORDER BY sequence
+        """) { row in
+            guard let operationID = storedText(row, 1), let payload = storedText(row, 2) else {
+                throw PreferenceStoreError.database(SQLITE_CORRUPT, "Malformed catalog outbox row during migration")
+            }
+            let entry: PreferenceSyncStudyCatalogOutboxEntry
+            do {
+                entry = try JSONDecoder().decode(PreferenceSyncStudyCatalogOutboxEntry.self, from: Data(payload.utf8))
+            } catch {
+                throw PreferenceStoreError.database(SQLITE_CORRUPT, "Malformed catalog outbox payload during migration")
+            }
+            guard operationID.utf8.elementsEqual(entry.mutation.operationID.utf8) else {
+                throw PreferenceStoreError.database(SQLITE_CORRUPT, "Catalog outbox operation ID does not match its payload")
+            }
+            pending.append((Int(sqlite3_column_int64(row, 0)), operationID, entry))
+        }
+
+        try migratePendingCatalogOrdering(pending, in: db, catalogVersions: &catalogVersions)
+
+        let orderedCatalogVersions = catalogVersions.values.sorted {
+            Array($0.themeID.utf8).lexicographicallyPrecedes(Array($1.themeID.utf8))
+        }
+        for value in orderedCatalogVersions {
+            try db.execute("""
+            UPDATE theme_catalog SET catalog_version=MAX(catalog_version, ?) WHERE theme_id COLLATE BINARY=?
+            """, [.integer(value.version), .text(value.themeID)])
+        }
+    }
+
+    /// Keeps pending versions in order and records any migration reassignments.
+    private static func migratePendingCatalogOrdering(
+        _ pending: [(sequence: Int, operationID: String, entry: PreferenceSyncStudyCatalogOutboxEntry)],
+        in db: SQLiteDatabase,
+        catalogVersions: inout [Data: (themeID: String, version: Int)]
+    ) throws {
+        for queued in pending {
+            let mutation = queued.entry.mutation
+            let key = Data(mutation.themeID.utf8)
+            guard let current = catalogVersions[key] else {
+                throw PreferenceStoreError.database(SQLITE_CORRUPT, "Catalog outbox references a missing theme")
+            }
+            guard current.version < 9_007_199_254_740_991 else {
+                throw PreferenceStoreError.database(SQLITE_CORRUPT, "Catalog ordering version cannot advance")
+            }
+
+            let nextVersion = current.version + 1
+            let catalogVersion = mutation.catalogVersionWasPresent
+                ? max(mutation.catalogVersion, nextVersion)
+                : nextVersion
+            let versionChanged = !mutation.catalogVersionWasPresent || catalogVersion != mutation.catalogVersion
+            if versionChanged {
+                let originalVersion = mutation.catalogVersionWasMigrated
+                    ? mutation.catalogVersionBeforeMigration
+                    : mutation.catalogVersionWasPresent ? mutation.catalogVersion : nil
+                let upgradedMutation = PreferenceSyncStudyCatalogMutation(
+                    operationID: mutation.operationID,
+                    baseRevision: mutation.baseRevision,
+                    themeID: mutation.themeID,
+                    incarnation: mutation.incarnation,
+                    requestedName: mutation.requestedName,
+                    appearance: mutation.appearance,
+                    isDeleted: mutation.isDeleted,
+                    replacement: mutation.replacement,
+                    catalogVersion: catalogVersion,
+                    isCreation: mutation.isCreation,
+                    isCreationWasPresent: mutation.isCreationWasPresent,
+                    catalogVersionWasMigrated: true,
+                    catalogVersionBeforeMigration: originalVersion
+                )
+                let payload = try canonicalJSON(PreferenceSyncStudyCatalogOutboxEntry(
+                    identity: queued.entry.identity,
+                    mutation: upgradedMutation
+                ))
+                try db.execute("""
+                UPDATE study_sync_catalog_outbox SET payload=? WHERE sequence=? AND operation_id=?
+                """, [.text(payload), .integer(queued.sequence), .text(queued.operationID)])
+                try db.execute("""
+                UPDATE theme_catalog_receipts SET sync_payload=? WHERE operation_id=?
+                """, [.text(try canonicalJSON(upgradedMutation)), .text(queued.operationID)])
+            }
+            catalogVersions[key] = (current.themeID, catalogVersion)
+        }
     }
 
     /// Adds catalog metadata for live custom themes without rewriting their preference records.
@@ -1790,7 +1884,10 @@ extension PreferenceStore {
                 return value
             }
         ) {
-            guard prior.utf8.elementsEqual(payload.utf8) else {
+            guard let priorMutation = try? JSONDecoder().decode(
+                PreferenceSyncStudyCatalogMutation.self,
+                from: Data(prior.utf8)
+            ), priorMutation.matchesForRetry(mutation) else {
                 throw PreferenceStoreError.operationIDReused
             }
 
@@ -1807,13 +1904,17 @@ extension PreferenceStore {
                 return value
             }
         ) {
-            guard localPayload.utf8.elementsEqual(payload.utf8) else {
+            guard let priorMutation = try? JSONDecoder().decode(
+                PreferenceSyncStudyCatalogMutation.self,
+                from: Data(localPayload.utf8)
+            ), priorMutation.matchesForRetry(mutation) else {
                 throw PreferenceStoreError.operationIDReused
             }
 
+        let receiptPayload = priorMutation.catalogVersionWasMigrated ? try canonicalJSON(priorMutation) : payload
             try db.execute(
                 "INSERT INTO theme_catalog_sync_receipts (operation_id, payload) VALUES (?, ?)",
-                [.text(mutation.operationID), .text(payload)]
+            [.text(mutation.operationID), .text(receiptPayload)]
             )
             return
         }
@@ -1998,7 +2099,8 @@ extension PreferenceStore {
         let appearanceReconciliation = try reconcileRemoteThemeAppearance(
             mutation,
             incarnation: incarnation,
-            scope: scope
+            scope: scope,
+            isCreation: mutation.isCreation || row == nil
         )
         let catalogNeedsWrite = row == nil || nameWins || row?.appearanceIncarnation == nil
             || (row.map { mutation.catalogVersion > $0.catalogVersion } ?? false)
@@ -2030,7 +2132,8 @@ extension PreferenceStore {
     private func reconcileRemoteThemeAppearance(
         _ mutation: PreferenceSyncStudyCatalogMutation,
         incarnation: String,
-        scope: PreferenceScope
+        scope: PreferenceScope,
+        isCreation: Bool
     ) throws -> (record: ScopeRecord, needsWrite: Bool) {
         let scopeKey = try canonicalJSON(scope)
         let hasStoredRecord = try preferenceRecordExists(key: scopeKey)
@@ -2040,7 +2143,7 @@ extension PreferenceStore {
             throw PreferenceStoreError.invalidOperation
         }
 
-        let recordNeedsWrite = (mutation.isCreation && !hasStoredRecord)
+        let recordNeedsWrite = (isCreation && !hasStoredRecord)
             || (hasStoredRecord && record.incarnation == nil)
         if record.incarnation == nil {
             record.incarnation = incarnation

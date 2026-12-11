@@ -533,7 +533,8 @@ public struct PreferenceSampleView: View {
         }
     }
 
-    private func stringBinding(
+    /// Connects a string control to its editable value and sends changes to the store.
+    func stringBinding(
         _ field: PreferenceEditor.EditableField,
         _ appearance: SampleAppearance,
         fallback: String = ""

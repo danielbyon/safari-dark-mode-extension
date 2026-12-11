@@ -59,7 +59,7 @@ test("accepts CSS color syntax supported by the page renderer", (t) => {
         configurable: true,
         value: {
             supports: (property, value) => property === "color" &&
-                ["purple", "papayawhip", "currentColor", "var(--accent)", "inherit"].includes(value),
+                ["purple", "papayawhip", "papayawhip/**/", "currentColor", "var(--accent)", "inherit"].includes(value),
         },
     });
     t.after(() => {
@@ -81,6 +81,10 @@ test("accepts CSS color syntax supported by the page renderer", (t) => {
             /background color is invalid/,
         );
     }
+    assert.throws(
+        () => runtime.createAppearanceConfiguration({...appearance, background: "papayawhip/**/"}),
+        /background color is invalid/,
+    );
 });
 
 test("rejects adjustment values outside the resolver's render-supported ranges", (t) => {
