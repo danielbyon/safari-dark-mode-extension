@@ -170,11 +170,11 @@ private final class EvidencePage: NSObject, WKNavigationDelegate {
         }
     }
 
-    func evaluate(_ script: String, arguments: [String: Any] = [:]) async throws -> Any {
+    func evaluate(_ script: String, purpose: String, arguments: [String: Any] = [:]) async throws -> Any {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Any, Error>) in
             let request = EvidenceRequest(
                 continuation: continuation,
-                timeoutMessage: "WebKit did not finish evaluating the appearance fixture"
+                timeoutMessage: "WebKit did not finish \(purpose) within 15 seconds"
             )
             webView.callAsyncJavaScript(script, arguments: arguments, in: nil, in: world) { [request] result in
                 request.finish(result)
@@ -572,6 +572,7 @@ private struct AppearanceEvidence {
                 regions,
             });
             """,
+            purpose: "rendering scenario \(scenario.name)",
             arguments: ["appearance": appearance, "scenario": [
                 "applies": scenario.applies,
                 "current": scenario.current,
@@ -650,6 +651,7 @@ private struct AppearanceEvidence {
                 }];
             })));
             """,
+            purpose: "reading fixture regions",
             arguments: ["regionIDs": Self.regionIDs]
         )
         guard let json = value as? String, let data = json.data(using: .utf8) else {
