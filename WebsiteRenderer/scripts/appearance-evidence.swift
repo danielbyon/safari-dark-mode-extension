@@ -133,10 +133,9 @@ private final class EvidenceFocusWindow {
     private static let height = 800
     let window: NSWindow
     private let application: NSApplication
-    private let previousApplication: NSRunningApplication?
     private var isClosed = false
 
-    init(previousApplication: NSRunningApplication?) {
+    init() {
         let application = NSApplication.shared
         let window = NSWindow(
             contentRect: CGRect(x: 0, y: 0, width: CGFloat(Self.width), height: CGFloat(Self.height)),
@@ -156,7 +155,6 @@ private final class EvidenceFocusWindow {
         window.makeKey()
         self.window = window
         self.application = application
-        self.previousApplication = previousApplication
     }
 
     func close() {
@@ -164,11 +162,6 @@ private final class EvidenceFocusWindow {
         isClosed = true
         window.orderOut(nil)
         window.close()
-        guard let previousApplication,
-              previousApplication.processIdentifier != ProcessInfo.processInfo.processIdentifier
-        else { return }
-        application.yieldActivation(to: previousApplication)
-        previousApplication.activate(options: [])
     }
 }
 
@@ -310,9 +303,8 @@ private struct AppearanceEvidence {
     private let fixtureDigest: String
     private let preferenceBundleDigest: String
     private let rendererDigests: [String: String]
-    private let previousApplication: NSRunningApplication?
 
-    init(root: URL, previousApplication: NSRunningApplication?) throws {
+    init(root: URL) throws {
         let rendererDirectory = root.appendingPathComponent("WebsiteRenderer/.build", isDirectory: true)
         let fixtureURL = root.appendingPathComponent("WebsiteRenderer/tests/fixtures/appearance-evidence.html")
         let candidate = try Self.process("git", ["rev-parse", "HEAD"], in: root)
@@ -342,7 +334,6 @@ private struct AppearanceEvidence {
         self.fixtureDigest = fixtureDigest
         self.preferenceBundleDigest = preferenceBundleDigest
         rendererDigests = digests
-        self.previousApplication = previousApplication
     }
 
     func run() async throws {
@@ -360,7 +351,7 @@ private struct AppearanceEvidence {
                 guard #available(macOS 14.0, *) else {
                     throw EvidenceError.message("The maintained focus fixture requires macOS 14 or later")
                 }
-                focusHost = EvidenceFocusWindow(previousApplication: previousApplication)
+                focusHost = EvidenceFocusWindow()
             } else {
                 focusHost = nil
             }
@@ -924,16 +915,8 @@ private struct AppearanceEvidenceApp {
     @MainActor
     static func main() async {
         let evidenceRoot = AppearanceEvidence.discoverRoot()
-        let previousArguments = Array(CommandLine.arguments.dropFirst())
         do {
-            guard previousArguments.count == 2,
-                  let processIdentifier = Int32(previousArguments[0]),
-                  let previousApplication = NSRunningApplication(processIdentifier: processIdentifier),
-                  previousApplication.bundleIdentifier == previousArguments[1]
-            else {
-                throw EvidenceError.message("The appearance host did not receive a valid previous-app identity")
-            }
-            let evidence = try AppearanceEvidence(root: evidenceRoot, previousApplication: previousApplication)
+            let evidence = try AppearanceEvidence(root: evidenceRoot)
             try await evidence.run()
         } catch {
             AppearanceEvidence.writeFailure(error, root: evidenceRoot)

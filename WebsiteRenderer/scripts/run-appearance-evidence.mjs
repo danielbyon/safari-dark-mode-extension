@@ -8,7 +8,6 @@ const repositoryDirectory = path.resolve(packageDirectory, '..');
 const candidate = run('git', ['rev-parse', 'HEAD'], repositoryDirectory).trim();
 const workingTree = run('git', ['status', '--porcelain', '--untracked-files=all'], repositoryDirectory).trim();
 if (workingTree) throw new Error('Appearance captures require a clean committed candidate');
-const previousApplication = captureFrontmostApplication();
 const hostDirectory = path.join(packageDirectory, '.build', 'appearance-evidence-host', candidate);
 const applicationBundle = path.join(hostDirectory, 'AppearanceEvidence.app');
 const contentsDirectory = path.join(applicationBundle, 'Contents');
@@ -35,35 +34,23 @@ run('/usr/bin/open', [
   '-W',
   '-a',
   applicationBundle,
-  '--args',
-  String(previousApplication.processIdentifier),
-  previousApplication.bundleIdentifier,
 ], repositoryDirectory, true);
 
 const runLog = path.join(outputDirectory, 'run.log');
 if (!existsSync(runLog)) {
-  throw new Error(`The appearance host exited without writing ${runLog}`);
+  mkdirSync(outputDirectory, { recursive: true });
+  writeFileSync(runLog, [
+    'result=FAIL',
+    `candidate=${candidate}`,
+    'error=The app-bundle host exited without writing its completion log; inspect macOS DiagnosticReports for a process failure.',
+    '',
+  ].join('\n'));
+  throw new Error(`The appearance host exited without writing its completion log; failure recorded at ${runLog}`);
 }
 const result = readFileSync(runLog, 'utf8');
 process.stdout.write(result);
 process.stdout.write(`Evidence: ${outputDirectory}\n`);
 if (!result.startsWith('result=PASS\n')) process.exitCode = 1;
-
-function captureFrontmostApplication() {
-  const source = [
-    'import AppKit',
-    'guard let application = NSWorkspace.shared.frontmostApplication,',
-    '      let bundleIdentifier = application.bundleIdentifier else { exit(1) }',
-    'print("\\(application.processIdentifier)\\t\\(bundleIdentifier)")',
-  ].join('\n');
-  const output = run('swift', ['-e', source], repositoryDirectory).trim();
-  const [processIdentifier, bundleIdentifier] = output.split('\t');
-  const parsedIdentifier = Number(processIdentifier);
-  if (!Number.isInteger(parsedIdentifier) || !bundleIdentifier) {
-    throw new Error(`Could not identify the frontmost app before launching the renderer host: ${output}`);
-  }
-  return { processIdentifier: parsedIdentifier, bundleIdentifier };
-}
 
 function makeInfoPlist() {
   const escapedPath = escapeXML(process.env.PATH ?? '');
