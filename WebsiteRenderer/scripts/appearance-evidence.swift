@@ -386,6 +386,13 @@ private struct AppearanceEvidence {
         let result = try await page.evaluate(
             """
             let effectiveAppearance = appearance;
+            const waitForFixturePromise = (promise, label) => new Promise((resolve, reject) => {
+                const timeout = setTimeout(() => reject(new Error(`Fixture timed out waiting for ${label}`)), 8000);
+                Promise.resolve(promise).then(
+                    (value) => { clearTimeout(timeout); resolve(value); },
+                    (error) => { clearTimeout(timeout); reject(error); },
+                );
+            });
             let recoveryState = null;
             if (scenario.recoveryKind) {
                 const custom = scenario.recoveryKind === 'custom';
@@ -440,8 +447,8 @@ private struct AppearanceEvidence {
             context.fillStyle = '#1c6e8c'; context.fillRect(0, 0, 86, 96);
             context.fillStyle = '#f2a541'; context.fillRect(87, 0, 86, 96);
             context.fillStyle = '#7c4d9e'; context.fillRect(174, 0, 86, 96);
-            await document.fonts.ready;
-            await Promise.all(Array.from(document.images, (image) => image.decode()));
+            await waitForFixturePromise(document.fonts.ready, 'fonts');
+            await waitForFixturePromise(Promise.all(Array.from(document.images, (image) => image.decode())), 'images');
             const decodeImage = async (source) => {
                 const image = new Image();
                 image.src = source;
@@ -454,8 +461,8 @@ private struct AppearanceEvidence {
                 if (!match) throw new Error(`Missing fixture background image: ${selector}`);
                 return match[1];
             });
-            await Promise.all(backgroundSources.map(decodeImage));
-            await decodeImage(document.querySelector('#sample-video').poster);
+            await waitForFixturePromise(Promise.all(backgroundSources.map(decodeImage)), 'background images');
+            await waitForFixturePromise(decodeImage(document.querySelector('#sample-video').poster), 'video poster');
             const fixtureReady = {
                 fonts: document.fonts.status === 'loaded',
                 images: Array.from(document.images).every((image) => image.complete && image.naturalWidth > 0),
@@ -490,17 +497,23 @@ private struct AppearanceEvidence {
                 if (scenario.disposeBeforeCapture) effect.dispose();
             }
             const expectedStyle = scenario.applies && scenario.current && !scenario.disposeBeforeCapture;
-            const rendererStable = await new Promise((resolve) => {
+            const rendererStable = await new Promise((resolve, reject) => {
                 let attempts = 0;
+                const deadline = performance.now() + 3000;
                 const poll = () => {
                     const present = Boolean(document.querySelector('style.darkreader'));
                     if (present === expectedStyle) return resolve(true);
-                    if (++attempts >= 120) return resolve(false);
+                    if (++attempts >= 120 || performance.now() >= deadline) {
+                        return reject(new Error('Renderer output did not stabilize within three seconds'));
+                    }
                     setTimeout(poll, 25);
                 };
                 poll();
             });
-            await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            await waitForFixturePromise(
+                new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+                'animation frames',
+            );
             const contrast = (foreground, background) => {
                 const luminance = (color) => {
                     const canvas = document.createElement('canvas');
