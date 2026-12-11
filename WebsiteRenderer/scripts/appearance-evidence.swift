@@ -446,6 +446,7 @@ private struct AppearanceEvidence {
                 nativeDark: scenario.nativeDark
             )
             try await page.load(html, baseURL: fixtureURL.deletingLastPathComponent())
+            try await prepareFixture(page, scenario: scenario)
             if scenario.verifiesPreviewDismissal {
                 let focused = try await page.evaluate(
                     "document.querySelector('#sample-control').focus(); return document.activeElement.id === 'sample-control';",
@@ -580,6 +581,76 @@ private struct AppearanceEvidence {
         try? Data(log.utf8).write(to: outputDirectory.appendingPathComponent("run.log"), options: .atomic)
     }
 
+    private func prepareFixture(_ page: EvidencePage, scenario: Scenario) async throws {
+        let value = try await page.evaluate(
+            """
+            const waitForFixturePromise = (promise, label) => new Promise((resolve, reject) => {
+                const timeout = setTimeout(() => reject(new Error(`Fixture timed out waiting for ${label}`)), 8000);
+                Promise.resolve(promise).then(
+                    (result) => { clearTimeout(timeout); resolve(result); },
+                    (error) => { clearTimeout(timeout); reject(error); },
+                );
+            });
+            const chart = document.querySelector('#sample-chart');
+            const context = chart.getContext('2d');
+            const chartSeries = [
+                {x: 0, fill: '#000000', label: '12'},
+                {x: 87, fill: '#767676', label: '18'},
+                {x: 174, fill: '#ffffff', label: '24'},
+            ];
+            for (const series of chartSeries) {
+                context.fillStyle = series.fill;
+                context.fillRect(series.x, 0, 86, 96);
+                context.strokeStyle = series.fill === '#000000' ? '#ffffff' : '#000000';
+                context.lineWidth = 2;
+                context.strokeRect(series.x + 1, 1, 84, 94);
+                context.fillStyle = series.fill === '#000000' ? '#ffffff' : '#000000';
+                context.font = 'bold 12px sans-serif';
+                context.textAlign = 'center';
+                context.textBaseline = 'top';
+                context.fillText(series.label, series.x + 43, 6);
+            }
+            await waitForFixturePromise(document.fonts.ready, 'fonts');
+            await waitForFixturePromise(Promise.all(Array.from(document.images, (image) => image.decode())), 'images');
+            const decodeImage = async (source) => {
+                const image = new Image();
+                image.src = source;
+                await image.decode();
+                if (image.naturalWidth === 0 || image.naturalHeight === 0) throw new Error('Fixture image did not decode');
+            };
+            const backgroundSources = ['#semantic-background', '#ambiguous-background'].map((selector) => {
+                const value = getComputedStyle(document.querySelector(selector)).backgroundImage;
+                const match = value.match(/^url\\(["']?(.*?)["']?\\)$/);
+                if (!match) throw new Error(`Missing fixture background image: ${selector}`);
+                return match[1];
+            });
+            await waitForFixturePromise(Promise.all(backgroundSources.map(decodeImage)), 'background images');
+            await waitForFixturePromise(decodeImage(document.querySelector('#sample-video').poster), 'video poster');
+            const fixtureReady = {
+                fonts: document.fonts.status === 'loaded',
+                images: Array.from(document.images).every((image) => image.complete && image.naturalWidth > 0),
+                backgrounds: backgroundSources.length === 2,
+                videoPoster: Boolean(document.querySelector('#sample-video').poster),
+                canvas: chart.width === 260 && chart.height === 96,
+                nativeDark: window.matchMedia('(prefers-color-scheme: dark)').matches === expectedNativeDark,
+            };
+            if (Object.values(fixtureReady).some((ready) => !ready)) throw new Error('Fixture rendering was not ready');
+            globalThis.__issue15FixtureReady = fixtureReady;
+            return JSON.stringify(fixtureReady);
+            """,
+            purpose: "preparing rendered fixture assets",
+            arguments: ["expectedNativeDark": scenario.nativeDark]
+        )
+        guard let json = value as? String,
+              let data = json.data(using: .utf8),
+              let readiness = try JSONSerialization.jsonObject(with: data) as? [String: Bool],
+              readiness["nativeDark"] == scenario.nativeDark,
+              readiness.values.allSatisfy({ $0 })
+        else {
+            throw EvidenceError.message("The rendered fixture assets were not ready before capture")
+        }
+    }
+
     private func configure(_ page: EvidencePage, scenario: Scenario) async throws -> [String: Any] {
         let appearance: [String: Any] = [
             "mode": scenario.appearanceMode,
@@ -596,13 +667,10 @@ private struct AppearanceEvidence {
         let result = try await page.evaluate(
             """
             let effectiveAppearance = appearance;
-            const waitForFixturePromise = (promise, label) => new Promise((resolve, reject) => {
-                const timeout = setTimeout(() => reject(new Error(`Fixture timed out waiting for ${label}`)), 8000);
-                Promise.resolve(promise).then(
-                    (value) => { clearTimeout(timeout); resolve(value); },
-                    (error) => { clearTimeout(timeout); reject(error); },
-                );
-            });
+            const fixtureReady = globalThis.__issue15FixtureReady;
+            if (!fixtureReady || Object.values(fixtureReady).some((ready) => !ready)) {
+                throw new Error('Fixture preparation did not finish before renderer setup');
+            }
             let recoveryState = null;
             if (scenario.recoveryKind) {
                 const custom = scenario.recoveryKind === 'custom';
@@ -652,50 +720,6 @@ private struct AppearanceEvidence {
                     savedUnchanged: JSON.stringify(saved) === savedBefore,
                 };
             }
-            const chart = document.querySelector('#sample-chart');
-            const context = chart.getContext('2d');
-            const chartSeries = [
-                {x: 0, fill: '#000000', label: '12'},
-                {x: 87, fill: '#767676', label: '18'},
-                {x: 174, fill: '#ffffff', label: '24'},
-            ];
-            for (const series of chartSeries) {
-                context.fillStyle = series.fill;
-                context.fillRect(series.x, 0, 86, 96);
-                context.strokeStyle = series.fill === '#000000' ? '#ffffff' : '#000000';
-                context.lineWidth = 2;
-                context.strokeRect(series.x + 1, 1, 84, 94);
-                context.fillStyle = series.fill === '#000000' ? '#ffffff' : '#000000';
-                context.font = 'bold 12px sans-serif';
-                context.textAlign = 'center';
-                context.textBaseline = 'top';
-                context.fillText(series.label, series.x + 43, 6);
-            }
-            await waitForFixturePromise(document.fonts.ready, 'fonts');
-            await waitForFixturePromise(Promise.all(Array.from(document.images, (image) => image.decode())), 'images');
-            const decodeImage = async (source) => {
-                const image = new Image();
-                image.src = source;
-                await image.decode();
-                if (image.naturalWidth === 0 || image.naturalHeight === 0) throw new Error('Fixture image did not decode');
-            };
-            const backgroundSources = ['#semantic-background', '#ambiguous-background'].map((selector) => {
-                const value = getComputedStyle(document.querySelector(selector)).backgroundImage;
-                const match = value.match(/^url\\(["']?(.*?)["']?\\)$/);
-                if (!match) throw new Error(`Missing fixture background image: ${selector}`);
-                return match[1];
-            });
-            await waitForFixturePromise(Promise.all(backgroundSources.map(decodeImage)), 'background images');
-            await waitForFixturePromise(decodeImage(document.querySelector('#sample-video').poster), 'video poster');
-            const fixtureReady = {
-                fonts: document.fonts.status === 'loaded',
-                images: Array.from(document.images).every((image) => image.complete && image.naturalWidth > 0),
-                backgrounds: backgroundSources.length === 2,
-                videoPoster: Boolean(document.querySelector('#sample-video').poster),
-                canvas: chart.width === 260 && chart.height === 96,
-                nativeDark: window.matchMedia('(prefers-color-scheme: dark)').matches === scenario.nativeDark,
-            };
-            if (Object.values(fixtureReady).some((ready) => !ready)) throw new Error('Fixture rendering was not ready');
             const focusControl = document.querySelector('#sample-control');
             focusControl.focus();
             let effect;
