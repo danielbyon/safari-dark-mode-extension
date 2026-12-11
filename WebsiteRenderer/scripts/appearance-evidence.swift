@@ -535,7 +535,8 @@ private struct AppearanceEvidence {
             const copyStyle = getComputedStyle(document.querySelector('#article-copy'));
             const articleStyle = getComputedStyle(document.querySelector('section'));
             const linkStyle = getComputedStyle(document.querySelector('#sample-link'));
-            const focusStyle = getComputedStyle(document.querySelector('#sample-control'));
+            const focusControl = document.querySelector('#sample-control');
+            const focusStyle = getComputedStyle(focusControl);
             const fixStyle = getComputedStyle(document.querySelector('#compatibility-banner'));
             const panelStyle = getComputedStyle(document.querySelector('#article-panel'));
             const labeledImage = document.querySelector('#semantic-image');
@@ -580,7 +581,8 @@ private struct AppearanceEvidence {
                     decorativeImage: decorativeImage.alt === '' && decorativeImage.getAttribute('aria-hidden') === 'true',
                     navigation: navigation.getAttribute('aria-label').length > 0,
                     toggle: toggle.type === 'checkbox' && toggle.checked && toggle.labels.length === 1,
-                    focusedControl: document.activeElement === document.querySelector('#sample-control'),
+                    focusedControl: document.activeElement === focusControl,
+                    focusPseudo: focusControl.matches(':focus'),
                 },
                 fixedBanner: {color: fixStyle.color, background: fixStyle.backgroundColor},
                 regions,
