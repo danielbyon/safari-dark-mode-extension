@@ -272,6 +272,25 @@ private final class EvidenceCaptureWindow {
         self.application = application
     }
 
+    /// Restores the active WebKit responder after each scenario finishes navigation.
+    func activateForCapture(_ webView: WKWebView) async throws {
+        application.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        window.makeKey()
+        let deadline = Date().addingTimeInterval(3)
+        while !application.isActive || !window.isKeyWindow {
+            guard Date() < deadline else {
+                throw EvidenceError.message(
+                    "The appearance evidence app or window did not become active before capture"
+                )
+            }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        guard window.makeFirstResponder(webView), window.firstResponder === webView else {
+            throw EvidenceError.message("The appearance evidence WebView did not become first responder")
+        }
+    }
+
     func close() {
         guard !isClosed else { return }
         isClosed = true
@@ -546,6 +565,7 @@ private struct AppearanceEvidence {
                 nativeDark: scenario.nativeDark
             )
             try await page.load(fixtureDocumentURL)
+            try await captureHost.activateForCapture(page.webView)
             try await prepareFixture(page, scenario: scenario, videoSource: videoSourceURL.absoluteString)
             if scenario.verifiesPreviewDismissal {
                 let focused = try await page.evaluate(
