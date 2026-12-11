@@ -477,17 +477,14 @@ private struct AppearanceEvidence {
 
     func run() async throws {
         _ = NSApplication.shared
-        let sourceHTML = try String(contentsOf: fixtureURL, encoding: .utf8)
-        let videoElement = #"<video id="sample-video" src="appearance-evidence-video.mp4" preload="none" muted playsinline></video>"#
-        guard let videoElementRange = sourceHTML.range(of: videoElement),
-              sourceHTML.range(of: videoElement, range: videoElementRange.upperBound..<sourceHTML.endIndex) == nil
+        let html = try String(contentsOf: fixtureURL, encoding: .utf8)
+        let videoElement = #"<video id="sample-video" preload="none" muted playsinline></video>"#
+        guard let videoElementRange = html.range(of: videoElement),
+              html.range(of: videoElement, range: videoElementRange.upperBound..<html.endIndex) == nil
         else {
-            throw EvidenceError.message("The rendered fixture must contain exactly one checked-in sample video element")
+            throw EvidenceError.message("The rendered fixture must contain exactly one sample video element")
         }
         let videoData = try Data(contentsOf: videoFixtureURL)
-        let videoDataURL = "data:video/mp4;base64,\(videoData.base64EncodedString())"
-        let embeddedVideoElement = #"<video id="sample-video" src="\#(videoDataURL)" preload="none" muted playsinline></video>"#
-        let html = sourceHTML.replacingCharacters(in: videoElementRange, with: embeddedVideoElement)
         let resolverURL = root.appendingPathComponent("Experiments/PreferenceContracts/Web/dist/resolver.js")
         try FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
         var images: [String: PixelImage] = [:]
@@ -511,7 +508,7 @@ private struct AppearanceEvidence {
                 nativeDark: scenario.nativeDark
             )
             try await page.load(html)
-            try await prepareFixture(page, scenario: scenario)
+            try await prepareFixture(page, scenario: scenario, videoData: videoData)
             if scenario.verifiesPreviewDismissal {
                 let focused = try await page.evaluate(
                     "document.querySelector('#sample-control').focus(); return document.activeElement.id === 'sample-control';",
@@ -574,6 +571,22 @@ private struct AppearanceEvidence {
                     "pixelContrast": dismissedContrast,
                     "snapshotPixels": ["width": dismissedImage.width, "height": dismissedImage.height],
                 ]
+            }
+            let videoReleased = try await page.evaluate(
+                """
+                const video = document.querySelector('#sample-video');
+                const source = video.currentSrc;
+                if (!source.startsWith('blob:')) return false;
+                video.pause();
+                video.removeAttribute('src');
+                video.load();
+                URL.revokeObjectURL(source);
+                return true;
+                """,
+                purpose: "releasing the decoded fixture video"
+            ) as? Bool
+            guard videoReleased == true else {
+                throw EvidenceError.message("The decoded fixture video resource could not be released")
             }
             if scenario.name == "appearance" {
                 focusHost?.window.orderOut(nil)
@@ -648,7 +661,8 @@ private struct AppearanceEvidence {
         try? Data(log.utf8).write(to: outputDirectory.appendingPathComponent("run.log"), options: .atomic)
     }
 
-    private func prepareFixture(_ page: EvidencePage, scenario: Scenario) async throws {
+    /// Waits for the chart and media assets, including a decoded video frame, before capture.
+    private func prepareFixture(_ page: EvidencePage, scenario: Scenario, videoData: Data) async throws {
         let value = try await page.evaluate(
             """
             const waitForFixturePromise = (promise, label, diagnostics) => new Promise((resolve, reject) => {
@@ -696,6 +710,8 @@ private struct AppearanceEvidence {
             });
             await waitForFixturePromise(Promise.all(backgroundSources.map(decodeImage)), 'background images');
             const video = document.querySelector('#sample-video');
+            const videoBytes = Uint8Array.from(atob(videoBase64), (character) => character.charCodeAt(0));
+            const videoURL = URL.createObjectURL(new Blob([videoBytes], {type: 'video/mp4'}));
             const videoMetadata = new Promise((resolve, reject) => {
                 if (video.readyState >= HTMLMediaElement.HAVE_METADATA) return resolve();
                 video.addEventListener('loadedmetadata', resolve, {once: true});
@@ -705,6 +721,7 @@ private struct AppearanceEvidence {
                 )), {once: true});
             });
             video.preload = 'auto';
+            video.src = videoURL;
             video.load();
             await waitForFixturePromise(videoMetadata, 'video metadata', () => ({
                 sourceAttributeScheme: video.getAttribute('src')?.split(':', 1)[0] ?? 'none',
@@ -738,7 +755,10 @@ private struct AppearanceEvidence {
             return JSON.stringify(fixtureReady);
             """,
             purpose: "preparing rendered fixture assets",
-            arguments: ["expectedNativeDark": scenario.nativeDark]
+            arguments: [
+                "expectedNativeDark": scenario.nativeDark,
+                "videoBase64": videoData.base64EncodedString(),
+            ]
         )
         guard let json = value as? String,
               let data = json.data(using: .utf8),
