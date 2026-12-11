@@ -332,13 +332,19 @@ private final class EvidencePage: NSObject, WKNavigationDelegate {
         }
     }
 
-    func evaluate(_ script: String, purpose: String, arguments: [String: Any] = [:]) async throws -> Any {
+    /// Runs fixture JavaScript in the selected WebKit world; media setup uses the page world.
+    func evaluate(
+        _ script: String,
+        purpose: String,
+        arguments: [String: Any] = [:],
+        contentWorld: WKContentWorld? = nil
+    ) async throws -> Any {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Any, Error>) in
             let request = EvidenceRequest(
                 continuation: continuation,
                 timeoutMessage: "WebKit did not finish \(purpose) within 15 seconds"
             )
-            webView.callAsyncJavaScript(script, arguments: arguments, in: nil, in: world) { [request] result in
+            webView.callAsyncJavaScript(script, arguments: arguments, in: nil, in: contentWorld ?? world) { [request] result in
                 request.finish(result)
             }
         }
@@ -583,7 +589,8 @@ private struct AppearanceEvidence {
                 URL.revokeObjectURL(source);
                 return true;
                 """,
-                purpose: "releasing the decoded fixture video"
+                purpose: "releasing the decoded fixture video",
+                contentWorld: .page
             ) as? Bool
             guard videoReleased == true else {
                 throw EvidenceError.message("The decoded fixture video resource could not be released")
@@ -751,14 +758,15 @@ private struct AppearanceEvidence {
                 nativeAppearanceMatchesScenario: window.matchMedia('(prefers-color-scheme: dark)').matches === expectedNativeDark,
             };
             if (Object.values(fixtureReady).some((ready) => !ready)) throw new Error('Fixture rendering was not ready');
-            globalThis.__issue15FixtureReady = fixtureReady;
+            document.documentElement.dataset.issue15FixtureReady = JSON.stringify(fixtureReady);
             return JSON.stringify(fixtureReady);
             """,
             purpose: "preparing rendered fixture assets",
             arguments: [
                 "expectedNativeDark": scenario.nativeDark,
                 "videoBase64": videoData.base64EncodedString(),
-            ]
+            ],
+            contentWorld: .page
         )
         guard let json = value as? String,
               let data = json.data(using: .utf8),
@@ -786,7 +794,7 @@ private struct AppearanceEvidence {
         let result = try await page.evaluate(
             """
             let effectiveAppearance = appearance;
-            const fixtureReady = globalThis.__issue15FixtureReady;
+            const fixtureReady = JSON.parse(document.documentElement.dataset.issue15FixtureReady || 'null');
             if (!fixtureReady || Object.values(fixtureReady).some((ready) => !ready)) {
                 throw new Error('Fixture preparation did not finish before renderer setup');
             }
