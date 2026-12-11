@@ -4,6 +4,10 @@ import XCTest
 
 @MainActor
 final class PreferenceSampleViewTests: XCTestCase {
+    func testAdjustmentDisplayValuePreservesFractionalValues() {
+        XCTAssertEqual(PreferenceSampleView.adjustmentDisplayValue(99.9), "99.9")
+    }
+
     func testBuiltInThemeDuplicationCreatesAThemeWithItsBuiltInAppearance() throws {
         let action = try XCTUnwrap(PreferenceSampleView.duplicationAction(
             sourceThemeID: "ocean",

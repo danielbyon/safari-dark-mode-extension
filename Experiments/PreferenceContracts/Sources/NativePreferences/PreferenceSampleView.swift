@@ -289,9 +289,13 @@ public struct PreferenceSampleView: View {
         }
     }
 
-    /// Formats saved adjustments for the slider label without narrowing extreme values to `Int`.
+    /// Formats stored values for both slider labels without losing fractions or trapping on extremes.
     static func adjustmentDisplayValue(_ raw: Double) -> String {
-        guard raw.isFinite, raw >= Double(Int.min), raw < Double(Int.max) else {
+        guard raw.isFinite,
+              raw >= Double(Int.min),
+              raw < Double(Int.max),
+              raw.rounded(.towardZero) == raw
+        else {
             return String(raw)
         }
 
