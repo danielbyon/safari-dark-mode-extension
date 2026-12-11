@@ -1,7 +1,6 @@
 import AppKit
 import Foundation
 import CryptoKit
-import Foundation
 import WebKit
 
 private enum EvidenceError: Error, CustomStringConvertible {
@@ -241,9 +240,9 @@ private final class EvidenceRequest<Value> {
 }
 
 @MainActor
-/// Creates a short-lived key window so WebKit can evaluate the real `:focus` state.
+/// Hosts WebKit in a low-opacity key window so media and real `:focus` state render during capture.
 @available(macOS 14.0, *)
-private final class EvidenceFocusWindow {
+private final class EvidenceCaptureWindow {
     private static let width = 960
     private static let height = 800
     let window: NSWindow
@@ -264,7 +263,8 @@ private final class EvidenceFocusWindow {
         window.backgroundColor = NSColor.clear
         window.alphaValue = 0.01
         window.ignoresMouseEvents = true
-        // A native key window is required for WebKit to report the real :focus state.
+        window.center()
+        // A visible native window lets WebKit load media and report the real :focus state.
         window.makeKeyAndOrderFront(nil)
         application.activate()
         window.makeKey()
@@ -520,6 +520,11 @@ private struct AppearanceEvidence {
 
     func run() async throws {
         _ = NSApplication.shared
+        guard #available(macOS 14.0, *) else {
+            throw EvidenceError.message("The maintained evidence fixture requires macOS 14 or later")
+        }
+        let captureHost = EvidenceCaptureWindow()
+        defer { captureHost.close() }
         let fixtureTemplate = try String(contentsOf: fixtureURL, encoding: .utf8)
         let videoElement = #"<video id="sample-video" preload="auto" muted playsinline src="__ISSUE15_VIDEO_SOURCE__"></video>"#
         guard let videoElementRange = fixtureTemplate.range(of: videoElement),
@@ -532,18 +537,9 @@ private struct AppearanceEvidence {
         var images: [String: PixelImage] = [:]
         var regionsByScenario: [String: [String: Region]] = [:]
         var records: [String: Any] = [:]
-        var focusHost: EvidenceFocusWindow?
-        defer { focusHost?.close() }
-
         for scenario in Self.scenarios {
-            if scenario.name == "appearance" {
-                guard #available(macOS 14.0, *) else {
-                    throw EvidenceError.message("The maintained focus fixture requires macOS 14 or later")
-                }
-                focusHost = EvidenceFocusWindow()
-            }
             let page = try EvidencePage(
-                window: scenario.name == "appearance" ? focusHost?.window : nil,
+                window: captureHost.window,
                 rendererDirectory: rendererDirectory,
                 resolverURL: resolverURL,
                 receiverURL: receiverBundleURL,
@@ -629,9 +625,6 @@ private struct AppearanceEvidence {
             guard videoReleased == true else {
                 throw EvidenceError.message("The decoded fixture video resource could not be released")
             }
-            if scenario.name == "appearance" {
-                focusHost?.window.orderOut(nil)
-            }
         }
 
         let comparisons = try compare(images, regionsByScenario: regionsByScenario)
@@ -666,8 +659,6 @@ private struct AppearanceEvidence {
         ]
         let data = try JSONSerialization.data(withJSONObject: sidecar, options: [.prettyPrinted, .sortedKeys])
         try data.write(to: outputDirectory.appendingPathComponent("sidecar.json"), options: .atomic)
-        focusHost?.close()
-        focusHost = nil
         let log = [
             "result=PASS",
             "candidate=\(candidate)",
