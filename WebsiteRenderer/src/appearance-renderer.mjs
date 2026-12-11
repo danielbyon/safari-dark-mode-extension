@@ -1,7 +1,8 @@
 const CONTENT_IMAGE_SELECTOR = [
     'img[alt]:not([alt=""]):not([aria-hidden="true"]):not([role="presentation"]):not([role="none"]):not(nav img):not([role="navigation"] img):not(button img):not([role="button"] img)',
-    '[role="img"][aria-label]:not([aria-label=""]):not([aria-hidden="true"]):not(nav [role="img"]):not([role="navigation"] [role="img"]):not(button [role="img"]):not([role="button"] [role="img"])',
-    '[role="img"][aria-labelledby]:not([aria-labelledby=""]):not([aria-hidden="true"]):not(nav [role="img"]):not([role="navigation"] [role="img"]):not(button [role="img"]):not([role="button"] [role="img"])',
+    // Canvas charts carry their own colors and should not receive image dimming.
+    '[role="img"][aria-label]:not([aria-label=""]):not([aria-hidden="true"]):not(canvas):not(nav [role="img"]):not([role="navigation"] [role="img"]):not(button [role="img"]):not([role="button"] [role="img"])',
+    '[role="img"][aria-labelledby]:not([aria-labelledby=""]):not([aria-hidden="true"]):not(canvas):not(nav [role="img"]):not([role="navigation"] [role="img"]):not(button [role="img"]):not([role="button"] [role="img"])',
 ].join(",\n");
 
 function isColor(value) {

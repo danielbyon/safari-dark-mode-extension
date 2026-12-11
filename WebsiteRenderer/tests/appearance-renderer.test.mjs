@@ -101,7 +101,7 @@ test("keeps image dimming on named content images and away from decorative or in
         <div id="background" style="background-image: url(data:image/png;base64,AA==)"></div>
         <div id="named-background" role="img" aria-label="A mountain range"></div>
         <video id="video" poster="data:image/png;base64,AA=="></video>
-        <canvas id="chart"></canvas>
+        <canvas id="chart" role="img" aria-label="A labeled chart"></canvas>
     </body></html>`, {pretendToBeVisual: true}).window;
     t.after(() => window.close());
 
