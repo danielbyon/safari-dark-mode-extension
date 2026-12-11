@@ -73,4 +73,5 @@ struct LowContrastRecoveryNotice: View {
     ])
     .padding()
     .frame(width: 380)
+    .preferredColorScheme(.dark)
 }

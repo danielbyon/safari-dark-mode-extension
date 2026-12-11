@@ -317,14 +317,11 @@ private final class EvidencePage: NSObject, WKNavigationDelegate {
         webView.navigationDelegate = self
     }
 
-    /// Loads the checked-in fixture and its media resources from that directory.
-    func load(_ fixtureURL: URL) async throws {
+    /// Loads prepared fixture markup without granting WebKit access to local files.
+    func load(_ html: String) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             loadContinuation = continuation
-            guard webView.loadFileURL(
-                fixtureURL,
-                allowingReadAccessTo: fixtureURL.deletingLastPathComponent()
-            ) != nil else {
+            guard webView.loadHTMLString(html, baseURL: nil) != nil else {
                 finishLoad(.failure(EvidenceError.message("WebKit rejected the local fixture")))
                 return
             }
@@ -428,6 +425,7 @@ private struct AppearanceEvidence {
     private let root: URL
     private let rendererDirectory: URL
     private let fixtureURL: URL
+    private let videoFixtureURL: URL
     private let receiverBundleURL: URL
     private let outputDirectory: URL
     private let candidate: String
@@ -466,6 +464,7 @@ private struct AppearanceEvidence {
         self.root = root
         self.rendererDirectory = rendererDirectory
         self.fixtureURL = fixtureURL
+        self.videoFixtureURL = videoFixtureURL
         self.receiverBundleURL = receiverBundleURL
         self.outputDirectory = outputDirectory
         self.candidate = candidate
@@ -478,6 +477,17 @@ private struct AppearanceEvidence {
 
     func run() async throws {
         _ = NSApplication.shared
+        let sourceHTML = try String(contentsOf: fixtureURL, encoding: .utf8)
+        let videoElement = #"<video id="sample-video" src="appearance-evidence-video.mp4" preload="none" muted playsinline></video>"#
+        guard let videoElementRange = sourceHTML.range(of: videoElement),
+              sourceHTML.range(of: videoElement, range: videoElementRange.upperBound..<sourceHTML.endIndex) == nil
+        else {
+            throw EvidenceError.message("The rendered fixture must contain exactly one checked-in sample video element")
+        }
+        let videoData = try Data(contentsOf: videoFixtureURL)
+        let videoDataURL = "data:video/mp4;base64,\(videoData.base64EncodedString())"
+        let embeddedVideoElement = #"<video id="sample-video" src="\#(videoDataURL)" preload="none" muted playsinline></video>"#
+        let html = sourceHTML.replacingCharacters(in: videoElementRange, with: embeddedVideoElement)
         let resolverURL = root.appendingPathComponent("Experiments/PreferenceContracts/Web/dist/resolver.js")
         try FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
         var images: [String: PixelImage] = [:]
@@ -500,7 +510,7 @@ private struct AppearanceEvidence {
                 receiverURL: receiverBundleURL,
                 nativeDark: scenario.nativeDark
             )
-            try await page.load(fixtureURL)
+            try await page.load(html)
             try await prepareFixture(page, scenario: scenario)
             if scenario.verifiesPreviewDismissal {
                 let focused = try await page.evaluate(
