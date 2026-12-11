@@ -78,9 +78,9 @@ jobs:
           mkdir -p "$SNAPSHOT_ARTIFACTS/reference" "$SNAPSHOT_ARTIFACTS/actual" "$SNAPSHOT_ARTIFACTS/difference"
           cp Tests/NativePreferencesTests/__Snapshots__/PreviewTests.generated/Low-contrast-recovery.1.png \
             "$SNAPSHOT_ARTIFACTS/reference/Low-contrast-recovery.1.png"
-          actual="$(find "${TMPDIR:-/tmp}" -type f -path '*/PreviewTests.generated/Low-contrast-recovery.1.png' -print -quit 2>/dev/null || true)"
-          if [ -z "$actual" ]; then
-            printf '%s\n' 'Prefire actual image was not found under TMPDIR.' > "$SNAPSHOT_ARTIFACTS/actual/missing.txt"
+          actual="$SNAPSHOT_ARTIFACTS/PreviewTests.generated/Low-contrast-recovery.1.png"
+          if [ ! -f "$actual" ]; then
+            printf '%s\n' 'Prefire actual image was not found in the configured artifact directory.' > "$SNAPSHOT_ARTIFACTS/actual/missing.txt"
             exit 0
           fi
           cp "$actual" "$SNAPSHOT_ARTIFACTS/actual/Low-contrast-recovery.1.png"
