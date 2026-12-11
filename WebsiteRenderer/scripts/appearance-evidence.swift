@@ -126,13 +126,94 @@ private final class EvidenceRequest<Value> {
 }
 
 @MainActor
+/// Creates a short-lived offscreen host so WebKit can evaluate the real `:focus` state.
+private final class EvidenceFocusWindow {
+    private static let width = 960
+    private static let height = 800
+    let window: NSWindow
+    private let application: NSApplication
+    private let previousActivationPolicy: NSApplication.ActivationPolicy
+    private let previousApplication: NSRunningApplication?
+    private var isClosed = false
+
+    init() throws {
+        let application = NSApplication.shared
+        let previousActivationPolicy = application.activationPolicy()
+        let previousApplication = NSWorkspace.shared.frontmostApplication
+        var activationPolicyChanged = false
+        var windowForCleanup: NSWindow?
+        defer {
+            if activationPolicyChanged {
+                windowForCleanup?.orderOut(nil)
+                windowForCleanup?.close()
+                _ = application.setActivationPolicy(previousActivationPolicy)
+                previousApplication?.activate(options: [])
+            }
+        }
+        guard application.setActivationPolicy(.accessory) else {
+            throw EvidenceError.message("Could not enable the appearance fixture's accessory activation policy")
+        }
+        activationPolicyChanged = true
+
+        let screens = NSScreen.screens
+        let leftmostScreen = screens.map(\.frame.minX).min() ?? 0
+        let lowestScreen = screens.map(\.frame.minY).min() ?? 0
+        let windowMargin: CGFloat = 64
+        let offscreenOrigin = CGPoint(
+            x: leftmostScreen - CGFloat(Self.width) - windowMargin,
+            y: lowestScreen - CGFloat(Self.height) - windowMargin
+        )
+        let window = NSWindow(
+            contentRect: CGRect(
+                origin: offscreenOrigin,
+                size: CGSize(width: CGFloat(Self.width), height: CGFloat(Self.height))
+            ),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        windowForCleanup = window
+        window.titleVisibility = NSWindow.TitleVisibility.hidden
+        window.titlebarAppearsTransparent = true
+        window.isOpaque = false
+        window.backgroundColor = NSColor.clear
+        window.alphaValue = 0.01
+        window.ignoresMouseEvents = true
+        guard screens.allSatisfy({ !window.frame.intersects($0.frame) }) else {
+            window.close()
+            _ = application.setActivationPolicy(previousActivationPolicy)
+            previousApplication?.activate(options: [])
+            throw EvidenceError.message("Could not keep the focus fixture window outside attached displays")
+        }
+
+        window.makeKeyAndOrderFront(nil)
+        application.activate()
+        window.makeKey()
+        self.window = window
+        self.application = application
+        self.previousActivationPolicy = previousActivationPolicy
+        self.previousApplication = previousApplication
+        activationPolicyChanged = false
+    }
+
+    func close() {
+        guard !isClosed else { return }
+        isClosed = true
+        window.orderOut(nil)
+        window.close()
+        _ = application.setActivationPolicy(previousActivationPolicy)
+        previousApplication?.activate(options: [])
+    }
+}
+
+@MainActor
 private final class EvidencePage: NSObject, WKNavigationDelegate {
     private let world = WKContentWorld.world(name: "Issue15AppearanceEvidence")
     let webView: WKWebView
     private var loadContinuation: CheckedContinuation<Void, Error>?
     private var loadTimeout: Task<Void, Never>?
 
-    init(rendererDirectory: URL, resolverURL: URL, nativeDark: Bool) throws {
+    init(window: NSWindow?, rendererDirectory: URL, resolverURL: URL, nativeDark: Bool) throws {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
@@ -153,6 +234,11 @@ private final class EvidencePage: NSObject, WKNavigationDelegate {
         webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 960, height: 800), configuration: configuration)
         webView.appearance = NSAppearance(named: nativeDark ? .darkAqua : .aqua)
         super.init()
+        if let window {
+            window.contentView = webView
+            window.makeKey()
+            window.makeFirstResponder(webView)
+        }
         webView.navigationDelegate = self
     }
 
@@ -301,7 +387,15 @@ private struct AppearanceEvidence {
         var records: [String: Any] = [:]
 
         for scenario in Self.scenarios {
+            let focusHost: EvidenceFocusWindow?
+            if scenario.name == "appearance" {
+                focusHost = try EvidenceFocusWindow()
+            } else {
+                focusHost = nil
+            }
+            defer { focusHost?.close() }
             let page = try EvidencePage(
+                window: focusHost?.window,
                 rendererDirectory: rendererDirectory,
                 resolverURL: resolverURL,
                 nativeDark: scenario.nativeDark
@@ -473,7 +567,6 @@ private struct AppearanceEvidence {
             };
             if (Object.values(fixtureReady).some((ready) => !ready)) throw new Error('Fixture rendering was not ready');
             const focusControl = document.querySelector('#sample-control');
-            window.focus();
             focusControl.focus();
             let effect;
             let compatibilityLookups = 0;
@@ -640,10 +733,6 @@ private struct AppearanceEvidence {
                   values["themeSaturation"] as? Double == appliedAppearance["saturation"] as? Double,
                   (values["textContrast"] as? Double ?? 0) > 4.5,
                   (values["linkContrast"] as? Double ?? 0) > 4.5,
-                  (values["focusContrast"] as? Double ?? 0) >= 3.0,
-                  let focus = values["focusOutline"] as? [String: Any],
-                  focus["style"] as? String != "none",
-                  focus["width"] as? String != "0px",
                   let boundary = values["boundary"] as? [String: Any],
                   boundary["style"] as? String != "none",
                   boundary["width"] as? String == "1px",
@@ -651,6 +740,17 @@ private struct AppearanceEvidence {
                   semantics.values.allSatisfy({ $0 })
             else {
                 throw EvidenceError.message("The applied appearance failed its color, contrast, boundary, focus, or semantics checks: \(values)")
+            }
+            if scenario.name == "appearance" {
+                guard values["documentHasFocus"] as? Bool == true,
+                      values["focusSelectorMatches"] as? Bool == true,
+                      (values["focusContrast"] as? Double ?? 0) >= 3.0,
+                      let focus = values["focusOutline"] as? [String: Any],
+                      focus["style"] as? String != "none",
+                      focus["width"] as? String != "0px"
+                else {
+                    throw EvidenceError.message("The appearance scenario did not render a focused outline: \(values)")
+                }
             }
         }
         return values
