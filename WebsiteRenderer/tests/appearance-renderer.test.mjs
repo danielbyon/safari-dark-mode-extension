@@ -167,6 +167,25 @@ test("adaptive and palette modes both preserve explicit background and text role
     assert.equal(palette.theme.darkSchemeTextColor, appearance.text);
 });
 
+test("keeps form-control borders tied to the rendered text color after a background edit", (t) => {
+    const window = new JSDOM("<!doctype html><html><head></head><body></body></html>", {
+        pretendToBeVisual: true,
+        runScripts: "outside-only",
+    }).window;
+    t.after(() => window.close());
+
+    const runtime = loadRuntime(window);
+    const configuration = runtime.createAppearanceConfiguration({
+        ...appearance,
+        mode: "adaptive",
+        background: "#453258",
+        text: "#e8eaed",
+    });
+
+    assert.match(configuration.fixes.css, /input:not\(\[type=['\"]image['\"]\]\)/);
+    assert.match(configuration.fixes.css, /border-color: currentColor !important;/);
+});
+
 test("does not select or apply compatibility fixes after authority is lost", (t) => {
     const window = new JSDOM("<!doctype html><html><head></head><body></body></html>", {
         pretendToBeVisual: true,

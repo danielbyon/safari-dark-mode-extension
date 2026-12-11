@@ -6,6 +6,7 @@ const CONTENT_IMAGE_SELECTOR = [
     '[role="img"][aria-labelledby]:not([aria-labelledby=""]):not([aria-hidden="true"]):not(canvas):not(svg):not(:has(canvas)):not(:has(svg)):not(nav [role="img"]):not([role="navigation"] [role="img"]):not(button [role="img"]):not([role="button"] [role="img"])',
 ].join(",\n");
 const TEXT_LINK_SELECTOR = "a:link:not(:has(img, svg, canvas, [role='img'])), a:visited:not(:has(img, svg, canvas, [role='img']))";
+const FORM_CONTROL_SELECTOR = "button, input:not([type='image']), select, textarea";
 
 function isColor(value) {
     if (typeof value !== "string") return false;
@@ -71,6 +72,7 @@ function createAppearanceConfiguration(appearance, compatibilityFix) {
         `sepia(${appearance.warmth / 100})`,
     ].join(" ");
     rules.push(`${TEXT_LINK_SELECTOR} { color: ${appearance.link} !important; filter: ${linkTransforms} !important; }`);
+    rules.push(`${FORM_CONTROL_SELECTOR} { border-color: currentColor !important; }`);
 
     if (appearance.imageDimming !== 0) {
         const brightness = 1 - appearance.imageDimming / 100;
