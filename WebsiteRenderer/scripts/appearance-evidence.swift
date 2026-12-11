@@ -779,8 +779,7 @@ private struct AppearanceEvidence {
             throw EvidenceError.message("Could not allocate the normalized pixel buffer")
         }
         context.interpolationQuality = .high
-        context.translateBy(x: 0, y: CGFloat(height))
-        context.scaleBy(x: 1, y: -1)
+        // Keep snapshot rows aligned with WebKit's top-origin region coordinates.
         context.draw(source, in: CGRect(x: 0, y: 0, width: width, height: height))
         guard let data = context.data, let normalized = context.makeImage() else {
             throw EvidenceError.message("Could not read the normalized pixel buffer")
