@@ -91,7 +91,7 @@ test("rejects adjustment values outside the resolver's render-supported ranges",
     }
 });
 
-test("keeps image dimming on named content images and away from decorative or interface media", (t) => {
+test("dims content images while preserving charts, decorative media, and controls", (t) => {
     const window = new JSDOM(`<!doctype html><html><head></head><body>
         <img id="content" alt="A coastal map">
         <img id="decorative" alt="">
@@ -104,6 +104,8 @@ test("keeps image dimming on named content images and away from decorative or in
         <div id="background" style="background-image: url(data:image/png;base64,AA==)"></div>
         <div id="named-background" role="img" aria-label="A mountain range"></div>
         <video id="video" poster="data:image/png;base64,AA=="></video>
+        <svg id="vector-chart" role="img" aria-label="A two-series chart"><rect width="20" height="20" fill="#62d2ed"></rect></svg>
+        <div id="vector-chart-wrapper" role="img" aria-label="A wrapped chart"><svg><rect width="20" height="20" fill="#62d2ed"></rect></svg></div>
         <canvas id="chart" role="img" aria-label="A labeled chart"></canvas>
         <div id="chart-wrapper" role="img" aria-label="A chart wrapper"><canvas></canvas></div>
     </body></html>`, {pretendToBeVisual: true}).window;
@@ -127,6 +129,8 @@ test("keeps image dimming on named content images and away from decorative or in
     assert.equal(computedFilter("background"), "none");
     assert.equal(computedFilter("named-background"), "brightness(0.25)");
     assert.equal(computedFilter("video"), "none");
+    assert.equal(computedFilter("vector-chart"), "none");
+    assert.equal(computedFilter("vector-chart-wrapper"), "none");
     assert.equal(computedFilter("chart"), "none");
     assert.equal(computedFilter("chart-wrapper"), "none");
 });

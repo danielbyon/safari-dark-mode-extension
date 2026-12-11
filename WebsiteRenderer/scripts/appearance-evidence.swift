@@ -1113,11 +1113,30 @@ private struct AppearanceEvidence {
         guard seriesContrasts.allSatisfy({ $0 >= 3 }) else {
             throw EvidenceError.message("\(scenario.name) chart-series pixel contrast fell below 3:1: \(seriesContrasts)")
         }
+        let svgChart = regions["sample-svg"]!
+        // These points stay inside each bar across the fixture's fixed viewport.
+        let svgSeriesColors = try [48.0, 130.0, 212.0].map { offset -> PixelColor in
+            guard let color = image.sample(x: svgChart.x + offset, y: svgChart.y + 72) else {
+                throw EvidenceError.message("\(scenario.name) did not capture every inline SVG chart series")
+            }
+            return color
+        }
+        let svgSeriesContrasts = [
+            svgSeriesColors[0].contrastRatio(to: svgSeriesColors[1]),
+            svgSeriesColors[0].contrastRatio(to: svgSeriesColors[2]),
+            svgSeriesColors[1].contrastRatio(to: svgSeriesColors[2]),
+        ]
+        guard svgSeriesContrasts.allSatisfy({ $0 >= 3 }) else {
+            throw EvidenceError.message("\(scenario.name) inline SVG chart-series contrast fell below 3:1: \(svgSeriesContrasts)")
+        }
         return [
             "inputBoundary": inputBoundaryContrast,
             "chartFirstToSecond": seriesContrasts[0],
             "chartFirstToThird": seriesContrasts[1],
             "chartSecondToThird": seriesContrasts[2],
+            "svgChartFirstToSecond": svgSeriesContrasts[0],
+            "svgChartFirstToThird": svgSeriesContrasts[1],
+            "svgChartSecondToThird": svgSeriesContrasts[2],
         ]
     }
 
@@ -1171,7 +1190,7 @@ private struct AppearanceEvidence {
         }
         results.append(try record("linked content-image dimming changes the content image", "image-dimming-on", "appearance", "semantic-image", 8, 0.15, 255, 1))
         results.append(try record("semantic background dimming changes the named content image", "image-dimming-on", "appearance", "semantic-background", 8, 0.15, 255, 1))
-        for id in ["decorative-image", "navigation-icon", "ambiguous-background", "sample-video", "sample-chart"] {
+        for id in ["decorative-image", "navigation-icon", "ambiguous-background", "sample-video", "sample-chart", "sample-svg"] {
             results.append(try record("image dimming preserves \(id)", "image-dimming-on", "appearance", id, 0, 0, 2, 0.03))
         }
         results.append(try record("bundled compatibility fix has a visible effect", "compatibility-active", "appearance", "compatibility-banner", 8, 0.15, 255, 1))
