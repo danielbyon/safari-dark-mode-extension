@@ -95,6 +95,36 @@ private struct Scenario {
     }
 }
 
+/// Resolves one WebKit callback exactly once, even when its deadline expires first.
+@MainActor
+private final class EvidenceRequest<Value> {
+    private var continuation: CheckedContinuation<Value, Error>?
+    private var timeout: Task<Void, Never>?
+    private let timeoutMessage: String
+
+    init(continuation: CheckedContinuation<Value, Error>, timeoutMessage: String) {
+        self.continuation = continuation
+        self.timeoutMessage = timeoutMessage
+        // Keep the continuation alive until WebKit replies or the bounded timeout resolves it.
+        timeout = Task.detached { [request = self] in
+            do { try await Task.sleep(for: .seconds(15)) } catch { return }
+            await MainActor.run { request.finishTimeout() }
+        }
+    }
+
+    private func finishTimeout() {
+        finish(.failure(EvidenceError.message(timeoutMessage)))
+    }
+
+    func finish(_ result: Result<Value, Error>) {
+        guard let continuation else { return }
+        self.continuation = nil
+        timeout?.cancel()
+        timeout = nil
+        continuation.resume(with: result)
+    }
+}
+
 @MainActor
 private final class EvidencePage: NSObject, WKNavigationDelegate {
     private let world = WKContentWorld.world(name: "Issue15AppearanceEvidence")
@@ -142,11 +172,12 @@ private final class EvidencePage: NSObject, WKNavigationDelegate {
 
     func evaluate(_ script: String, arguments: [String: Any] = [:]) async throws -> Any {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Any, Error>) in
-            webView.callAsyncJavaScript(script, arguments: arguments, in: nil, in: world) { result in
-                switch result {
-                case let .success(value): continuation.resume(returning: value)
-                case let .failure(error): continuation.resume(throwing: error)
-                }
+            let request = EvidenceRequest(
+                continuation: continuation,
+                timeoutMessage: "WebKit did not finish evaluating the appearance fixture"
+            )
+            webView.callAsyncJavaScript(script, arguments: arguments, in: nil, in: world) { [request] result in
+                request.finish(result)
             }
         }
     }
@@ -155,14 +186,20 @@ private final class EvidencePage: NSObject, WKNavigationDelegate {
         let configuration = WKSnapshotConfiguration()
         configuration.snapshotWidth = NSNumber(value: 960)
         return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<NSImage, Error>) in
-            webView.takeSnapshot(with: configuration) { image, error in
+            let request = EvidenceRequest(
+                continuation: continuation,
+                timeoutMessage: "WebKit did not finish capturing the appearance fixture"
+            )
+            webView.takeSnapshot(with: configuration) { [request] image, error in
+                let result: Result<NSImage, Error>
                 if let error {
-                    continuation.resume(throwing: error)
+                    result = .failure(error)
                 } else if let image {
-                    continuation.resume(returning: image)
+                    result = .success(image)
                 } else {
-                    continuation.resume(throwing: EvidenceError.message("WebKit returned no snapshot"))
+                    result = .failure(EvidenceError.message("WebKit returned no snapshot"))
                 }
+                request.finish(result)
             }
         }
     }
