@@ -51,6 +51,8 @@ final class ThemeNameTests: XCTestCase {
     func testNormalizationTrimsUnicodeWhitespaceAndCountsGraphemeClusters() {
         XCTAssertEqual(ThemeName.normalized("\u{00A0} Cafe\u{0301} \u{2003}"), "Café")
         XCTAssertNil(ThemeName.normalized("bad\u{0000}name"))
+        XCTAssertNil(ThemeName.normalized("\tname\n"))
+        XCTAssertNil(ThemeName.normalized("\u{0085}name\u{009F}"))
         XCTAssertNil(ThemeName.normalized(String(repeating: "a", count: 65)))
         XCTAssertEqual(ThemeName.normalized(String(repeating: "👩‍👩‍👧‍👦", count: 64))?.count, 64)
         XCTAssertNil(ThemeName.normalized(String(repeating: "👩‍👩‍👧‍👦", count: 65)))

@@ -8,8 +8,12 @@ enum SampleContractError: Error, Equatable {
 }
 
 struct SampleRenderReport: Equatable {
-    let contrastRatio: Double?
+    let contrastRatios: [String: Double]
     let unsupportedTransformFields: Set<String>
+
+    var contrastRatio: Double? {
+        contrastRatios.values.filter { $0.isFinite }.min()
+    }
 }
 
 struct SampleAppearance: Equatable {
@@ -19,7 +23,7 @@ struct SampleAppearance: Equatable {
     let renderedFields: [String: PreferenceValue]
     let unsupportedColorFields: Set<String>
     let unsupportedTransformFields: Set<String>
-    let contrastRatio: Double?
+    let contrastRatios: [String: Double]
 
     init(
         fields: [String: PreferenceValue],
@@ -27,7 +31,7 @@ struct SampleAppearance: Equatable {
         colorSources: [String: PreferenceScope],
         unsupportedColorFields: Set<String>,
         unsupportedTransformFields: Set<String> = [],
-        contrastRatio: Double? = nil,
+        contrastRatios: [String: Double] = [:],
         renderedFields: [String: PreferenceValue] = [:]
     ) {
         self.fields = fields
@@ -36,7 +40,7 @@ struct SampleAppearance: Equatable {
         self.renderedFields = renderedFields
         self.unsupportedColorFields = unsupportedColorFields
         self.unsupportedTransformFields = unsupportedTransformFields
-        self.contrastRatio = contrastRatio
+        self.contrastRatios = contrastRatios
     }
 
     func string(_ field: String, fallback: String = "") -> String {
@@ -73,6 +77,20 @@ struct SampleAppearance: Equatable {
 
     func source(_ field: String) -> PreferenceScope? {
         sources[field]
+    }
+
+    var contrastRatio: Double? {
+        contrastRatios.values.filter { $0.isFinite }.min()
+    }
+
+    var lowContrastFields: [String] {
+        ["text", "link"].filter { field in
+            guard let ratio = contrastRatios[field], ratio.isFinite else {
+                return false
+            }
+
+            return ratio < 4.5
+        }
     }
 
     /// Builds renderer input without changing the effective values shown by the editor.
@@ -169,7 +187,7 @@ struct SampleAppearance: Equatable {
             colorSources: colorSources,
             unsupportedColorFields: unsupportedColorFields,
             unsupportedTransformFields: unsupportedTransformFields.union(report.unsupportedTransformFields),
-            contrastRatio: report.contrastRatio,
+            contrastRatios: report.contrastRatios,
             renderedFields: renderedFields
         )
     }

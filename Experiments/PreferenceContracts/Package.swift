@@ -45,11 +45,17 @@ exclude: ["README.md"]
         .testTarget(name: "PreferenceSyncStudyTests", dependencies: [
             "PreferenceSyncStudy", "PreferenceStore", "PreferenceSyncWriter"
         ]),
-        .testTarget(name: "NativePreferencesTests", dependencies: [
-"NativePreferences", "PreferenceStore",
-.product(name: "Prefire", package: "Prefire"),
-.product(name: "SnapshotTesting", package: "swift-snapshot-testing"),
-            .product(name: "ComposableArchitecture", package: "swift-composable-architecture")
-        ], plugins: [.plugin(name: "PrefireTestsPlugin", package: "Prefire")])
+        .testTarget(
+            name: "NativePreferencesTests",
+            dependencies: [
+                "NativePreferences",
+                "PreferenceStore",
+                .product(name: "Prefire", package: "Prefire"),
+                .product(name: "SnapshotTesting", package: "swift-snapshot-testing"),
+                .product(name: "ComposableArchitecture", package: "swift-composable-architecture"),
+            ],
+            exclude: ["__Snapshots__"],
+            plugins: [.plugin(name: "PrefireTestsPlugin", package: "Prefire")]
+        )
     ]
 )

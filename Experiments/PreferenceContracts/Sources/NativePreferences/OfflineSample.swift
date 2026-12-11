@@ -173,7 +173,7 @@ final class OfflineSample: NSObject, ObservableObject, WKNavigationDelegate {
                 }
             }
 
-            const contrastRatio = (() => {
+            const contrastRatios = (() => {
                 const background = getComputedStyle(article).backgroundColor;
                 const text = getComputedStyle(article).color;
                 const linkColor = getComputedStyle(link).color;
@@ -213,10 +213,18 @@ final class OfflineSample: NSObject, ObservableObject, WKNavigationDelegate {
                     return (Math.max(foregroundLuminance, backgroundLuminance) + 0.05) /
                         (Math.min(foregroundLuminance, backgroundLuminance) + 0.05);
                 };
-                const values = [ratio(text), ratio(linkColor)].filter(Number.isFinite);
-                return values.length ? Math.min(...values) : undefined;
+                return {
+                    text: ratio(text),
+                    link: ratio(linkColor),
+                };
             })();
-            return JSON.stringify({ contrastRatio, unsupportedTransformFields: Array.from(unsupportedTransformFields) });
+            const availableContrastRatios = Object.fromEntries(
+                Object.entries(contrastRatios).filter(([, value]) => Number.isFinite(value)),
+            );
+            return JSON.stringify({
+                contrastRatios: availableContrastRatios,
+                unsupportedTransformFields: Array.from(unsupportedTransformFields),
+            });
             """,
             arguments: [
                 "title": title,
@@ -239,7 +247,7 @@ final class OfflineSample: NSObject, ObservableObject, WKNavigationDelegate {
         )
         struct DisplayResult: Decodable {
             var error: String?
-            var contrastRatio: Double?
+            var contrastRatios: [String: Double]?
             var unsupportedTransformFields: Set<String>?
         }
         let report = try JSONDecoder().decode(DisplayResult.self, from: Data(result.utf8))
@@ -251,7 +259,7 @@ final class OfflineSample: NSObject, ObservableObject, WKNavigationDelegate {
         }
 
         return SampleRenderReport(
-            contrastRatio: report.contrastRatio,
+            contrastRatios: report.contrastRatios ?? [:],
             unsupportedTransformFields: report.unsupportedTransformFields ?? []
         )
     }

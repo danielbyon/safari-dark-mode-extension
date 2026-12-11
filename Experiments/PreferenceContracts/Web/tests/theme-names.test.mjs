@@ -48,6 +48,8 @@ test("matches Unicode 16 extended grapheme break conformance data", () => {
 test("normalizes Unicode whitespace and counts extended grapheme clusters", () => {
     assert.equal(normalizeThemeName("\u00a0 Cafe\u0301 \u2003"), "Café");
     assert.equal(normalizeThemeName("bad\u0000name"), null);
+    assert.equal(normalizeThemeName("\tname\n"), null);
+    assert.equal(normalizeThemeName("\u0085name\u009f"), null);
     assert.equal(normalizeThemeName("a".repeat(65)), null);
     assert.equal(normalizeThemeName("👩‍👩‍👧‍👦".repeat(64))?.length > 0, true);
     assert.equal(normalizeThemeName("👩‍👩‍👧‍👦".repeat(65)), null);

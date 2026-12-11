@@ -33,9 +33,12 @@ package enum ThemeName {
     }()
 
     package static func normalized(_ input: String) -> String? {
+        guard !input.unicodeScalars.contains(where: isControl) else {
+            return nil
+        }
+
         let trimmed = trimUnicodeWhitespace(input).precomposedStringWithCanonicalMapping
         guard !trimmed.isEmpty,
-              !trimmed.unicodeScalars.contains(where: isControl),
               graphemes(trimmed).count <= maximumGraphemeCount else {
             return nil
         }

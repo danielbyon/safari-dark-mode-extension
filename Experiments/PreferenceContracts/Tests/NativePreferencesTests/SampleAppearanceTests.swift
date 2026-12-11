@@ -27,4 +27,19 @@ final class SampleAppearanceTests: XCTestCase {
         XCTAssertEqual(appearance.number("brightness", fallback: 0), 100)
         XCTAssertEqual(appearance.string("link"), "#102030")
     }
+
+    func testRenderedContrastReportIdentifiesLowFieldsAndTheirColorScopes() {
+        let appearance = SampleAppearance(
+            fields: [:],
+            sources: [:],
+            colorSources: ["text": .global, "link": .device, "background": .global],
+            unsupportedColorFields: [],
+            contrastRatios: ["text": 3.8, "link": 5.1]
+        )
+
+        XCTAssertEqual(appearance.contrastRatio, 3.8)
+        XCTAssertEqual(appearance.lowContrastFields, ["text"])
+        XCTAssertEqual(appearance.colorSources["text"], .global)
+        XCTAssertEqual(appearance.colorSources["background"], .global)
+    }
 }

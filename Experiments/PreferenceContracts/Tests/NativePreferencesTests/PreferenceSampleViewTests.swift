@@ -8,6 +8,20 @@ final class PreferenceSampleViewTests: XCTestCase {
         XCTAssertEqual(PreferenceSampleView.adjustmentDisplayValue(99.9), "99.9")
     }
 
+    func testContrastFindingAccessibilityLabelNamesTheFieldAndBothColorSources() {
+        let finding = AppearanceContrastFinding(
+            field: "text",
+            ratio: 3.9,
+            foregroundSource: "This page · /docs",
+            backgroundSource: "All websites"
+        )
+
+        XCTAssertEqual(finding.accessibilityLabel, finding.summary)
+        XCTAssertTrue(finding.accessibilityLabel.contains("Text contrast"))
+        XCTAssertTrue(finding.accessibilityLabel.contains("This page · /docs"))
+        XCTAssertTrue(finding.accessibilityLabel.contains("All websites"))
+    }
+
     func testBuiltInThemeDuplicationCreatesAThemeWithItsBuiltInAppearance() throws {
         let action = try XCTUnwrap(PreferenceSampleView.duplicationAction(
             sourceThemeID: "ocean",

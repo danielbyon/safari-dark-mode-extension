@@ -169,10 +169,11 @@ export function themeNameGraphemes(value: string): string[] {
 }
 
 export function normalizeThemeName(input: string): string | null {
+    if (Array.from(input).some((scalar) => isControl(scalarCodePoint(scalar)))) return null;
+
     const normalized = trimUnicodeWhitespace(input).normalize("NFC");
     if (
         normalized.length === 0 ||
-        Array.from(normalized).some((scalar) => isControl(scalarCodePoint(scalar))) ||
         themeNameGraphemes(normalized).length > MAX_THEME_NAME_GRAPHEMES
     ) {
         return null;

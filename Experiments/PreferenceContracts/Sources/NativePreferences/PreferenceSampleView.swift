@@ -315,6 +315,7 @@ public struct PreferenceSampleView: View {
                     )
                     .foregroundStyle(.orange)
                     .accessibilityIdentifier("low-contrast-warning")
+                    LowContrastRecoveryNotice(findings: contrastFindings(appearance))
                     Button("Preview readable colors here") { applyReadableColors() }
                 } else {
                     Text("Text and link contrast: \(ratio.formatted(.number.precision(.fractionLength(1)))):1.")
@@ -539,6 +540,29 @@ public struct PreferenceSampleView: View {
 
     private func sourceLabel(_ appearance: SampleAppearance, field: String) -> String {
         guard let scope = appearance.source(field) else {
+            return "built-in default"
+        }
+
+        return scopeLabel(scope)
+    }
+
+    private func contrastFindings(_ appearance: SampleAppearance) -> [AppearanceContrastFinding] {
+        appearance.lowContrastFields.compactMap { field in
+            guard let ratio = appearance.contrastRatios[field] else {
+                return nil
+            }
+
+            return AppearanceContrastFinding(
+                field: field,
+                ratio: ratio,
+                foregroundSource: colorSourceLabel(appearance, field: field),
+                backgroundSource: colorSourceLabel(appearance, field: "background")
+            )
+        }
+    }
+
+    private func colorSourceLabel(_ appearance: SampleAppearance, field: String) -> String {
+        guard let scope = appearance.colorSources[field] else {
             return "built-in default"
         }
 

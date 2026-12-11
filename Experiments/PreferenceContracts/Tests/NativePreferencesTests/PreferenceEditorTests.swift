@@ -168,6 +168,47 @@ final class PreferenceEditorTests: XCTestCase {
         XCTAssertEqual(try PreferenceStore.open(at: db.url).read(db.host).fields, edits)
     }
 
+    func testRecoveryUseDefaultRemovesOnlyTheSelectedColorOverride() async throws {
+        let db = try SampleDatabase()
+        _ = try db.commit(db.host, [
+            "background": .string("#101010"),
+            "text": .string("#222222"),
+            "link": .string("#0066cc"),
+            "brightness": .number(100),
+        ])
+        let saved = try db.settings()
+        let target = try XCTUnwrap(saved.target(db.host))
+        let operation = PreferenceOperation(
+            operationID: id.uuidString,
+            baseRevision: saved.revision,
+            target: target,
+            action: .edit,
+            edits: ["text": .null]
+        )
+        let store = TestStore(initialState: PreferenceEditor.State(selected: db.host, saved: saved)) {
+            PreferenceEditor(read: db.settings, write: db.write)
+        } withDependencies: { $0.uuid = .constant(id) }
+
+        await store.send(.fieldEdited(.text, .null)) {
+            $0.draft = PreferenceEditor.Draft(target: target, baseRevision: saved.revision, fields: [.text: .null])
+            $0.editGeneration = 1
+        }
+        await store.send(.saveTapped(.selected)) {
+            $0.submission = .saving(operation, draftChanged: false)
+        }
+        await store.receive(\.writeFinished) {
+            $0.saved = try db.settings()
+            $0.draft = nil
+            $0.submission = .idle
+        }
+
+        XCTAssertEqual(try PreferenceStore.open(at: db.url).read(db.host).fields, [
+            "background": .string("#101010"),
+            "link": .string("#0066cc"),
+            "brightness": .number(100),
+        ])
+    }
+
     func testCatalogCreateUsesItsOwnReceiptAndRefreshesAppearanceScopes() async throws {
         let db = try SampleDatabase()
         let saved = try db.settings()
