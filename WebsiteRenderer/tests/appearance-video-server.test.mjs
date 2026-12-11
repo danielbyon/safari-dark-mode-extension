@@ -12,7 +12,11 @@ test("serves only the checked-in appearance video with correct range responses",
     const fixture = await globalThis.fetch(server.fixtureURL);
     assert.equal(fixture.status, 200);
     assert.equal(fixture.headers.get("content-type"), "text/html; charset=utf-8");
-    assert.equal(await fixture.text(), fixtureHTML);
+    const servedHTML = await fixture.text();
+    assert.equal(
+        servedHTML,
+        fixtureHTML.replace("__ISSUE15_VIDEO_SOURCE__", server.url),
+    );
     assert.match(fixtureHTML, /media-src 'self'/);
 
     const full = await globalThis.fetch(server.url);

@@ -521,7 +521,7 @@ private struct AppearanceEvidence {
     func run() async throws {
         _ = NSApplication.shared
         let fixtureTemplate = try String(contentsOf: fixtureURL, encoding: .utf8)
-        let videoElement = #"<video id="sample-video" preload="none" muted playsinline></video>"#
+        let videoElement = #"<video id="sample-video" preload="auto" muted playsinline src="__ISSUE15_VIDEO_SOURCE__"></video>"#
         guard let videoElementRange = fixtureTemplate.range(of: videoElement),
               fixtureTemplate.range(of: videoElement, range: videoElementRange.upperBound..<fixtureTemplate.endIndex) == nil
         else {
@@ -768,9 +768,9 @@ private struct AppearanceEvidence {
                     (video.error?.code ?? 'none') + ', networkState=' + video.networkState,
                 )), {once: true});
             });
-            video.preload = 'auto';
-            video.src = videoSource;
-            video.load();
+            if (video.src !== videoSource || video.getAttribute('src') !== videoSource) {
+                throw new Error('Fixture video source did not match the loopback server URL');
+            }
             await waitForFixturePromise(videoMetadata, 'video metadata', () => ({
                 sourceAttributeScheme: video.getAttribute('src')?.split(':', 1)[0] ?? 'none',
                 sourceAttributeLength: video.getAttribute('src')?.length ?? 0,

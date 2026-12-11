@@ -8,10 +8,15 @@ const fixtureHTMLPath = path.resolve(scriptsDirectory, '../tests/fixtures/appear
 const fixturePath = path.resolve(scriptsDirectory, '../tests/fixtures/appearance-evidence-video.mp4');
 const fixtureResourcePath = '/appearance-evidence.html';
 const resourcePath = '/appearance-evidence-video.mp4';
+const videoSourceMarker = '__ISSUE15_VIDEO_SOURCE__';
 
 /** Serves the checked-in page and MP4 on one loopback origin for the rendered evidence fixture. */
 export async function startAppearanceVideoServer() {
   const fixtureHTML = readFileSync(fixtureHTMLPath, 'utf8');
+  const markerRange = fixtureHTML.indexOf(videoSourceMarker);
+  if (markerRange < 0 || fixtureHTML.indexOf(videoSourceMarker, markerRange + videoSourceMarker.length) >= 0) {
+    throw new Error('Appearance fixture must contain exactly one video source marker');
+  }
   const video = readFileSync(fixturePath);
   const requests = [];
   let origin;
@@ -37,7 +42,7 @@ export async function startAppearanceVideoServer() {
     }
 
     if (request.url === fixtureResourcePath) {
-      const body = Buffer.from(fixtureHTML, 'utf8');
+      const body = Buffer.from(fixtureHTML.replace(videoSourceMarker, `${origin}${resourcePath}`), 'utf8');
       response.writeHead(200, {
         'cache-control': 'no-store',
         'content-length': String(body.length),
