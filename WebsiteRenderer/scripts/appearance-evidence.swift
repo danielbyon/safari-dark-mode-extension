@@ -432,6 +432,7 @@ private struct AppearanceEvidence {
     private let outputDirectory: URL
     private let candidate: String
     private let fixtureDigest: String
+    private let videoFixtureDigest: String
     private let preferenceBundleDigest: String
     private let receiverBundleDigest: String
     private let rendererDigests: [String: String]
@@ -439,6 +440,7 @@ private struct AppearanceEvidence {
     init(root: URL) throws {
         let rendererDirectory = root.appendingPathComponent("WebsiteRenderer/.build", isDirectory: true)
         let fixtureURL = root.appendingPathComponent("WebsiteRenderer/tests/fixtures/appearance-evidence.html")
+        let videoFixtureURL = root.appendingPathComponent("WebsiteRenderer/tests/fixtures/appearance-evidence-video.mp4")
         let receiverBundleURL = root.appendingPathComponent("Experiments/PreferenceContracts/Web/dist/appearance-receiver.js")
         let candidate = try Self.process("git", ["rev-parse", "HEAD"], in: root)
         let status = try Self.process("git", ["status", "--porcelain", "--untracked-files=all"], in: root)
@@ -447,6 +449,7 @@ private struct AppearanceEvidence {
         }
         let outputDirectory = root.appendingPathComponent("WebsiteRenderer/.build/appearance-evidence/\(candidate)", isDirectory: true)
         let fixtureDigest = Self.digest(try Data(contentsOf: fixtureURL))
+        let videoFixtureDigest = Self.digest(try Data(contentsOf: videoFixtureURL))
         let resolverURL = root.appendingPathComponent("Experiments/PreferenceContracts/Web/dist/resolver.js")
         let preferenceBundleDigest = Self.digest(try Data(contentsOf: resolverURL))
         let receiverBundleDigest = Self.digest(try Data(contentsOf: receiverBundleURL))
@@ -467,6 +470,7 @@ private struct AppearanceEvidence {
         self.outputDirectory = outputDirectory
         self.candidate = candidate
         self.fixtureDigest = fixtureDigest
+        self.videoFixtureDigest = videoFixtureDigest
         self.preferenceBundleDigest = preferenceBundleDigest
         self.receiverBundleDigest = receiverBundleDigest
         rendererDigests = digests
@@ -571,6 +575,7 @@ private struct AppearanceEvidence {
             "candidate": candidate,
             "policyRevision": "cf0537b14343b64f4080ff0c5c5b809ca64fd776",
             "fixtureSHA256": fixtureDigest,
+            "videoFixtureSHA256": videoFixtureDigest,
             "preferenceBundleSHA256": preferenceBundleDigest,
             "receiverBundleSHA256": receiverBundleDigest,
             "rendererSHA256": rendererDigests,
@@ -585,8 +590,8 @@ private struct AppearanceEvidence {
             ],
             "invalidCaptureRules": [
                 "Every named region must be visible, nonempty, inside the capture, and represented by multiple pixel colors.",
-                "The canvas chart and video poster must contain rendered pixels in their named regions.",
-                "Fonts, image elements, CSS background images, and the video poster must finish decoding before capture.",
+                "The canvas chart and paused video frame must contain rendered pixels in their named regions.",
+                "Fonts, image elements, CSS background images, and the paused video frame must finish decoding before capture.",
                 "Input-boundary pixels and every chart-series pair must meet the 3:1 contrast threshold.",
                 "Permission-denied, invalid-access, unknown-access, Pause Everywhere, and restored output must match the no-effect baseline within the stated pixel tolerance.",
                 "Eligible previews pass through DocumentReceiver; dismissal must preserve saved activation and appearance and match the same page before preview.",
@@ -602,6 +607,7 @@ private struct AppearanceEvidence {
             "result=PASS",
             "candidate=\(candidate)",
             "fixtureSHA256=\(fixtureDigest)",
+            "videoFixtureSHA256=\(videoFixtureDigest)",
             "preferenceBundleSHA256=\(preferenceBundleDigest)",
             "receiverBundleSHA256=\(receiverBundleDigest)",
             "scenarios=\(Self.scenarios.map(\.name).joined(separator: ","))",
@@ -677,11 +683,17 @@ private struct AppearanceEvidence {
             });
             await waitForFixturePromise(Promise.all(backgroundSources.map(decodeImage)), 'background images');
             const video = document.querySelector('#sample-video');
-            await waitForFixturePromise(new Promise((resolve, reject) => {
+            const videoMetadata = new Promise((resolve, reject) => {
                 if (video.readyState >= HTMLMediaElement.HAVE_METADATA) return resolve();
                 video.addEventListener('loadedmetadata', resolve, {once: true});
-                video.addEventListener('error', () => reject(new Error('Fixture video metadata failed to load')), {once: true});
-            }), 'video metadata');
+                video.addEventListener('error', () => reject(new Error(
+                    'Fixture video metadata failed to load: code=' +
+                    (video.error?.code ?? 'none') + ', networkState=' + video.networkState,
+                )), {once: true});
+            });
+            video.preload = 'auto';
+            video.load();
+            await waitForFixturePromise(videoMetadata, 'video metadata');
             const frameSeek = new Promise((resolve, reject) => {
                 video.addEventListener('seeked', resolve, {once: true});
                 video.addEventListener('error', () => reject(new Error('Fixture video frame failed to decode')), {once: true});
