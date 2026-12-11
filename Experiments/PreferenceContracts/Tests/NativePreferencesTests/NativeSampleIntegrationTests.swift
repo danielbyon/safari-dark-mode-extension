@@ -278,6 +278,7 @@ final class NativeSampleIntegrationTests: XCTestCase {
 
         let mounted = try await waitForSampleView(view, in: host)
         XCTAssertTrue(mounted)
+        XCTAssertEqual(PreferenceSampleView.adjustmentDisplayValue(value), String(value))
         XCTAssertEqual(
             try PreferenceStore.open(at: db.url).read(db.host).fields["brightness"],
             .number(value)

@@ -98,6 +98,8 @@ test("keeps image dimming on named content images and away from decorative or in
         <img id="hidden" alt="A hidden map" aria-hidden="true">
         <nav><img id="navigation" alt="Menu"></nav>
         <button><img id="control" alt="Search"></button>
+        <a href="/partner" aria-label="Visit partner"><img id="linked-icon" alt="Partner logo"></a>
+        <a href="/community" aria-label="Visit community"><span id="linked-semantic-icon" role="img" aria-label="Community logo"></span></a>
         <div id="background" style="background-image: url(data:image/png;base64,AA==)"></div>
         <div id="named-background" role="img" aria-label="A mountain range"></div>
         <video id="video" poster="data:image/png;base64,AA=="></video>
@@ -118,6 +120,8 @@ test("keeps image dimming on named content images and away from decorative or in
     assert.equal(computedFilter("hidden"), "none");
     assert.equal(computedFilter("navigation"), "none");
     assert.equal(computedFilter("control"), "none");
+    assert.equal(computedFilter("linked-icon"), "none");
+    assert.equal(computedFilter("linked-semantic-icon"), "none");
     assert.equal(computedFilter("background"), "none");
     assert.equal(computedFilter("named-background"), "brightness(0.25)");
     assert.equal(computedFilter("video"), "none");

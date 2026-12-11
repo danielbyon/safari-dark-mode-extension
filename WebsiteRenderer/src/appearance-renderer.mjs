@@ -1,8 +1,8 @@
 const CONTENT_IMAGE_SELECTOR = [
-    'img[alt]:not([alt=""]):not([aria-hidden="true"]):not([role="presentation"]):not([role="none"]):not(nav img):not([role="navigation"] img):not(button img):not([role="button"] img)',
+    'img[alt]:not([alt=""]):not([aria-hidden="true"]):not([role="presentation"]):not([role="none"]):not(nav img):not([role="navigation"] img):not(button img):not([role="button"] img):not(a img):not([role="link"] img)',
     // Keep chart colors intact when the canvas or its labeled wrapper is selected.
-    '[role="img"][aria-label]:not([aria-label=""]):not([aria-hidden="true"]):not(canvas):not(:has(canvas)):not(nav [role="img"]):not([role="navigation"] [role="img"]):not(button [role="img"]):not([role="button"] [role="img"])',
-    '[role="img"][aria-labelledby]:not([aria-labelledby=""]):not([aria-hidden="true"]):not(canvas):not(:has(canvas)):not(nav [role="img"]):not([role="navigation"] [role="img"]):not(button [role="img"]):not([role="button"] [role="img"])',
+    '[role="img"][aria-label]:not([aria-label=""]):not([aria-hidden="true"]):not(canvas):not(:has(canvas)):not(nav [role="img"]):not([role="navigation"] [role="img"]):not(button [role="img"]):not([role="button"] [role="img"]):not(a [role="img"]):not([role="link"] [role="img"])',
+    '[role="img"][aria-labelledby]:not([aria-labelledby=""]):not([aria-hidden="true"]):not(canvas):not(:has(canvas)):not(nav [role="img"]):not([role="navigation"] [role="img"]):not(button [role="img"]):not([role="button"] [role="img"]):not(a [role="img"]):not([role="link"] [role="img"])',
 ].join(",\n");
 
 function isColor(value) {
