@@ -36,4 +36,14 @@ test("serves only the checked-in appearance video with correct range responses",
 
     const unsupportedMethod = await globalThis.fetch(server.url, {method: "POST"});
     assert.equal(unsupportedMethod.status, 405);
+
+    assert.deepEqual(server.requests.map(({method, path, status}) => ({method, path, status})), [
+        {method: "GET", path: "/appearance-evidence-video.mp4", status: 200},
+        {method: "GET", path: "/appearance-evidence-video.mp4", status: 206},
+        {method: "GET", path: "/appearance-evidence-video.mp4", status: 206},
+        {method: "GET", path: "/appearance-evidence-video.mp4", status: 416},
+        {method: "HEAD", path: "/appearance-evidence-video.mp4", status: 200},
+        {method: "GET", path: "/other", status: 404},
+        {method: "POST", path: "/appearance-evidence-video.mp4", status: 405},
+    ]);
 });

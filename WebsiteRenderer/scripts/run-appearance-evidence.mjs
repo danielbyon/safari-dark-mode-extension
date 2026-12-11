@@ -43,7 +43,15 @@ try {
     return readFileSync(runLog, 'utf8');
   }, outputDirectory, candidate);
 } finally {
-  await videoServer.close();
+  try {
+    await videoServer.close();
+  } finally {
+    mkdirSync(outputDirectory, { recursive: true });
+    writeFileSync(
+      path.join(outputDirectory, 'video-requests.json'),
+      `${JSON.stringify(videoServer.requests, null, 2)}\n`,
+    );
+  }
 }
 process.stdout.write(result);
 process.stdout.write(`Evidence: ${outputDirectory}\n`);

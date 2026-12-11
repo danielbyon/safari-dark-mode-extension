@@ -10,8 +10,18 @@ const resourcePath = '/appearance-evidence-video.mp4';
 /** Starts a loopback server for the checked-in MP4 and returns its URL and close operation. */
 export async function startAppearanceVideoServer() {
   const video = readFileSync(fixturePath);
+  const requests = [];
   const server = createServer((request, response) => {
     const remoteAddress = request.socket.remoteAddress;
+    const record = {
+      method: request.method ?? 'GET',
+      path: request.url ?? '',
+      range: request.headers.range ?? null,
+      remoteAddress: remoteAddress ?? null,
+      status: null,
+    };
+    requests.push(record);
+    response.once('finish', () => { record.status = response.statusCode; });
     if (remoteAddress !== '127.0.0.1' && remoteAddress !== '::ffff:127.0.0.1') {
       response.writeHead(403, { 'content-length': '0' }).end();
       return;
@@ -83,6 +93,9 @@ export async function startAppearanceVideoServer() {
   let closePromise;
   return {
     url,
+    get requests() {
+      return requests.map((request) => ({...request}));
+    },
     close() {
       closePromise ??= new Promise((resolve, reject) => {
         server.close((error) => error ? reject(error) : resolve());

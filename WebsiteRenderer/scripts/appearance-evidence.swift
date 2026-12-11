@@ -742,6 +742,14 @@ private struct AppearanceEvidence {
             });
             await waitForFixturePromise(Promise.all(backgroundSources.map(decodeImage)), 'background images');
             const video = document.querySelector('#sample-video');
+            const contentSecurityPolicyViolations = [];
+            document.addEventListener('securitypolicyviolation', (event) => {
+                contentSecurityPolicyViolations.push({
+                    blockedURI: event.blockedURI,
+                    disposition: event.disposition,
+                    effectiveDirective: event.effectiveDirective,
+                });
+            });
             const videoMetadata = new Promise((resolve, reject) => {
                 if (video.readyState >= HTMLMediaElement.HAVE_METADATA) return resolve();
                 video.addEventListener('loadedmetadata', resolve, {once: true});
@@ -758,11 +766,13 @@ private struct AppearanceEvidence {
                 sourceAttributeLength: video.getAttribute('src')?.length ?? 0,
                 currentSourceScheme: video.currentSrc.split(':', 1)[0] || 'none',
                 currentSourceLength: video.currentSrc.length,
+                canPlayMP4: video.canPlayType('video/mp4; codecs="avc1.42E01E"'),
                 networkState: video.networkState,
                 readyState: video.readyState,
                 errorCode: video.error?.code ?? null,
                 errorMessage: video.error?.message ?? null,
                 duration: Number.isFinite(video.duration) ? video.duration : null,
+                contentSecurityPolicyViolations,
             }));
             const frameSeek = new Promise((resolve, reject) => {
                 video.addEventListener('seeked', resolve, {once: true});
