@@ -510,10 +510,11 @@ private struct AppearanceEvidence {
                 };
                 poll();
             });
-            await waitForFixturePromise(
+            // Windowless WebKit can defer animation frames; the timer lets capture proceed with settled DOM styles.
+            await Promise.race([
                 new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
-                'animation frames',
-            );
+                new Promise((resolve) => setTimeout(resolve, 250)),
+            ]);
             const contrast = (foreground, background) => {
                 const luminance = (color) => {
                     const canvas = document.createElement('canvas');
