@@ -239,6 +239,7 @@ public final class PreferenceStore {
         try operation.validatePayload()
         let key = try canonicalJSON(scope)
         var record = try record(for: scope, key: key)
+        let previousIncarnation = record.incarnation
         let hasStoredRecord = try preferenceRecordExists(key: key)
         if !hasStoredRecord,
            scope.kind == .theme,
@@ -251,7 +252,6 @@ public final class PreferenceStore {
                 record = ScopeRecord(incarnation: incarnation)
             }
         }
-        let previousIncarnation = record.incarnation
         let current = try revision()
         let decision: RecordedOutcome
         if scope.kind == .theme,

@@ -790,6 +790,10 @@ final class PreferenceSyncPersistenceTests: XCTestCase {
             catalogMutations: [],
             checkpoint: PreferenceSyncStudyCheckpoint(identity: identity, engineState: Data([1]), changeToken: Data([1]))
         )
+        let catalogAfterAppearance = try PreferenceStore.open(at: appearanceFirstFixture.url).readThemeCatalog()
+        XCTAssertEqual(catalogAfterAppearance.themes.map(\.themeID), ["sync-forest"])
+        XCTAssertEqual(catalogAfterAppearance.themes.first?.isDeleted, false)
+        XCTAssertTrue(try appearanceFirst.load().catalogOutbox.isEmpty)
         _ = try appearanceFirst.applyRemoteChanges(
             [],
             catalogMutations: [catalogEntry.mutation],
