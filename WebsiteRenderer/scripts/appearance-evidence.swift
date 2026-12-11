@@ -863,11 +863,16 @@ private struct AppearanceEvidence {
             };
             const decorativeImagePixelsOpaque = imagePixelsAreOpaque(document.querySelector('#decorative-image'));
             const navigationIconPixelsOpaque = imagePixelsAreOpaque(document.querySelector('#navigation-icon'));
+            const preservedImageBoundsPixelAligned = ['#decorative-image', '#navigation-icon'].every((selector) => {
+                const bounds = document.querySelector(selector).getBoundingClientRect();
+                return [bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isInteger);
+            });
             const fixtureReady = {
                 fonts: document.fonts.status === 'loaded',
                 images: Array.from(document.images).every((image) => image.complete && image.naturalWidth > 0),
                 decorativeImagePixelsOpaque,
                 navigationIconPixelsOpaque,
+                preservedImageBoundsPixelAligned,
                 backgrounds: backgroundSources.length === 2,
                 videoPausedFrame: video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && video.paused &&
                     video.videoWidth === 260 && video.videoHeight === 96,
