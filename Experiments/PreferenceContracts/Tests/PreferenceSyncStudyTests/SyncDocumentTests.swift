@@ -32,7 +32,10 @@ final class SyncDocumentTests: XCTestCase {
         let tabletFirst = try phone.merged(into: tablet, configurationID: "cloud-main")
         XCTAssertEqual(phoneFirst.effectiveCatalogEntries(), tabletFirst.effectiveCatalogEntries())
         XCTAssertEqual(phoneFirst.effectiveCatalogEntries().map(\.themeID), ["a-winner", "b-loser", "c-reserved"])
-        XCTAssertEqual(phoneFirst.effectiveCatalogEntries().map(\.requestedName), [longA, String(repeating: "a", count: 64), reservedCopy])
+        XCTAssertEqual(
+            phoneFirst.effectiveCatalogEntries().map(\.requestedName),
+            [longA, String(repeating: "a", count: 64), reservedCopy]
+        )
         XCTAssertEqual(phoneFirst.effectiveCatalogEntries().map(\.displayName), [
             longA,
             String(repeating: "a", count: 57) + " Copy 2",

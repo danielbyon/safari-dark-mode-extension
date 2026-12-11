@@ -747,7 +747,7 @@ final class PreferenceSyncPersistenceTests: XCTestCase {
         let identity = identity("account-a", "cloud-a", 1)
         let theme = try PreferenceScope(kind: .theme, themeID: "sync-forest")
         let sourceFixture = try SyncStoreFixture()
-        let sourceAdapter = PreferenceSyncPersistenceAdapter(store: try PreferenceStore.open(at: sourceFixture.url))
+        let sourceAdapter = try PreferenceSyncPersistenceAdapter(store: PreferenceStore.open(at: sourceFixture.url))
         try sourceAdapter.setParticipation(participation(.enabled, identity))
         let creation = operation(
             "00000000-0000-0000-0000-000000000311",
@@ -769,26 +769,40 @@ final class PreferenceSyncPersistenceTests: XCTestCase {
         XCTAssertEqual(appearanceEntry.themeIncarnation, catalogEntry.mutation.incarnation)
 
         let catalogFirstFixture = try SyncStoreFixture()
-        let catalogFirst = PreferenceSyncPersistenceAdapter(store: try PreferenceStore.open(at: catalogFirstFixture.url))
+        let catalogFirst = try PreferenceSyncPersistenceAdapter(store: PreferenceStore
+            .open(at: catalogFirstFixture.url))
         try catalogFirst.setParticipation(participation(.enabled, identity))
         _ = try catalogFirst.applyRemoteChanges(
             [],
             catalogMutations: [catalogEntry.mutation],
-            checkpoint: PreferenceSyncStudyCheckpoint(identity: identity, engineState: Data([1]), changeToken: Data([1]))
+            checkpoint: PreferenceSyncStudyCheckpoint(
+                identity: identity,
+                engineState: Data([1]),
+                changeToken: Data([1])
+            )
         )
         _ = try catalogFirst.applyRemoteChanges(
             [appearanceEntry.remoteEdit],
             catalogMutations: [],
-            checkpoint: PreferenceSyncStudyCheckpoint(identity: identity, engineState: Data([2]), changeToken: Data([2]))
+            checkpoint: PreferenceSyncStudyCheckpoint(
+                identity: identity,
+                engineState: Data([2]),
+                changeToken: Data([2])
+            )
         )
 
         let appearanceFirstFixture = try SyncStoreFixture()
-        let appearanceFirst = PreferenceSyncPersistenceAdapter(store: try PreferenceStore.open(at: appearanceFirstFixture.url))
+        let appearanceFirst = try PreferenceSyncPersistenceAdapter(store: PreferenceStore
+            .open(at: appearanceFirstFixture.url))
         try appearanceFirst.setParticipation(participation(.enabled, identity))
         _ = try appearanceFirst.applyRemoteChanges(
             [appearanceEntry.remoteEdit],
             catalogMutations: [],
-            checkpoint: PreferenceSyncStudyCheckpoint(identity: identity, engineState: Data([1]), changeToken: Data([1]))
+            checkpoint: PreferenceSyncStudyCheckpoint(
+                identity: identity,
+                engineState: Data([1]),
+                changeToken: Data([1])
+            )
         )
         let catalogAfterAppearance = try PreferenceStore.open(at: appearanceFirstFixture.url).readThemeCatalog()
         XCTAssertEqual(catalogAfterAppearance.themes.map(\.themeID), ["sync-forest"])
@@ -797,7 +811,11 @@ final class PreferenceSyncPersistenceTests: XCTestCase {
         _ = try appearanceFirst.applyRemoteChanges(
             [],
             catalogMutations: [catalogEntry.mutation],
-            checkpoint: PreferenceSyncStudyCheckpoint(identity: identity, engineState: Data([2]), changeToken: Data([2]))
+            checkpoint: PreferenceSyncStudyCheckpoint(
+                identity: identity,
+                engineState: Data([2]),
+                changeToken: Data([2])
+            )
         )
 
         let firstTheme = try catalogFirst.read(theme)
@@ -806,8 +824,14 @@ final class PreferenceSyncPersistenceTests: XCTestCase {
         XCTAssertEqual(secondTheme.incarnation, appearanceEntry.themeIncarnation)
         XCTAssertEqual(firstTheme.fields, ["link": .string("#287a43")])
         XCTAssertEqual(secondTheme.fields, firstTheme.fields)
-        XCTAssertEqual(try PreferenceStore.open(at: catalogFirstFixture.url).readThemeCatalog().themes.first?.displayName, "Forest")
-        XCTAssertEqual(try PreferenceStore.open(at: appearanceFirstFixture.url).readThemeCatalog().themes.first?.displayName, "Forest")
+        XCTAssertEqual(
+            try PreferenceStore.open(at: catalogFirstFixture.url).readThemeCatalog().themes.first?.displayName,
+            "Forest"
+        )
+        XCTAssertEqual(
+            try PreferenceStore.open(at: appearanceFirstFixture.url).readThemeCatalog().themes.first?.displayName,
+            "Forest"
+        )
         XCTAssertTrue(try catalogFirst.load().outbox.isEmpty)
         XCTAssertTrue(try catalogFirst.load().catalogOutbox.isEmpty)
         XCTAssertTrue(try appearanceFirst.load().outbox.isEmpty)

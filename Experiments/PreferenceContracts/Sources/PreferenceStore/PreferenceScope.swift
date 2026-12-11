@@ -50,6 +50,7 @@ public struct PreferenceScope: Equatable, Hashable, Sendable, Codable {
         lhs.utf8.elementsEqual(rhs.utf8)
     }
 
+    /// Returns whether both values identify the same preference scope.
     public static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.kind == rhs.kind && lhs.host == rhs.host && lhs.path == rhs.path &&
             lhs.psl == rhs.psl && lhs.themeBytes == rhs.themeBytes

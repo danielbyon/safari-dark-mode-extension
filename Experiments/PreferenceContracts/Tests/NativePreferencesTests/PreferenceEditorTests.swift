@@ -191,7 +191,10 @@ final class PreferenceEditorTests: XCTestCase {
 
         let theme = try PreferenceScope(kind: .theme, themeID: operation.themeID)
         XCTAssertEqual(store.state.saved.catalog.themes.first?.requestedName, "Night Coast")
-        XCTAssertEqual(store.state.saved.target(theme)?.expected, try PreferenceStore.open(at: db.url).read(theme).incarnation)
+        XCTAssertEqual(
+            store.state.saved.target(theme)?.expected,
+            try PreferenceStore.open(at: db.url).read(theme).incarnation
+        )
         XCTAssertEqual(try PreferenceStore.open(at: db.url).read(theme).fields, ["background": .string("#182630")])
     }
 
@@ -387,7 +390,11 @@ final class PreferenceEditorTests: XCTestCase {
         )
 
         await store.send(.fieldEdited(.warmth, .number(275))) {
-            $0.draft = PreferenceEditor.Draft(target: target, baseRevision: saved.revision, fields: [.warmth: .number(275)])
+            $0.draft = PreferenceEditor.Draft(
+                target: target,
+                baseRevision: saved.revision,
+                fields: [.warmth: .number(275)]
+            )
             $0.editGeneration = 1
         }
         await store.send(.saveTapped(.selected)) { $0.submission = .saving(operation, draftChanged: false) }

@@ -26,6 +26,7 @@ package enum ThemeName {
               table.unicodeVersion == unicodeVersion else {
             preconditionFailure("The bundled Unicode case-fold table is missing or has the wrong version")
         }
+
         return Dictionary(uniqueKeysWithValues: table.mappings.compactMap { key, value in
             UInt32(key, radix: 16).map { ($0, value) }
         })
@@ -35,10 +36,16 @@ package enum ThemeName {
         let trimmed = trimUnicodeWhitespace(input).precomposedStringWithCanonicalMapping
         guard !trimmed.isEmpty,
               !trimmed.unicodeScalars.contains(where: isControl),
-              trimmed.count <= maximumGraphemeCount else {
+              graphemes(trimmed).count <= maximumGraphemeCount else {
             return nil
         }
+
         return trimmed
+    }
+
+    /// Returns name clusters using the same Unicode 16.0 data as the web resolver.
+    package static func graphemes(_ input: String) -> [String] {
+        Unicode16GraphemeSegmenter.clusters(in: input)
     }
 
     package static func comparisonKey(_ input: String) -> String {
@@ -49,10 +56,10 @@ package enum ThemeName {
 
     package static func legacyDisplayName(for themeID: String) -> String {
         let safeScalars = themeID.unicodeScalars.map { scalar in
-            isControl(scalar) ? Unicode.Scalar(0x20)! : scalar
+            isControl(scalar) ? Unicode.Scalar(UInt8(ascii: " ")) : scalar
         }
         let readable = trimUnicodeWhitespace(String(String.UnicodeScalarView(safeScalars)))
-        let bounded = String(readable.prefix(maximumGraphemeCount))
+        let bounded = graphemes(readable).prefix(maximumGraphemeCount).joined()
         return normalized(bounded) ?? "Custom Theme"
     }
 
@@ -62,8 +69,8 @@ package enum ThemeName {
         var suffixNumber = 1
         while true {
             let suffix = suffixNumber == 1 ? " Copy" : " Copy \(suffixNumber)"
-            let prefixLength = max(0, maximumGraphemeCount - suffix.count)
-            let prefix = trimUnicodeWhitespace(String(source.prefix(prefixLength)))
+            let prefixLength = max(0, maximumGraphemeCount - graphemes(suffix).count)
+            let prefix = trimUnicodeWhitespace(graphemes(source).prefix(prefixLength).joined())
             let candidate = normalized(prefix + suffix) ?? suffix.trimmingCharacters(in: .whitespaces)
             let key = comparisonKey(candidate)
             if occupied.insert(key).inserted {
@@ -76,7 +83,8 @@ package enum ThemeName {
     package static func effectiveDisplayNames(_ records: [(id: String, requestedName: String)]) -> [DisplayName] {
         let sorted = records.map { record in
             (id: record.id, requestedName: normalized(record.requestedName) ?? legacyDisplayName(for: record.id))
-        }.sorted { Array($0.id.utf8).lexicographicallyPrecedes(Array($1.id.utf8)) }
+        }
+        .sorted { Array($0.id.utf8).lexicographicallyPrecedes(Array($1.id.utf8)) }
 
         var groups: [String: [(id: String, requestedName: String)]] = [:]
         for record in sorted {
@@ -101,21 +109,25 @@ package enum ThemeName {
     }
 
     private static func isControl(_ scalar: Unicode.Scalar) -> Bool {
-        (0x00 ... 0x1F).contains(scalar.value) || (0x7F ... 0x9F).contains(scalar.value)
+        (0x00 ... 0x1f).contains(scalar.value) || (0x7f ... 0x9f).contains(scalar.value)
     }
 
     private static func trimUnicodeWhitespace(_ value: String) -> String {
         let scalars = Array(value.unicodeScalars)
         var start = 0
         var end = scalars.count
-        while start < end, isWhitespace(scalars[start].value) { start += 1 }
-        while end > start, isWhitespace(scalars[end - 1].value) { end -= 1 }
+        while start < end, isWhitespace(scalars[start].value) {
+            start += 1
+        }
+        while end > start, isWhitespace(scalars[end - 1].value) {
+            end -= 1
+        }
         return String(String.UnicodeScalarView(scalars[start ..< end]))
     }
 
     private static func isWhitespace(_ value: UInt32) -> Bool {
-        (0x0009 ... 0x000D).contains(value) || value == 0x0020 || value == 0x0085 || value == 0x00A0 ||
-            value == 0x1680 || (0x2000 ... 0x200A).contains(value) || value == 0x2028 || value == 0x2029 ||
-            value == 0x202F || value == 0x205F || value == 0x3000
+        (0x0_009 ... 0x0_00d).contains(value) || value == 0x0_020 || value == 0x0_085 || value == 0x0_0a0 ||
+            value == 0x1_680 || (0x2_000 ... 0x2_00a).contains(value) || value == 0x2_028 || value == 0x2_029 ||
+            value == 0x2_02f || value == 0x2_05f || value == 0x3_000
     }
 }

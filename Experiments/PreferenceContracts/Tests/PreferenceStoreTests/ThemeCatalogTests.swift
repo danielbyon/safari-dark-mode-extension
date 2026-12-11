@@ -43,13 +43,13 @@ final class ThemeCatalogTests: XCTestCase {
         XCTAssertEqual(try store.applyThemeCatalog(deletion), deleted)
         XCTAssertEqual(try store.read(.global).revision, 4)
 
-        assertStoreError(.themeRetired, try store.applyThemeCatalog(ThemeCatalogOperation(
+        try assertStoreError(.themeRetired, store.applyThemeCatalog(ThemeCatalogOperation(
             operationID: "10000000-0000-4000-8000-000000000004",
             baseRevision: 4,
             themeID: "forest",
             action: .create(name: "Forest again", appearance: [:])
         )))
-        assertStoreError(.themeRetired, try store.apply(operation(
+        try assertStoreError(.themeRetired, store.apply(operation(
             ["link": .string("red")],
             at: forest,
             expected: nil,
@@ -153,7 +153,7 @@ final class ThemeCatalogTests: XCTestCase {
             themeID: "second-theme",
             action: .create(name: "STRASSE", appearance: [:])
         )
-        assertStoreError(.duplicateThemeName, try store.applyThemeCatalog(duplicate))
+        try assertStoreError(.duplicateThemeName, store.applyThemeCatalog(duplicate))
 
         _ = try store.applyThemeCatalog(ThemeCatalogOperation(
             operationID: "30000000-0000-4000-8000-000000000003",
@@ -161,7 +161,7 @@ final class ThemeCatalogTests: XCTestCase {
             themeID: "first-theme",
             action: .rename(name: "Harbor")
         ))
-        assertStoreError(.duplicateThemeName, try store.applyThemeCatalog(duplicate))
+        try assertStoreError(.duplicateThemeName, store.applyThemeCatalog(duplicate))
         XCTAssertNil(try store.read(PreferenceScope(kind: .theme, themeID: "second-theme")).incarnation)
         XCTAssertEqual(try store.read(.global).revision, 2)
     }

@@ -12,8 +12,10 @@ final class PreferenceSampleViewTests: XCTestCase {
         ))
 
         guard case let .create(name, appearance) = action else {
-            return XCTFail("A built-in theme copy must create a new catalog record")
+            XCTFail("A built-in theme copy must create a new catalog record")
+            return
         }
+
         XCTAssertEqual(name, "Ocean Copy")
         XCTAssertEqual(appearance["mode"], .string("palette"))
         XCTAssertEqual(appearance["background"], .string("#102030"))
@@ -36,7 +38,7 @@ final class PreferenceSampleViewTests: XCTestCase {
         XCTAssertEqual(action, .duplicate(sourceThemeID: "custom-theme", name: "Custom Copy"))
     }
 
-    func testCatalogRetryRequiresTheSameByteExactTargetAndRevision() throws {
+    func testCatalogRetryRequiresTheSameByteExactTargetAndRevision() {
         let action = ThemeCatalogAction.delete(replacement: .inherit)
         let previous = ThemeCatalogOperation(
             operationID: "10000000-0000-4000-8000-000000000031",

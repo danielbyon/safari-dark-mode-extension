@@ -92,8 +92,8 @@ final class OfflineResolverTests: XCTestCase {
         _ = NSApplication.shared
         let sample = try OfflineSample(
             resolverBytes: ResolverFixtures.bundle(),
-            rendererScripts: try RendererFixtures.scripts(),
-            inlineStyleBridgeBytes: try RendererFixtures.inlineStyleBridge()
+            rendererScripts: RendererFixtures.scripts(),
+            inlineStyleBridgeBytes: RendererFixtures.inlineStyleBridge()
         )
         let vector = try XCTUnwrap(ResolverFixtures.vectors().first)
         let before = try await sample.evaluate(vector.input)

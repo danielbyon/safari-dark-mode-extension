@@ -1,4 +1,5 @@
 import caseFoldData from "../../Sources/PreferenceStore/Resources/unicode-case-fold-16.json" with { type: "json" };
+import graphemeData from "../../Sources/PreferenceStore/Resources/unicode-grapheme-16.json" with { type: "json" };
 
 export const MAX_THEME_NAME_GRAPHEMES = 64;
 const UNICODE_VERSION = "16.0.0";
@@ -7,10 +8,20 @@ if (caseFoldData.unicodeVersion !== UNICODE_VERSION) {
     throw new Error("The bundled Unicode case-fold table has the wrong version");
 }
 
+if (graphemeData.unicodeVersion !== UNICODE_VERSION) {
+    throw new Error("The bundled Unicode grapheme table has the wrong version");
+}
+
 const caseFoldMappings = new Map(
     Object.entries(caseFoldData.mappings).map(([codePoint, folded]) => [Number.parseInt(codePoint, 16), folded]),
 );
-const graphemeSegmenter = new Intl.Segmenter("und", { granularity: "grapheme" });
+
+type PropertyRange = { start: number; end: number; value: string };
+type CodePointRange = { start: number; end: number };
+
+const graphemeBreakRanges: PropertyRange[] = graphemeData.graphemeBreakRanges;
+const extendedPictographicRanges: CodePointRange[] = graphemeData.extendedPictographicRanges;
+const indicConjunctBreakRanges: PropertyRange[] = graphemeData.indicConjunctBreakRanges;
 
 function isWhitespace(codePoint: number): boolean {
     return (
@@ -47,8 +58,114 @@ function trimUnicodeWhitespace(value: string): string {
     return scalars.slice(start, end).join("");
 }
 
-function graphemes(value: string): string[] {
-    return Array.from(graphemeSegmenter.segment(value), (segment) => segment.segment);
+function propertyValue(codePoint: number, ranges: readonly PropertyRange[]): string | undefined {
+    let lowerBound = 0;
+    let upperBound = ranges.length;
+    while (lowerBound < upperBound) {
+        const middle = Math.floor((lowerBound + upperBound) / 2);
+        const range = ranges[middle];
+        if (codePoint < range.start) upperBound = middle;
+        else if (codePoint > range.end) lowerBound = middle + 1;
+        else return range.value;
+    }
+    return undefined;
+}
+
+function contains(codePoint: number, ranges: readonly CodePointRange[]): boolean {
+    let lowerBound = 0;
+    let upperBound = ranges.length;
+    while (lowerBound < upperBound) {
+        const middle = Math.floor((lowerBound + upperBound) / 2);
+        const range = ranges[middle];
+        if (codePoint < range.start) upperBound = middle;
+        else if (codePoint > range.end) lowerBound = middle + 1;
+        else return true;
+    }
+    return false;
+}
+
+function graphemeBreak(value: string): string {
+    return propertyValue(scalarCodePoint(value), graphemeBreakRanges) ?? "Other";
+}
+
+function indicConjunctBreak(value: string): string | undefined {
+    return propertyValue(scalarCodePoint(value), indicConjunctBreakRanges);
+}
+
+function joinsIndicConjunct(scalars: string[], boundary: number): boolean {
+    let cursor = boundary - 1;
+    let hasLinker = false;
+    while (cursor >= 0) {
+        const property = indicConjunctBreak(scalars[cursor]);
+        if (property === "Extend") cursor -= 1;
+        else if (property === "Linker") {
+            hasLinker = true;
+            cursor -= 1;
+        } else if (property === "Consonant") return hasLinker;
+        else return false;
+    }
+    return false;
+}
+
+function followsExtendedPictographic(scalars: string[], boundary: number): boolean {
+    let cursor = boundary - 1;
+    while (cursor >= 0 && graphemeBreak(scalars[cursor]) === "Extend") cursor -= 1;
+    return cursor >= 0 && contains(scalarCodePoint(scalars[cursor]), extendedPictographicRanges);
+}
+
+function precedingRegionalIndicatorCount(scalars: string[], boundary: number): number {
+    let cursor = boundary - 1;
+    let count = 0;
+    while (cursor >= 0 && graphemeBreak(scalars[cursor]) === "Regional_Indicator") {
+        count += 1;
+        cursor -= 1;
+    }
+    return count;
+}
+
+function shouldBreak(scalars: string[], boundary: number): boolean {
+    const previous = graphemeBreak(scalars[boundary - 1]);
+    const current = graphemeBreak(scalars[boundary]);
+    if (previous === "CR" && current === "LF") return false;
+    if (["Control", "CR", "LF"].includes(previous) || ["Control", "CR", "LF"].includes(current)) return true;
+    if (previous === "L" && ["L", "V", "LV", "LVT"].includes(current)) return false;
+    if (["LV", "V"].includes(previous) && ["V", "T"].includes(current)) return false;
+    if (["LVT", "T"].includes(previous) && current === "T") return false;
+    if (["Extend", "ZWJ"].includes(current)) return false;
+    if (current === "SpacingMark") return false;
+    if (previous === "Prepend") return false;
+    if (indicConjunctBreak(scalars[boundary]) === "Consonant" && joinsIndicConjunct(scalars, boundary)) return false;
+    if (
+        contains(scalarCodePoint(scalars[boundary]), extendedPictographicRanges) &&
+        previous === "ZWJ" &&
+        followsExtendedPictographic(scalars, boundary - 1)
+    ) {
+        return false;
+    }
+    if (
+        previous === "Regional_Indicator" &&
+        current === "Regional_Indicator" &&
+        precedingRegionalIndicatorCount(scalars, boundary) % 2 === 1
+    ) {
+        return false;
+    }
+    return true;
+}
+
+/** Applies Unicode 16.0 extended grapheme boundaries to theme names. */
+export function themeNameGraphemes(value: string): string[] {
+    const scalars = Array.from(value);
+    if (scalars.length === 0) return [];
+
+    const clusters: string[] = [];
+    let clusterStart = 0;
+    for (let boundary = 1; boundary <= scalars.length; boundary += 1) {
+        if (boundary === scalars.length || shouldBreak(scalars, boundary)) {
+            clusters.push(scalars.slice(clusterStart, boundary).join(""));
+            clusterStart = boundary;
+        }
+    }
+    return clusters;
 }
 
 export function normalizeThemeName(input: string): string | null {
@@ -56,7 +173,7 @@ export function normalizeThemeName(input: string): string | null {
     if (
         normalized.length === 0 ||
         Array.from(normalized).some((scalar) => isControl(scalarCodePoint(scalar))) ||
-        graphemes(normalized).length > MAX_THEME_NAME_GRAPHEMES
+        themeNameGraphemes(normalized).length > MAX_THEME_NAME_GRAPHEMES
     ) {
         return null;
     }
@@ -76,7 +193,7 @@ export function legacyThemeDisplayName(themeID: string): string {
     const safe = Array.from(themeID, (scalar) => {
         return isControl(scalarCodePoint(scalar)) ? " " : scalar;
     }).join("");
-    const bounded = graphemes(trimUnicodeWhitespace(safe)).slice(0, MAX_THEME_NAME_GRAPHEMES).join("");
+    const bounded = themeNameGraphemes(trimUnicodeWhitespace(safe)).slice(0, MAX_THEME_NAME_GRAPHEMES).join("");
     return normalizeThemeName(bounded) ?? "Custom Theme";
 }
 
@@ -85,8 +202,8 @@ export function copyThemeName(sourceName: string, occupiedNames: string[]): stri
     const occupied = new Set(occupiedNames.map(themeNameComparisonKey));
     for (let suffixNumber = 1; ; suffixNumber += 1) {
         const suffix = suffixNumber === 1 ? " Copy" : ` Copy ${suffixNumber}`;
-        const prefixLength = Math.max(0, MAX_THEME_NAME_GRAPHEMES - graphemes(suffix).length);
-        const prefix = trimUnicodeWhitespace(graphemes(source).slice(0, prefixLength).join(""));
+        const prefixLength = Math.max(0, MAX_THEME_NAME_GRAPHEMES - themeNameGraphemes(suffix).length);
+        const prefix = trimUnicodeWhitespace(themeNameGraphemes(source).slice(0, prefixLength).join(""));
         const candidate = normalizeThemeName(prefix + suffix) ?? suffix.trim();
         const key = themeNameComparisonKey(candidate);
         if (!occupied.has(key)) return candidate;

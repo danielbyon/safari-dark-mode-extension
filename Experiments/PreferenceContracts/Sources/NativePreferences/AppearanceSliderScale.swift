@@ -13,12 +13,18 @@ struct AppearanceSliderScale: Equatable {
 
     static func scale(for field: String) -> Self? {
         switch field {
-        case "brightness": .brightness
-        case "contrast": .contrast
-        case "saturation": .saturation
-        case "warmth": .warmth
-        case "imageDimming": .imageDimming
-        default: nil
+        case "brightness":
+            .brightness
+        case "contrast":
+            .contrast
+        case "saturation":
+            .saturation
+        case "warmth":
+            .warmth
+        case "imageDimming":
+            .imageDimming
+        default:
+            nil
         }
     }
 }

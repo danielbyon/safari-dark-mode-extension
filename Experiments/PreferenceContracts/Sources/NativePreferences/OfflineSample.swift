@@ -36,6 +36,7 @@ final class OfflineSample: NSObject, ObservableObject, WKNavigationDelegate {
         guard rendererScripts.allSatisfy({ !$0.isEmpty && String(data: $0, encoding: .utf8) != nil }) else {
             throw Failure.invalidBundle
         }
+
         if let inlineStyleBridgeBytes,
            inlineStyleBridgeBytes.isEmpty || String(data: inlineStyleBridgeBytes, encoding: .utf8) == nil {
             throw Failure.invalidBundle
@@ -59,6 +60,7 @@ final class OfflineSample: NSObject, ObservableObject, WKNavigationDelegate {
             guard let rendererSource = String(data: rendererScript, encoding: .utf8) else {
                 throw Failure.invalidBundle
             }
+
             configuration.userContentController.addUserScript(
                 WKUserScript(source: rendererSource, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: world)
             )
@@ -117,7 +119,10 @@ final class OfflineSample: NSObject, ObservableObject, WKNavigationDelegate {
 
     /// Applies one resolved appearance to the local sample and reports contrast and CSS rejections.
     func display(title: String, appearance: SampleAppearance) async throws -> SampleRenderReport {
-        guard hasRenderer else { throw Failure.unavailable }
+        guard hasRenderer else {
+            throw Failure.unavailable
+        }
+
         try await prepare()
         try Task.checkCancellation()
         let projection = appearance.rendererProjection()
@@ -217,7 +222,10 @@ final class OfflineSample: NSObject, ObservableObject, WKNavigationDelegate {
                 "title": title,
                 "appearance": [
                     "mode": projection.string("mode", fallback: "adaptive"),
-                    "background": projection.renderedString("background", fallback: projection.string("background", fallback: "#202124")),
+                    "background": projection.renderedString(
+                        "background",
+                        fallback: projection.string("background", fallback: "#202124")
+                    ),
                     "text": projection.renderedString("text", fallback: projection.string("text", fallback: "#e8eaed")),
                     "link": projection.renderedString("link", fallback: projection.string("link", fallback: "#90bfff")),
                     "brightness": projection.number("brightness", fallback: 100),
@@ -235,8 +243,13 @@ final class OfflineSample: NSObject, ObservableObject, WKNavigationDelegate {
             var unsupportedTransformFields: Set<String>?
         }
         let report = try JSONDecoder().decode(DisplayResult.self, from: Data(result.utf8))
-        if report.error == "renderer-unavailable" { throw Failure.unavailable }
-        guard report.error == nil else { throw SampleContractError.invalidAppearance }
+        if report.error == "renderer-unavailable" {
+            throw Failure.unavailable
+        }
+        guard report.error == nil else {
+            throw SampleContractError.invalidAppearance
+        }
+
         return SampleRenderReport(
             contrastRatio: report.contrastRatio,
             unsupportedTransformFields: report.unsupportedTransformFields ?? []

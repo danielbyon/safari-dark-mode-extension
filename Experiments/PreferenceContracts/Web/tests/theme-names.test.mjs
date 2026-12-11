@@ -1,11 +1,49 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
     copyThemeName,
     normalizeThemeName,
     resolveThemeDisplayNames,
+    themeNameGraphemes,
     themeNameComparisonKey,
 } from "../src/theme-names.ts";
+
+test("pins extended grapheme counting to Unicode 16", () => {
+    const postUnicode16Sequence = `a${String.fromCodePoint(0x1acf)}b`;
+
+    assert.equal(themeNameGraphemes(postUnicode16Sequence).length, 3);
+    assert.equal(normalizeThemeName(postUnicode16Sequence.repeat(22)), null);
+
+    const copy = copyThemeName(postUnicode16Sequence.repeat(21), []);
+    assert.equal(themeNameGraphemes(copy).length, 64);
+});
+
+test("matches Unicode 16 extended grapheme break conformance data", () => {
+    const fixtureURL = new URL("../../Tests/PreferenceStoreTests/Fixtures/GraphemeBreakTest-16.txt", import.meta.url);
+    const fixture = readFileSync(fixtureURL, "utf8");
+
+    for (const [lineNumber, rawLine] of fixture.split(/\r?\n/).entries()) {
+        const tokens = rawLine.split("#", 1)[0].trim().split(/\s+/).filter(Boolean);
+        if (tokens.length === 0) continue;
+
+        const expectedClusters = [];
+        let current = "";
+        for (const token of tokens) {
+            if (token === "÷") {
+                if (current.length > 0) {
+                    expectedClusters.push(current);
+                    current = "";
+                }
+            } else if (token !== "×") {
+                current += String.fromCodePoint(Number.parseInt(token, 16));
+            }
+        }
+        if (current.length > 0) expectedClusters.push(current);
+
+        assert.deepEqual(themeNameGraphemes(expectedClusters.join("")), expectedClusters, `Unicode 16 test line ${lineNumber + 1}`);
+    }
+});
 
 test("normalizes Unicode whitespace and counts extended grapheme clusters", () => {
     assert.equal(normalizeThemeName("\u00a0 Cafe\u0301 \u2003"), "Café");

@@ -25,10 +25,10 @@ struct SampleAppearance: Equatable {
         fields: [String: PreferenceValue],
         sources: [String: PreferenceScope],
         colorSources: [String: PreferenceScope],
-        renderedFields: [String: PreferenceValue] = [:],
         unsupportedColorFields: Set<String>,
         unsupportedTransformFields: Set<String> = [],
-        contrastRatio: Double? = nil
+        contrastRatio: Double? = nil,
+        renderedFields: [String: PreferenceValue] = [:]
     ) {
         self.fields = fields
         self.sources = sources
@@ -40,22 +40,34 @@ struct SampleAppearance: Equatable {
     }
 
     func string(_ field: String, fallback: String = "") -> String {
-        guard case let .string(value) = fields[field] else { return fallback }
+        guard case let .string(value) = fields[field] else {
+            return fallback
+        }
+
         return value
     }
 
     func number(_ field: String, fallback: Double) -> Double {
-        guard case let .number(value) = fields[field] else { return fallback }
+        guard case let .number(value) = fields[field] else {
+            return fallback
+        }
+
         return value
     }
 
     func renderedString(_ field: String, fallback: String = "") -> String {
-        guard case let .string(value) = renderedFields[field] else { return fallback }
+        guard case let .string(value) = renderedFields[field] else {
+            return fallback
+        }
+
         return value
     }
 
     func renderedNumber(_ field: String, fallback: Double) -> Double {
-        guard case let .number(value) = renderedFields[field] else { return fallback }
+        guard case let .number(value) = renderedFields[field] else {
+            return fallback
+        }
+
         return value
     }
 
@@ -76,6 +88,7 @@ struct SampleAppearance: Equatable {
                   !scale.range.contains(value) else {
                 continue
             }
+
             projectedUnsupportedTransforms.insert(field)
             if renderedFields[field] == nil {
                 projectedFields[field] = .number(scale.neutral)
@@ -85,15 +98,18 @@ struct SampleAppearance: Equatable {
             fields: projectedFields,
             sources: sources,
             colorSources: colorSources,
-            renderedFields: renderedFields,
             unsupportedColorFields: unsupportedColorFields,
-            unsupportedTransformFields: projectedUnsupportedTransforms
+            unsupportedTransformFields: projectedUnsupportedTransforms,
+            renderedFields: renderedFields
         )
     }
 
     /// Keeps controls on the latest draft values while WebKit resolves the next preview.
     func applyingDraft(_ draft: PreferenceEditor.Draft?) -> Self {
-        guard let draft else { return self }
+        guard let draft else {
+            return self
+        }
+
         var updatedFields = fields
         var updatedSources = sources
         var updatedColorSources = colorSources
@@ -102,14 +118,19 @@ struct SampleAppearance: Equatable {
         var updatedUnsupportedTransforms = unsupportedTransformFields
         for (editableField, value) in draft.fields {
             let field = editableField.rawValue
-            if case .null = value { continue }
+            if case .null = value {
+                continue
+            }
             updatedFields[field] = value
             updatedSources[field] = draft.target.scope
             updatedRenderedFields.removeValue(forKey: field)
             if let scale = AppearanceSliderScale.scale(for: field),
                case let .number(number) = value {
-                if scale.range.contains(number) { updatedUnsupportedTransforms.remove(field) }
-                else { updatedUnsupportedTransforms.insert(field) }
+                if scale.range.contains(number) {
+                    updatedUnsupportedTransforms.remove(field)
+                } else {
+                    updatedUnsupportedTransforms.insert(field)
+                }
             }
             if ["background", "text", "link"].contains(field) {
                 updatedColorSources[field] = draft.target.scope
@@ -120,15 +141,23 @@ struct SampleAppearance: Equatable {
             fields: updatedFields,
             sources: updatedSources,
             colorSources: updatedColorSources,
-            renderedFields: updatedRenderedFields,
             unsupportedColorFields: updatedUnsupportedColors,
-            unsupportedTransformFields: updatedUnsupportedTransforms
+            unsupportedTransformFields: updatedUnsupportedTransforms,
+            renderedFields: updatedRenderedFields
         )
     }
 
     var catalogFields: [String: PreferenceValue] {
-        let themeFields: Set<String> = [
-            "mode", "background", "text", "link", "brightness", "contrast", "saturation", "warmth", "imageDimming",
+        let themeFields: Set = [
+            "mode",
+            "background",
+            "text",
+            "link",
+            "brightness",
+            "contrast",
+            "saturation",
+            "warmth",
+            "imageDimming",
         ]
         return fields.filter { themeFields.contains($0.key) }
     }
@@ -138,10 +167,10 @@ struct SampleAppearance: Equatable {
             fields: fields,
             sources: sources,
             colorSources: colorSources,
-            renderedFields: renderedFields,
             unsupportedColorFields: unsupportedColorFields,
             unsupportedTransformFields: unsupportedTransformFields.union(report.unsupportedTransformFields),
-            contrastRatio: report.contrastRatio
+            contrastRatio: report.contrastRatio,
+            renderedFields: renderedFields
         )
     }
 }
@@ -160,18 +189,18 @@ struct SampleSettings: Equatable, Sendable {
 
     static func read(database: URL, scopes: [PreferenceScope]) throws -> Self {
         let store = try PreferenceStore.open(at: database)
-        for _ in 0..<2 {
-            let catalog = try store.readThemeCatalog()
+        for _ in 0 ..< 2 {
+            let catalogSnapshot = try store.readThemeCatalog()
             var requestedScopes = scopes
-            for theme in catalog.themes where !theme.isDeleted {
+            for theme in catalogSnapshot.themes where !theme.isDeleted {
                 let scope = try PreferenceScope(kind: .theme, themeID: theme.themeID)
                 if !requestedScopes.contains(scope) {
                     requestedScopes.append(scope)
                 }
             }
             let snapshot = try store.read(scopes: requestedScopes)
-            if snapshot.revision == catalog.revision {
-                return Self(revision: snapshot.revision, rows: snapshot.rows, catalog: catalog)
+            if snapshot.revision == catalogSnapshot.revision {
+                return Self(revision: snapshot.revision, rows: snapshot.rows, catalog: catalogSnapshot)
             }
         }
         throw SampleContractError.inconsistentRead
@@ -204,9 +233,9 @@ struct SampleCatalogWrite: Equatable, Sendable {
         scopes: [PreferenceScope]
     ) throws -> Self {
         let store = try PreferenceStore.open(at: database)
-        let receipt = try store.applyThemeCatalog(operation)
-        let settings = try SampleSettings.read(database: database, scopes: scopes)
-        return Self(receipt: receipt, settings: settings)
+        let appliedReceipt = try store.applyThemeCatalog(operation)
+        let updatedSettings = try SampleSettings.read(database: database, scopes: scopes)
+        return Self(receipt: appliedReceipt, settings: updatedSettings)
     }
 }
 
@@ -217,7 +246,11 @@ extension OfflineSample {
     }
 
     /// Resolves one coherent snapshot, then asks WebKit which CSS colors it accepts for rendering.
-    func appearance(address: String, saved: SampleSettings, draft: PreferenceEditor.Draft?) async throws -> SampleAppearance {
+    func appearance(
+        address: String,
+        saved: SampleSettings,
+        draft: PreferenceEditor.Draft?
+    ) async throws -> SampleAppearance {
         struct Record: Encodable {
             var scope: PreferenceScope
             var fields: [String: PreferenceValue]
@@ -260,7 +293,7 @@ extension OfflineSample {
             switch theme.replacement {
             case let .replace(with: themeID)?:
                 replacements[theme.themeID] = themeID
-            case .inherit?:
+            case .some(.inherit):
                 replacements.updateValue(nil, forKey: theme.themeID)
             case nil:
                 break
@@ -282,12 +315,16 @@ extension OfflineSample {
         var unsupportedColors = Set<String>()
         for field in ["background", "text", "link"] {
             let candidates = result.colorCandidates[field] ?? []
-            guard let index = try await firstAcceptedCSSColor(in: candidates.map(\.value)), candidates.indices.contains(index) else {
+            guard let index = try await firstAcceptedCSSColor(in: candidates.map(\.value)),
+                  candidates.indices.contains(index) else {
                 throw SampleContractError.invalidAppearance
             }
+
             renderedFields[field] = .string(candidates[index].value)
             colorSources[field] = candidates[index].source
-            if index > 0 { unsupportedColors.insert(field) }
+            if index > 0 {
+                unsupportedColors.insert(field)
+            }
         }
         var unsupportedTransforms = Set<String>()
         for field in ["brightness", "contrast", "saturation", "warmth", "imageDimming"] {
@@ -296,17 +333,20 @@ extension OfflineSample {
                   let index = candidates.firstIndex(where: { scale.range.contains($0.value) }) else {
                 throw SampleContractError.invalidAppearance
             }
+
             renderedFields[field] = .number(candidates[index].value)
-            if index > 0 { unsupportedTransforms.insert(field) }
+            if index > 0 {
+                unsupportedTransforms.insert(field)
+            }
         }
 
         return SampleAppearance(
             fields: fields,
             sources: result.sources,
             colorSources: colorSources,
-            renderedFields: renderedFields,
             unsupportedColorFields: unsupportedColors,
-            unsupportedTransformFields: unsupportedTransforms
+            unsupportedTransformFields: unsupportedTransforms,
+            renderedFields: renderedFields
         )
     }
 

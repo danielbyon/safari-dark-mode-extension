@@ -2,17 +2,21 @@ import Foundation
 
 /// The destination for saved references when a custom theme is retired.
 public enum ThemeCatalogReplacement: Equatable, Sendable, Codable {
+    /// Routes saved references to the theme with this ID.
     case replace(with: String)
+
+    /// Lets saved references use their inherited theme selection.
     case inherit
 
     private enum CodingKeys: String, CodingKey, CaseIterable { case kind, themeID }
 
+    /// Creates a replacement policy from its encoded representation.
     public init(from decoder: any Decoder) throws {
         try requireCatalogMembers(Set(CodingKeys.allCases.map(\.rawValue)), in: decoder)
         let values = try decoder.container(keyedBy: CodingKeys.self)
         switch try values.decode(String.self, forKey: .kind) {
         case "replace":
-            self = .replace(with: try values.decode(String.self, forKey: .themeID))
+            self = try .replace(with: values.decode(String.self, forKey: .themeID))
         case "inherit":
             guard try values.decodeNil(forKey: .themeID) else {
                 throw DecodingError.dataCorruptedError(
@@ -21,6 +25,7 @@ public enum ThemeCatalogReplacement: Equatable, Sendable, Codable {
                     debugDescription: "Inheritance has no replacement theme"
                 )
             }
+
             self = .inherit
         default:
             throw DecodingError.dataCorruptedError(
@@ -31,6 +36,7 @@ public enum ThemeCatalogReplacement: Equatable, Sendable, Codable {
         }
     }
 
+    /// Encodes the replacement policy with its tagged representation.
     public func encode(to encoder: any Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
         switch self {
@@ -46,24 +52,40 @@ public enum ThemeCatalogReplacement: Equatable, Sendable, Codable {
 
 /// One catalog decision. Appearance fields remain ordinary version-one preference edits.
 public enum ThemeCatalogAction: Equatable, Sendable, Codable {
+    /// Creates a custom theme with the supplied name and appearance values.
     case create(name: String, appearance: [String: PreferenceValue])
+
+    /// Creates a copy of the source theme with the supplied name.
     case duplicate(sourceThemeID: String, name: String)
+
+    /// Changes the target theme's requested name.
     case rename(name: String)
+
+    /// Retires the target theme and applies a policy to its saved references.
     case delete(replacement: ThemeCatalogReplacement)
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
-        case kind, name, appearance, sourceThemeID, replacement
+        case kind
+        case name
+        case appearance
+        case sourceThemeID
+        case replacement
     }
 
+    /// Creates an action from its tagged representation.
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         let kind = try values.decode(String.self, forKey: .kind)
         let required: Set<String>
         switch kind {
-        case "create": required = ["kind", "name", "appearance"]
-        case "duplicate": required = ["kind", "sourceThemeID", "name"]
-        case "rename": required = ["kind", "name"]
-        case "delete": required = ["kind", "replacement"]
+        case "create":
+            required = ["kind", "name", "appearance"]
+        case "duplicate":
+            required = ["kind", "sourceThemeID", "name"]
+        case "rename":
+            required = ["kind", "name"]
+        case "delete":
+            required = ["kind", "replacement"]
         default:
             throw DecodingError.dataCorruptedError(
                 forKey: .kind,
@@ -75,24 +97,25 @@ public enum ThemeCatalogAction: Equatable, Sendable, Codable {
 
         switch kind {
         case "create":
-            self = .create(
-                name: try values.decode(String.self, forKey: .name),
-                appearance: try values.decode([String: PreferenceValue].self, forKey: .appearance)
+            self = try .create(
+                name: values.decode(String.self, forKey: .name),
+                appearance: values.decode([String: PreferenceValue].self, forKey: .appearance)
             )
         case "duplicate":
-            self = .duplicate(
-                sourceThemeID: try values.decode(String.self, forKey: .sourceThemeID),
-                name: try values.decode(String.self, forKey: .name)
+            self = try .duplicate(
+                sourceThemeID: values.decode(String.self, forKey: .sourceThemeID),
+                name: values.decode(String.self, forKey: .name)
             )
         case "rename":
-            self = .rename(name: try values.decode(String.self, forKey: .name))
+            self = try .rename(name: values.decode(String.self, forKey: .name))
         case "delete":
-            self = .delete(replacement: try values.decode(ThemeCatalogReplacement.self, forKey: .replacement))
+            self = try .delete(replacement: values.decode(ThemeCatalogReplacement.self, forKey: .replacement))
         default:
             preconditionFailure("The action kind was checked above")
         }
     }
 
+    /// Encodes the action with its tagged representation.
     public func encode(to encoder: any Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
         switch self {
@@ -116,18 +139,28 @@ public enum ThemeCatalogAction: Equatable, Sendable, Codable {
 
 /// A separately versioned catalog request with an idempotent operation identifier.
 public struct ThemeCatalogOperation: Equatable, Sendable, Codable {
+    /// Wire format version for this operation.
     public let version: Int
+
+    /// Stable identifier used to deduplicate retries of this operation.
     public let operationID: String
+
+    /// Catalog revision from which the operation was created.
     public let baseRevision: Int
+
+    /// Stable ID of the theme this operation creates or changes.
     public let themeID: String
+
+    /// Lifecycle change carried by this operation.
     public let action: ThemeCatalogAction
 
+    /// Creates a versioned catalog operation.
     public init(
-        version: Int = 1,
         operationID: String,
         baseRevision: Int,
         themeID: String,
-        action: ThemeCatalogAction
+        action: ThemeCatalogAction,
+        version: Int = 1
     ) {
         self.version = version
         self.operationID = operationID
@@ -136,8 +169,27 @@ public struct ThemeCatalogOperation: Equatable, Sendable, Codable {
         self.action = action
     }
 
-    private enum CodingKeys: String, CodingKey, CaseIterable { case version, operationID, baseRevision, themeID, action }
+    /// Creates a catalog operation with an explicitly supplied wire version.
+    public init(
+        version: Int,
+        operationID: String,
+        baseRevision: Int,
+        themeID: String,
+        action: ThemeCatalogAction
+    ) {
+        self.init(
+            operationID: operationID,
+            baseRevision: baseRevision,
+            themeID: themeID,
+            action: action,
+            version: version
+        )
+    }
 
+    private enum CodingKeys: String, CodingKey,
+        CaseIterable { case version, operationID, baseRevision, themeID, action }
+
+    /// Creates an operation from its encoded representation.
     public init(from decoder: any Decoder) throws {
         try requireCatalogMembers(Set(CodingKeys.allCases.map(\.rawValue)), in: decoder)
         let values = try decoder.container(keyedBy: CodingKeys.self)
@@ -151,10 +203,16 @@ public struct ThemeCatalogOperation: Equatable, Sendable, Codable {
 
 /// The result recorded for one accepted catalog operation.
 public struct ThemeCatalogReceipt: Equatable, Sendable, Codable {
+    /// Operation ID acknowledged by the catalog store.
     public let operationID: String
+
+    /// Catalog revision after the operation was applied.
     public let revision: Int
+
+    /// Stable ID assigned to or changed by the operation.
     public let themeID: String
 
+    /// Creates the receipt returned after a catalog operation is applied.
     public init(operationID: String, revision: Int, themeID: String) {
         self.operationID = operationID
         self.revision = revision
@@ -164,12 +222,22 @@ public struct ThemeCatalogReceipt: Equatable, Sendable, Codable {
 
 /// One retained catalog identity, including the replacement used by stale references.
 public struct ThemeCatalogEntry: Equatable, Sendable, Codable {
+    /// Stable ID used by saved references to this theme.
     public let themeID: String
+
+    /// Name submitted before deterministic collision resolution.
     public let requestedName: String
+
+    /// Unique name displayed in the catalog.
     public let displayName: String
+
+    /// Whether the theme has been retired.
     public let isDeleted: Bool
+
+    /// Policy applied to saved references when the theme is retired.
     public let replacement: ThemeCatalogReplacement?
 
+    /// Creates an entry describing a theme's catalog state.
     public init(
         themeID: String,
         requestedName: String,
@@ -187,9 +255,13 @@ public struct ThemeCatalogEntry: Equatable, Sendable, Codable {
 
 /// A catalog read at one store revision.
 public struct ThemeCatalogSnapshot: Equatable, Sendable, Codable {
+    /// Catalog revision represented by this snapshot.
     public let revision: Int
+
+    /// Theme entries available at this revision.
     public let themes: [ThemeCatalogEntry]
 
+    /// Creates a snapshot from its revision and theme entries.
     public init(revision: Int, themes: [ThemeCatalogEntry]) {
         self.revision = revision
         self.themes = themes
@@ -240,7 +312,15 @@ func requireCatalogMembers(_ expected: Set<String>, in decoder: any Decoder) thr
 
 private struct CatalogWireKey: CodingKey {
     let stringValue: String
-    var intValue: Int? { nil }
-    init?(stringValue: String) { self.stringValue = stringValue }
-    init?(intValue: Int) { nil }
+    var intValue: Int? {
+        nil
+    }
+
+    init?(stringValue: String) {
+        self.stringValue = stringValue
+    }
+
+    init?(intValue _: Int) {
+        nil
+    }
 }

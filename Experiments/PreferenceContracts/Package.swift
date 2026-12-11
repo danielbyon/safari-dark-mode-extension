@@ -15,7 +15,11 @@ let package = Package(
 .package(url: "https://github.com/pointfreeco/swift-snapshot-testing", from: "1.18.0")
     ],
     targets: [
-        .target(name: "PreferenceStore", resources: [.process("Resources/unicode-case-fold-16.json")]),
+        .target(name: "PreferenceStore", resources: [
+            .process("Resources/unicode-case-fold-16.json"),
+            .process("Resources/unicode-grapheme-16.json"),
+            .process("Resources/UNICODE-LICENSE.txt"),
+        ]),
         .target(name: "PreferenceSyncStudy", dependencies: ["PreferenceStore"]),
         .target(name: "BridgeControls", dependencies: ["PreferenceStore"]),
         .testTarget(name: "BridgeControlsTests", dependencies: ["BridgeControls", "PreferenceStore"]),
@@ -35,7 +39,9 @@ exclude: ["README.md"]
             "PreferenceStore",
             .product(name: "ComposableArchitecture", package: "swift-composable-architecture")
         ]),
-        .testTarget(name: "PreferenceStoreTests", dependencies: ["PreferenceStore", "PreferenceWriter"]),
+        .testTarget(name: "PreferenceStoreTests", dependencies: ["PreferenceStore", "PreferenceWriter"], resources: [
+            .copy("Fixtures/GraphemeBreakTest-16.txt"),
+        ]),
         .testTarget(name: "PreferenceSyncStudyTests", dependencies: [
             "PreferenceSyncStudy", "PreferenceStore", "PreferenceSyncWriter"
         ]),

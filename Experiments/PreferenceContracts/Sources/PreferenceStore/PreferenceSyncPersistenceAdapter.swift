@@ -122,7 +122,11 @@ package struct PreferenceSyncStudyOutboxEntry: Equatable, Codable, Sendable {
     package let operation: PreferenceOperation
     package let themeIncarnation: String?
 
-    package init(identity: PreferenceSyncStudyIdentity, operation: PreferenceOperation, themeIncarnation: String? = nil) {
+    package init(
+        identity: PreferenceSyncStudyIdentity,
+        operation: PreferenceOperation,
+        themeIncarnation: String? = nil
+    ) {
         self.identity = identity
         self.operation = operation
         self.themeIncarnation = themeIncarnation
@@ -191,7 +195,8 @@ package struct PreferenceSyncPersistenceSnapshot: Equatable, Sendable {
         outbox.filter { $0.identity == identity }
     }
 
-    package func pendingCatalogOutbox(for identity: PreferenceSyncStudyIdentity) -> [PreferenceSyncStudyCatalogOutboxEntry] {
+    package func pendingCatalogOutbox(for identity: PreferenceSyncStudyIdentity)
+        -> [PreferenceSyncStudyCatalogOutboxEntry] {
         catalogOutbox.filter { $0.identity == identity }
     }
 }

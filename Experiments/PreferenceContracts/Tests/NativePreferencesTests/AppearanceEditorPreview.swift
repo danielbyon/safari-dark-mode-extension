@@ -4,31 +4,41 @@ import SwiftUI
 
 @MainActor
 private struct AppearanceEditorPreview: View {
-    @State private var database: SampleDatabase?
-    @State private var editor: PreferenceSampleView?
-    @State private var failure: String?
+    @State
+    private var database: SampleDatabase?
+    @State
+    private var editor: PreferenceSampleView?
+    @State
+    private var failure: String?
 
     var body: some View {
         Group {
             if let editor {
                 editor
             } else if let failure {
-                ContentUnavailableView("Appearance preview unavailable", systemImage: "exclamationmark.triangle", description: Text(failure))
+                ContentUnavailableView(
+                    "Appearance preview unavailable",
+                    systemImage: "exclamationmark.triangle",
+                    description: Text(failure)
+                )
             } else {
                 ProgressView("Opening appearance editor")
             }
         }
         .task {
-            guard editor == nil, failure == nil else { return }
+            guard editor == nil, failure == nil else {
+                return
+            }
+
             do {
-                let database = try SampleDatabase()
-                self.database = database
+                let sampleDatabase = try SampleDatabase()
+                self.database = sampleDatabase
                 editor = try await PreferenceSampleView.open(
                     address: "https://example.com/docs",
-                    database: database.url,
+                    database: sampleDatabase.url,
                     resolverBytes: ResolverFixtures.bundle(),
-                    rendererScripts: try RendererFixtures.scripts(),
-                    inlineStyleBridgeBytes: try RendererFixtures.inlineStyleBridge()
+                    rendererScripts: RendererFixtures.scripts(),
+                    inlineStyleBridgeBytes: RendererFixtures.inlineStyleBridge()
                 )
             } catch {
                 failure = String(describing: error)

@@ -14,8 +14,8 @@ final class NativeSampleIntegrationTests: XCTestCase {
                 address: "https://www.example.com/docs",
                 database: database.url,
                 resolverBytes: ResolverFixtures.bundle(),
-                rendererScripts: try RendererFixtures.scripts(),
-                inlineStyleBridgeBytes: try RendererFixtures.inlineStyleBridge()
+                rendererScripts: RendererFixtures.scripts(),
+                inlineStyleBridgeBytes: RendererFixtures.inlineStyleBridge()
             )
         }
     }
@@ -25,7 +25,9 @@ final class NativeSampleIntegrationTests: XCTestCase {
         let deadline = clock.now.advanced(by: .seconds(5))
         while clock.now < deadline {
             host.layoutSubtreeIfNeeded()
-            if view.sample.webView.isDescendant(of: host) { return true }
+            if view.sample.webView.isDescendant(of: host) {
+                return true
+            }
             try await Task.sleep(for: .milliseconds(10))
         }
         host.layoutSubtreeIfNeeded()

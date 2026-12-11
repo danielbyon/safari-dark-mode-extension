@@ -5,6 +5,7 @@ import WebKit
 
 /// Edits scoped appearance values and previews them on a local page.
 @MainActor
+@preconcurrency
 public struct PreferenceSampleView: View {
     let store: StoreOf<PreferenceEditor>
     @ObservedObject
@@ -53,6 +54,7 @@ public struct PreferenceSampleView: View {
         return Self(store: editor, sample: article, address: address, database: database, scopes: previewScopes)
     }
 
+    /// Builds the sample interface for editing stored appearance preferences.
     public var body: some View {
         WithPerceptionTracking {
             let selection = store.selected
@@ -115,7 +117,9 @@ public struct PreferenceSampleView: View {
                 .frame(maxWidth: 680, alignment: .leading)
             }
             .task(id: input) {
-                guard let input else { return }
+                guard let input else {
+                    return
+                }
 
                 do {
                     let resolved = try await sample.appearance(address: address, saved: input.saved, draft: input.draft)
@@ -124,7 +128,10 @@ public struct PreferenceSampleView: View {
                     try Task.checkCancellation()
                     preview = PreviewResult(input: input, appearance: resolved.applying(report))
                 } catch {
-                    guard !Task.isCancelled else { return }
+                    guard !Task.isCancelled else {
+                        return
+                    }
+
                     preview = PreviewResult(input: input, appearance: nil)
                 }
             }
@@ -161,7 +168,6 @@ public struct PreferenceSampleView: View {
         return savedScopes + themeScopes
     }
 
-    @ViewBuilder
     private func appearanceControls(_ appearance: SampleAppearance) -> some View {
         GroupBox("Appearance") {
             VStack(alignment: .leading, spacing: 12) {
@@ -204,7 +210,11 @@ public struct PreferenceSampleView: View {
         }
     }
 
-    private func colorControl(_ title: String, field: PreferenceEditor.EditableField, appearance: SampleAppearance) -> some View {
+    private func colorControl(
+        _ title: String,
+        field: PreferenceEditor.EditableField,
+        appearance: SampleAppearance
+    ) -> some View {
         let fieldName = field.rawValue
         return VStack(alignment: .leading, spacing: 5) {
             HStack {
@@ -217,10 +227,13 @@ public struct PreferenceSampleView: View {
             Text("From \(sourceLabel(appearance, field: fieldName))")
                 .font(.caption)
             if appearance.unsupportedColorFields.contains(fieldName) {
-                Text("The saved \(title.lowercased()) color is not accepted by this renderer. The preview uses the next valid theme or built-in color; the saved value is unchanged.")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                    .accessibilityIdentifier("unsupported-\(fieldName)-warning")
+                Text(
+                    "The saved \(title.lowercased()) color is not accepted by this renderer. "
+                        + "The preview uses the next valid theme or built-in color; the saved value is unchanged."
+                )
+                .font(.caption)
+                .foregroundStyle(.orange)
+                .accessibilityIdentifier("unsupported-\(fieldName)-warning")
             }
         }
     }
@@ -251,7 +264,9 @@ public struct PreferenceSampleView: View {
             }
             .accessibilityLabel(title)
             .accessibilityValue("\(Int(raw)) percent")
-            .accessibilityHint("Allowed adjustment range: \(Int(scale.range.lowerBound)) to \(Int(scale.range.upperBound)) percent.")
+            .accessibilityHint(
+                "Allowed adjustment range: \(Int(scale.range.lowerBound)) to \(Int(scale.range.upperBound)) percent."
+            )
 
             HStack {
                 Text("\(Int(raw))% · From \(sourceLabel(appearance, field: fieldName))")
@@ -260,9 +275,11 @@ public struct PreferenceSampleView: View {
                 Button("Use Default \(title)") { store.send(.fieldEdited(field, .null)) }
             }
             if !scale.range.contains(raw) {
-                Text("Saved value \(raw.formatted())% is outside this control's range. It is preserved until you move the slider.")
-                    .font(.caption)
-                    .accessibilityIdentifier("out-of-range-\(fieldName)-warning")
+                Text(
+                    "Saved value \(raw.formatted())% is outside this control's range. It is preserved until you move the slider."
+                )
+                .font(.caption)
+                .accessibilityIdentifier("out-of-range-\(fieldName)-warning")
             }
             if appearance.unsupportedTransformFields.contains(fieldName) {
                 Text("The preview uses the next supported theme or built-in adjustment. The saved value is unchanged.")
@@ -279,9 +296,12 @@ public struct PreferenceSampleView: View {
             }
             if let ratio = appearance.contrastRatio {
                 if ratio < 4.5 {
-                    Text("Low contrast: the sample measures \(ratio.formatted(.number.precision(.fractionLength(1)))):1. Normal text needs 4.5:1 for WCAG AA.")
-                        .foregroundStyle(.orange)
-                        .accessibilityIdentifier("low-contrast-warning")
+                    Text(
+                        "Low contrast: the sample measures \(ratio.formatted(.number.precision(.fractionLength(1)))):1. "
+                            + "Normal text needs 4.5:1 for WCAG AA."
+                    )
+                    .foregroundStyle(.orange)
+                    .accessibilityIdentifier("low-contrast-warning")
                     Button("Preview readable colors here") { applyReadableColors() }
                 } else {
                     Text("Text and link contrast: \(ratio.formatted(.number.precision(.fractionLength(1)))):1.")
@@ -323,11 +343,16 @@ public struct PreferenceSampleView: View {
                     get: { catalogName },
                     set: { store.send(.catalogNameEdited($0)) }
                 ))
-                    .textFieldStyle(.roundedBorder)
-                    .accessibilityLabel("Theme name")
-                    .accessibilityHint("Names are trimmed, normalized to NFC, limited to 64 grapheme clusters, and unique under Unicode 16 case folding.")
-                Text("Copy suggestions append ‘Copy’ and a number when needed. The name is shortened by whole grapheme clusters to stay within 64.")
-                    .font(.caption)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityLabel("Theme name")
+                .accessibilityHint(
+                    "Names are trimmed, normalized to NFC, limited to 64 grapheme clusters, and unique under Unicode 16 case folding."
+                )
+                Text(
+                    "Copy suggestions append ‘Copy’ and a number when needed. "
+                        + "The name is shortened by whole grapheme clusters to stay within 64."
+                )
+                .font(.caption)
 
                 HStack {
                     Button("Create Theme") {
@@ -337,7 +362,8 @@ public struct PreferenceSampleView: View {
                         )
                         submitCatalog(action, targetThemeID: nil)
                     }
-                    .disabled(store.catalogName.isEmpty || store.catalogSubmission.isSaving || store.submission.isSaving)
+                    .disabled(store.catalogName.isEmpty || store.catalogSubmission.isSaving || store.submission
+                        .isSaving)
 
                     Button("Duplicate Current Theme") { duplicateTheme(selectedTheme) }
                         .disabled(appearance == nil || store.catalogSubmission.isSaving || store.submission.isSaving)
@@ -346,7 +372,8 @@ public struct PreferenceSampleView: View {
                         Button("Rename Current Theme") {
                             submitCatalog(.rename(name: store.catalogName), targetThemeID: selectedTheme)
                         }
-                        .disabled(store.catalogName.isEmpty || store.catalogSubmission.isSaving || store.submission.isSaving)
+                        .disabled(store.catalogName.isEmpty || store.catalogSubmission.isSaving || store.submission
+                            .isSaving)
                     }
                 }
 
@@ -357,24 +384,25 @@ public struct PreferenceSampleView: View {
 
                 if let selectedCustomTheme {
                     Picker("Replacement for saved references", selection: $replacementChoice) {
-                            Text("Inherit the broader theme").tag(Data("inherit".utf8))
-                            Text("Graphite").tag(Data("graphite".utf8))
-                            Text("Ocean").tag(Data("ocean".utf8))
-                            ForEach(activeThemes.filter {
-                                !PreferenceScope.themeIDsMatch($0.themeID, selectedCustomTheme.themeID)
-                            }.map { ThemeOption(entry: $0) }) { option in
-                                Text(option.entry.displayName).tag(option.id)
+                        Text("Inherit the broader theme").tag(Data("inherit".utf8))
+                        Text("Graphite").tag(Data("graphite".utf8))
+                        Text("Ocean").tag(Data("ocean".utf8))
+                        ForEach(activeThemes.filter {
+                            !PreferenceScope.themeIDsMatch($0.themeID, selectedCustomTheme.themeID)
+                        }
+                        .map { ThemeOption(entry: $0) }) { option in
+                            Text(option.entry.displayName).tag(option.id)
                         }
                     }
                     Button("Delete Current Theme") {
-                            let replacement: ThemeCatalogReplacement
-                            if replacementChoice == Data("inherit".utf8) {
-                                replacement = .inherit
-                            } else if let replacementID = String(data: replacementChoice, encoding: .utf8) {
-                                replacement = .replace(with: replacementID)
-                            } else {
-                                return
-                            }
+                        let replacement: ThemeCatalogReplacement
+                        if replacementChoice == Data("inherit".utf8) {
+                            replacement = .inherit
+                        } else if let replacementID = String(data: replacementChoice, encoding: .utf8) {
+                            replacement = .replace(with: replacementID)
+                        } else {
+                            return
+                        }
                         submitCatalog(.delete(replacement: replacement), targetThemeID: selectedCustomTheme.themeID)
                     }
                     .disabled(store.catalogSubmission.isSaving || store.submission.isSaving)
@@ -385,9 +413,11 @@ public struct PreferenceSampleView: View {
                         .accessibilityLabel("Theme \(option.entry.displayName)")
                 }
                 ForEach(store.saved.catalog.themes.filter(\.isDeleted), id: \.themeID) { theme in
-                    Text("\(theme.requestedName) is retired; its references now \(replacementDescription(theme.replacement)).")
-                        .font(.caption)
-                        .accessibilityIdentifier("retired-theme-\(theme.themeID)")
+                    Text(
+                        "\(theme.requestedName) is retired; its references now \(replacementDescription(theme.replacement))."
+                    )
+                    .font(.caption)
+                    .accessibilityIdentifier("retired-theme-\(theme.themeID)")
                 }
 
                 switch store.catalogSubmission {
@@ -408,13 +438,14 @@ public struct PreferenceSampleView: View {
     }
 
     private func duplicateTheme(_ sourceThemeID: String) {
-        let database = self.database
+        let databaseURL = database
         let customThemeExists = activeThemes.contains { PreferenceScope.themeIDsMatch($0.themeID, sourceThemeID) }
         Task { @MainActor in
             do {
                 let suggestion = try await Task.detached {
-                    try PreferenceStore.open(at: database).suggestedCopyName(for: sourceThemeID)
-                }.value
+                    try PreferenceStore.open(at: databaseURL).suggestedCopyName(for: sourceThemeID)
+                }
+                .value
                 copyNameUnavailable = false
                 let name = store.catalogName.isEmpty ? suggestion : store.catalogName
                 store.send(.catalogNameEdited(name))
@@ -426,6 +457,7 @@ public struct PreferenceSampleView: View {
                     copyNameUnavailable = true
                     return
                 }
+
                 submitCatalog(action, targetThemeID: nil)
             } catch {
                 copyNameUnavailable = true
@@ -475,7 +507,10 @@ public struct PreferenceSampleView: View {
         Binding(
             get: { Data(appearance.string("theme", fallback: "graphite").utf8) },
             set: { bytes in
-                guard let themeID = String(data: bytes, encoding: .utf8) else { return }
+                guard let themeID = String(data: bytes, encoding: .utf8) else {
+                    return
+                }
+
                 store.send(.fieldEdited(.theme, .string(themeID)))
             }
         )
@@ -490,7 +525,10 @@ public struct PreferenceSampleView: View {
     }
 
     private func sourceLabel(_ appearance: SampleAppearance, field: String) -> String {
-        guard let scope = appearance.source(field) else { return "built-in default" }
+        guard let scope = appearance.source(field) else {
+            return "built-in default"
+        }
+
         return scopeLabel(scope)
     }
 
@@ -499,58 +537,89 @@ public struct PreferenceSampleView: View {
     }
 
     private func themeName(_ id: String) -> String {
-        if id == "graphite" { return "Graphite" }
-        if id == "ocean" { return "Ocean" }
+        if id == "graphite" {
+            return "Graphite"
+        }
+        if id == "ocean" {
+            return "Ocean"
+        }
         return activeThemes.first { PreferenceScope.themeIDsMatch($0.themeID, id) }?.displayName ?? id
     }
 
     private func scopeLabel(_ scope: PreferenceScope) -> String {
         switch scope.kind {
-        case .global: "All websites"
-        case .device: "This device"
-        case .host: "This website · \(scope.host ?? "")"
-        case .page: "This page · \(scope.path ?? "")"
-        case .domain: "Domain · \(scope.host ?? "")"
-        case .section: "Section · \(scope.path ?? "")"
-        case .theme: "Theme · \(themeName(scope.themeID ?? ""))"
+        case .global:
+            "All websites"
+        case .device:
+            "This device"
+        case .host:
+            "This website · \(scope.host ?? "")"
+        case .page:
+            "This page · \(scope.path ?? "")"
+        case .domain:
+            "Domain · \(scope.host ?? "")"
+        case .section:
+            "Section · \(scope.path ?? "")"
+        case .theme:
+            "Theme · \(themeName(scope.themeID ?? ""))"
         }
     }
 
     private var saveLabel: String {
         switch store.selected.kind {
-        case .global: "Save Default"
-        case .host: "Save for This Website"
-        case .page: "Save for This Page"
-        case .theme: "Save Theme Changes"
-        case .device, .domain, .section: "Save Changes"
+        case .global:
+            "Save Default"
+        case .host:
+            "Save for This Website"
+        case .page:
+            "Save for This Page"
+        case .theme:
+            "Save Theme Changes"
+        case .device,
+             .domain,
+             .section:
+            "Save Changes"
         }
     }
 
     private func saveFailure(_ error: PreferenceEditor.WriteError) -> String {
         switch error {
-        case .conflict: "This setting changed elsewhere. Refresh, then discard this draft before editing again."
-        case .themeRetired: "This theme was retired elsewhere. Refresh the catalog before editing again."
-        case .invalidReceipt: "The store could not verify the save result. Retry the same save."
-        default: "Save unconfirmed. Retry the save to check its result."
+        case .conflict:
+            "This setting changed elsewhere. Refresh, then discard this draft before editing again."
+        case .themeRetired:
+            "This theme was retired elsewhere. Refresh the catalog before editing again."
+        case .invalidReceipt:
+            "The store could not verify the save result. Retry the same save."
+        default:
+            "Save unconfirmed. Retry the save to check its result."
         }
     }
 
     private func catalogFailure(_ error: PreferenceEditor.WriteError) -> String {
         switch error {
-        case .conflict: "The theme catalog changed elsewhere. Refresh before trying this change again."
-        case .duplicateName: "That theme name is already in use. Choose another name."
-        case .invalidName: "Use 1–64 grapheme clusters and remove control characters."
-        case .themeRetired: "That theme was retired elsewhere. Refresh the catalog."
-        case .invalidReceipt: "The store could not verify the theme change. Retry the same operation."
-        case .storeFailure: "Theme change unconfirmed. Retry to check its result."
+        case .conflict:
+            "The theme catalog changed elsewhere. Refresh before trying this change again."
+        case .duplicateName:
+            "That theme name is already in use. Choose another name."
+        case .invalidName:
+            "Use 1–64 grapheme clusters and remove control characters."
+        case .themeRetired:
+            "That theme was retired elsewhere. Refresh the catalog."
+        case .invalidReceipt:
+            "The store could not verify the theme change. Retry the same operation."
+        case .storeFailure:
+            "Theme change unconfirmed. Retry to check its result."
         }
     }
 
     private func replacementDescription(_ replacement: ThemeCatalogReplacement?) -> String {
         switch replacement {
-        case let .replace(with: themeID)?: "use \(themeName(themeID))"
-        case .inherit?: "inherit the broader selection"
-        case nil: "inherit the broader selection"
+        case let .replace(with: themeID)?:
+            "use \(themeName(themeID))"
+        case .some(.inherit):
+            "inherit the broader selection"
+        case nil:
+            "inherit the broader selection"
         }
     }
 
@@ -608,7 +677,10 @@ public struct PreferenceSampleView: View {
               previous.baseRevision == baseRevision else {
             return nil
         }
-        guard let targetThemeID else { return previous.themeID }
+        guard let targetThemeID else {
+            return previous.themeID
+        }
+
         return PreferenceScope.themeIDsMatch(previous.themeID, targetThemeID) ? previous.themeID : nil
     }
 
@@ -635,13 +707,19 @@ public struct PreferenceSampleView: View {
 #if os(macOS)
 private struct LocalArticle: NSViewRepresentable {
     let webView: WKWebView
-    func makeNSView(context _: Context) -> WKWebView { webView }
+    func makeNSView(context _: Context) -> WKWebView {
+        webView
+    }
+
     func updateNSView(_: WKWebView, context _: Context) {}
 }
 #else
 private struct LocalArticle: UIViewRepresentable {
     let webView: WKWebView
-    func makeUIView(context _: Context) -> WKWebView { webView }
+    func makeUIView(context _: Context) -> WKWebView {
+        webView
+    }
+
     func updateUIView(_: WKWebView, context _: Context) {}
 }
 #endif

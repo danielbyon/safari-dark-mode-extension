@@ -3,7 +3,7 @@ import XCTest
 @testable import NativePreferences
 
 final class SampleAppearanceTests: XCTestCase {
-    func testPendingDraftValuesAppearImmediatelyWithTheirEditScope() throws {
+    func testPendingDraftValuesAppearImmediatelyWithTheirEditScope() {
         let scope = PreferenceScope.global
         let appearance = SampleAppearance(
             fields: ["brightness": .number(100), "link": .string("#102030")],

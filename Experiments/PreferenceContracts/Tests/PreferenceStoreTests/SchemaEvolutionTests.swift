@@ -48,6 +48,7 @@ final class HistoricalDatabase {
               let value = sqlite3_column_text(statement, 0) else {
             throw NSError(domain: "SQLiteFixture", code: Int(sqlite3_errcode(handle)))
         }
+
         return String(cString: value)
     }
 

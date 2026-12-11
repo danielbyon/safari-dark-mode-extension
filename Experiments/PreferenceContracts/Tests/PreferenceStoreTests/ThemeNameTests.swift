@@ -2,6 +2,52 @@ import XCTest
 @testable import PreferenceStore
 
 final class ThemeNameTests: XCTestCase {
+    func testUnicode16GraphemeCountingIsIndependentOfRuntimeUnicodeTables() {
+        let postUnicode16Sequence = "a\u{1ACF}b"
+
+        XCTAssertEqual(ThemeName.graphemes(postUnicode16Sequence).count, 3)
+        XCTAssertNil(ThemeName.normalized(String(repeating: postUnicode16Sequence, count: 22)))
+
+        let copy = ThemeName.copyName(
+            from: String(repeating: postUnicode16Sequence, count: 21),
+            occupiedNames: []
+        )
+        XCTAssertEqual(ThemeName.graphemes(copy).count, 64)
+    }
+
+    func testUnicode16ExtendedGraphemeBreakConformance() throws {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "GraphemeBreakTest-16", withExtension: "txt"))
+        let contents = try String(contentsOf: url, encoding: .utf8)
+
+        for (lineNumber, rawLine) in contents.split(separator: "\n").enumerated() {
+            let content = rawLine.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first ?? ""
+            let tokens = content.split(whereSeparator: \.isWhitespace)
+            guard !tokens.isEmpty else {
+                continue
+            }
+
+            var expectedClusters: [String] = []
+            var currentScalars: [Unicode.Scalar] = []
+            for token in tokens {
+                if token == "÷" {
+                    if !currentScalars.isEmpty {
+                        expectedClusters.append(String(String.UnicodeScalarView(currentScalars)))
+                        currentScalars.removeAll(keepingCapacity: true)
+                    }
+                } else if token != "×" {
+                    let value = try XCTUnwrap(UInt32(token, radix: 16))
+                    try currentScalars.append(XCTUnwrap(Unicode.Scalar(value)))
+                }
+            }
+            if !currentScalars.isEmpty {
+                expectedClusters.append(String(String.UnicodeScalarView(currentScalars)))
+            }
+
+            let input = expectedClusters.joined()
+            XCTAssertEqual(ThemeName.graphemes(input), expectedClusters, "Unicode 16 test line \(lineNumber + 1)")
+        }
+    }
+
     func testNormalizationTrimsUnicodeWhitespaceAndCountsGraphemeClusters() {
         XCTAssertEqual(ThemeName.normalized("\u{00A0} Cafe\u{0301} \u{2003}"), "Café")
         XCTAssertNil(ThemeName.normalized("bad\u{0000}name"))

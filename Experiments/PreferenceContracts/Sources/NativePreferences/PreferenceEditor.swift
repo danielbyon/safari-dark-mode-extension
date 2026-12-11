@@ -78,7 +78,8 @@ struct PreferenceEditor {
 
         static func catalog(_ error: Error, hasName: Bool) -> Self {
             switch error as? PreferenceStoreError {
-            case .staleFields, .targetChanged:
+            case .staleFields,
+                 .targetChanged:
                 return .conflict
             case .duplicateThemeName:
                 return .duplicateName
@@ -219,7 +220,10 @@ struct PreferenceEditor {
                 state.catalogName = name
 
             case let .catalogTapped(themeID, action):
-                guard !state.catalogSubmission.isSaving else { return .none }
+                guard !state.catalogSubmission.isSaving else {
+                    return .none
+                }
+
                 let operation: ThemeCatalogOperation
                 if case let .failed(previous, _) = state.catalogSubmission,
                    PreferenceScope.themeIDsMatch(previous.themeID, themeID),
@@ -237,7 +241,9 @@ struct PreferenceEditor {
                 state.catalogSubmission = .saving(operation)
                 let hasName: Bool
                 switch action {
-                case .create, .duplicate, .rename:
+                case .create,
+                     .duplicate,
+                     .rename:
                     hasName = true
                 case .delete:
                     hasName = false
@@ -268,12 +274,13 @@ struct PreferenceEditor {
                         state.catalogSubmission = .failed(operation, .invalidReceipt)
                         return .none
                     }
+
                     if write.settings.revision >= state.saved.revision {
                         state.saved = write.settings
                     }
                     if case let .delete(replacement) = operation.action,
                        state.selected.kind == .theme,
-                PreferenceScope.themeIDsMatch(state.selected.themeID ?? "", operation.themeID) {
+                       PreferenceScope.themeIDsMatch(state.selected.themeID ?? "", operation.themeID) {
                         if case let .replace(with: replacementID) = replacement,
                            let replacementScope = try? PreferenceScope(kind: .theme, themeID: replacementID),
                            write.settings.target(replacementScope) != nil {
