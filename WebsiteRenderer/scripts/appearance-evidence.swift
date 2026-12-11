@@ -851,9 +851,20 @@ private struct AppearanceEvidence {
             video.currentTime = Math.min(0.25, video.duration / 2);
             await waitForFixturePromise(frameSeek, 'decoded paused video frame');
             video.pause();
+            const decorativeImage = document.querySelector('#decorative-image');
+            const decorativeCanvas = document.createElement('canvas');
+            decorativeCanvas.width = decorativeImage.naturalWidth;
+            decorativeCanvas.height = decorativeImage.naturalHeight;
+            const decorativeContext = decorativeCanvas.getContext('2d', {willReadFrequently: true});
+            const decorativePixels = decorativeContext?.getImageData(
+                0, 0, decorativeCanvas.width, decorativeCanvas.height,
+            ).data;
+            const decorativeImagePixelsOpaque = decorativePixels !== undefined &&
+                Array.from(decorativePixels).every((value, index) => index % 4 !== 3 || value === 255);
             const fixtureReady = {
                 fonts: document.fonts.status === 'loaded',
                 images: Array.from(document.images).every((image) => image.complete && image.naturalWidth > 0),
+                decorativeImagePixelsOpaque,
                 backgrounds: backgroundSources.length === 2,
                 videoPausedFrame: video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && video.paused &&
                     video.videoWidth === 260 && video.videoHeight === 96,
