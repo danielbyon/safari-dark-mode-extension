@@ -264,9 +264,9 @@ private final class EvidenceCaptureWindow {
         window.alphaValue = 0.01
         window.ignoresMouseEvents = true
         window.center()
-        // A visible native window lets WebKit load media and report the real :focus state.
+        // Activate the host before keying the window so WebKit reports the fixture's actual focus state.
+        application.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
-        application.activate()
         window.makeKey()
         self.window = window
         self.application = application
