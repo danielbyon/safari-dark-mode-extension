@@ -279,16 +279,134 @@ private final class EvidenceFocusWindow {
     }
 }
 
+/// Serves only the checked-in MP4 requested by the rendered evidence fixture.
+@MainActor
+private final class AppearanceEvidenceVideoHandler: NSObject, WKURLSchemeHandler {
+    static let scheme = "safari-dark-mode-appearance-fixture"
+    private let data: Data
+
+    init(data: Data) {
+        self.data = data
+        super.init()
+    }
+
+    func webView(_ webView: WKWebView, start urlSchemeTask: WKURLSchemeTask) {
+        let request = urlSchemeTask.request
+        guard let url = request.url,
+              url.scheme == Self.scheme,
+              url.host == "fixture",
+              url.path == "/video.mp4"
+        else {
+            urlSchemeTask.didFailWithError(URLError(.unsupportedURL))
+            return
+        }
+
+        let method = (request.httpMethod ?? "GET").uppercased()
+        guard method == "GET" || method == "HEAD" else {
+            urlSchemeTask.didFailWithError(URLError(.unsupportedURL))
+            return
+        }
+
+        let rangeHeader = method == "GET" ? request.value(forHTTPHeaderField: "Range") : nil
+        guard let range = Self.byteRange(from: rangeHeader, length: data.count) else {
+            sendEmptyResponse(statusCode: 416, url: url, headers: ["Content-Range": "bytes */\(data.count)"], task: urlSchemeTask)
+            return
+        }
+
+        var headers = [
+            "Accept-Ranges": "bytes",
+            "Cache-Control": "no-store",
+            "Content-Length": String(range.count),
+            "Content-Type": "video/mp4",
+        ]
+        let statusCode: Int
+        if rangeHeader == nil {
+            statusCode = 200
+        } else {
+            statusCode = 206
+            headers["Content-Range"] = "bytes \(range.lowerBound)-\(range.upperBound - 1)/\(data.count)"
+        }
+        guard let response = HTTPURLResponse(url: url, statusCode: statusCode, httpVersion: "HTTP/1.1", headerFields: headers) else {
+            urlSchemeTask.didFailWithError(URLError(.badServerResponse))
+            return
+        }
+
+        urlSchemeTask.didReceive(response)
+        if method == "GET" {
+            urlSchemeTask.didReceive(data.subdata(in: range))
+        }
+        urlSchemeTask.didFinish()
+    }
+
+    /// Requests are answered synchronously, so cancellation has no outstanding work.
+    func webView(_ webView: WKWebView, stop urlSchemeTask: WKURLSchemeTask) {}
+
+    private func sendEmptyResponse(
+        statusCode: Int,
+        url: URL,
+        headers: [String: String],
+        task: WKURLSchemeTask
+    ) {
+        guard let response = HTTPURLResponse(url: url, statusCode: statusCode, httpVersion: "HTTP/1.1", headerFields: headers) else {
+            task.didFailWithError(URLError(.badServerResponse))
+            return
+        }
+        task.didReceive(response)
+        task.didFinish()
+    }
+
+    private static func byteRange(from header: String?, length: Int) -> Range<Int>? {
+        guard length > 0 else { return nil }
+        guard let header else { return 0..<length }
+        guard header.hasPrefix("bytes="), !header.contains(",") else { return nil }
+
+        let bounds = header.dropFirst("bytes=".count).split(
+            separator: "-",
+            maxSplits: 1,
+            omittingEmptySubsequences: false
+        )
+        guard bounds.count == 2 else { return nil }
+
+        if bounds[0].isEmpty {
+            guard let suffixLength = Int(bounds[1]), suffixLength > 0 else { return nil }
+            let count = min(suffixLength, length)
+            return (length - count)..<length
+        }
+
+        guard let lowerBound = Int(bounds[0]), lowerBound >= 0, lowerBound < length else { return nil }
+        let requestedUpperBound: Int
+        if bounds[1].isEmpty {
+            requestedUpperBound = length - 1
+        } else {
+            guard let parsedUpperBound = Int(bounds[1]), parsedUpperBound >= lowerBound else { return nil }
+            requestedUpperBound = parsedUpperBound
+        }
+
+        return lowerBound..<(min(requestedUpperBound, length - 1) + 1)
+    }
+}
+
 @MainActor
 private final class EvidencePage: NSObject, WKNavigationDelegate {
     private let world = WKContentWorld.world(name: "Issue15AppearanceEvidence")
+    private let videoHandler: AppearanceEvidenceVideoHandler
     let webView: WKWebView
     private var loadContinuation: CheckedContinuation<Void, Error>?
     private var loadTimeout: Task<Void, Never>?
 
-    init(window: NSWindow?, rendererDirectory: URL, resolverURL: URL, receiverURL: URL, nativeDark: Bool) throws {
+    init(
+        window: NSWindow?,
+        rendererDirectory: URL,
+        resolverURL: URL,
+        receiverURL: URL,
+        videoFixtureData: Data,
+        nativeDark: Bool
+    ) throws {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
+        let videoHandler = AppearanceEvidenceVideoHandler(data: videoFixtureData)
+        self.videoHandler = videoHandler
+        configuration.setURLSchemeHandler(videoHandler, forURLScheme: AppearanceEvidenceVideoHandler.scheme)
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
         let controller = configuration.userContentController
         let bridge = try String(contentsOf: rendererDirectory.appendingPathComponent("main-world/inline-style-bridge.js"), encoding: .utf8)
@@ -332,19 +450,14 @@ private final class EvidencePage: NSObject, WKNavigationDelegate {
         }
     }
 
-    /// Runs fixture JavaScript in the selected WebKit world; media setup uses the page world.
-    func evaluate(
-        _ script: String,
-        purpose: String,
-        arguments: [String: Any] = [:],
-        contentWorld: WKContentWorld? = nil
-    ) async throws -> Any {
+    /// Runs fixture JavaScript in the isolated world used by the renderer and resolver.
+    func evaluate(_ script: String, purpose: String, arguments: [String: Any] = [:]) async throws -> Any {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Any, Error>) in
             let request = EvidenceRequest(
                 continuation: continuation,
                 timeoutMessage: "WebKit did not finish \(purpose) within 15 seconds"
             )
-            webView.callAsyncJavaScript(script, arguments: arguments, in: nil, in: contentWorld ?? world) { [request] result in
+            webView.callAsyncJavaScript(script, arguments: arguments, in: nil, in: world) { [request] result in
                 request.finish(result)
             }
         }
@@ -511,10 +624,11 @@ private struct AppearanceEvidence {
                 rendererDirectory: rendererDirectory,
                 resolverURL: resolverURL,
                 receiverURL: receiverBundleURL,
+                videoFixtureData: videoData,
                 nativeDark: scenario.nativeDark
             )
             try await page.load(html)
-            try await prepareFixture(page, scenario: scenario, videoData: videoData)
+            try await prepareFixture(page, scenario: scenario)
             if scenario.verifiesPreviewDismissal {
                 let focused = try await page.evaluate(
                     "document.querySelector('#sample-control').focus(); return document.activeElement.id === 'sample-control';",
@@ -581,16 +695,13 @@ private struct AppearanceEvidence {
             let videoReleased = try await page.evaluate(
                 """
                 const video = document.querySelector('#sample-video');
-                const source = video.currentSrc;
-                if (!source.startsWith('blob:')) return false;
+                if (!video.currentSrc.startsWith('safari-dark-mode-appearance-fixture:')) return false;
                 video.pause();
                 video.removeAttribute('src');
                 video.load();
-                URL.revokeObjectURL(source);
-                return true;
+                return video.currentSrc === '' && video.networkState === HTMLMediaElement.NETWORK_EMPTY;
                 """,
-                purpose: "releasing the decoded fixture video",
-                contentWorld: .page
+                purpose: "releasing the decoded fixture video"
             ) as? Bool
             guard videoReleased == true else {
                 throw EvidenceError.message("The decoded fixture video resource could not be released")
@@ -669,7 +780,7 @@ private struct AppearanceEvidence {
     }
 
     /// Waits for the chart and media assets, including a decoded video frame, before capture.
-    private func prepareFixture(_ page: EvidencePage, scenario: Scenario, videoData: Data) async throws {
+    private func prepareFixture(_ page: EvidencePage, scenario: Scenario) async throws {
         let value = try await page.evaluate(
             """
             const waitForFixturePromise = (promise, label, diagnostics) => new Promise((resolve, reject) => {
@@ -717,8 +828,6 @@ private struct AppearanceEvidence {
             });
             await waitForFixturePromise(Promise.all(backgroundSources.map(decodeImage)), 'background images');
             const video = document.querySelector('#sample-video');
-            const videoBytes = Uint8Array.from(atob(videoBase64), (character) => character.charCodeAt(0));
-            const videoURL = URL.createObjectURL(new Blob([videoBytes], {type: 'video/mp4'}));
             const videoMetadata = new Promise((resolve, reject) => {
                 if (video.readyState >= HTMLMediaElement.HAVE_METADATA) return resolve();
                 video.addEventListener('loadedmetadata', resolve, {once: true});
@@ -728,7 +837,7 @@ private struct AppearanceEvidence {
                 )), {once: true});
             });
             video.preload = 'auto';
-            video.src = videoURL;
+            video.src = 'safari-dark-mode-appearance-fixture://fixture/video.mp4';
             video.load();
             await waitForFixturePromise(videoMetadata, 'video metadata', () => ({
                 sourceAttributeScheme: video.getAttribute('src')?.split(':', 1)[0] ?? 'none',
@@ -758,15 +867,13 @@ private struct AppearanceEvidence {
                 nativeAppearanceMatchesScenario: window.matchMedia('(prefers-color-scheme: dark)').matches === expectedNativeDark,
             };
             if (Object.values(fixtureReady).some((ready) => !ready)) throw new Error('Fixture rendering was not ready');
-            document.documentElement.dataset.issue15FixtureReady = JSON.stringify(fixtureReady);
+            globalThis.__issue15FixtureReady = fixtureReady;
             return JSON.stringify(fixtureReady);
             """,
             purpose: "preparing rendered fixture assets",
             arguments: [
                 "expectedNativeDark": scenario.nativeDark,
-                "videoBase64": videoData.base64EncodedString(),
-            ],
-            contentWorld: .page
+            ]
         )
         guard let json = value as? String,
               let data = json.data(using: .utf8),
@@ -794,7 +901,7 @@ private struct AppearanceEvidence {
         let result = try await page.evaluate(
             """
             let effectiveAppearance = appearance;
-            const fixtureReady = JSON.parse(document.documentElement.dataset.issue15FixtureReady || 'null');
+            const fixtureReady = globalThis.__issue15FixtureReady;
             if (!fixtureReady || Object.values(fixtureReady).some((ready) => !ready)) {
                 throw new Error('Fixture preparation did not finish before renderer setup');
             }
