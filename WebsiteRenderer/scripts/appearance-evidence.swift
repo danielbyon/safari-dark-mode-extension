@@ -317,10 +317,14 @@ private final class EvidencePage: NSObject, WKNavigationDelegate {
         webView.navigationDelegate = self
     }
 
-    func load(_ html: String, baseURL: URL) async throws {
+    /// Loads the checked-in fixture and its media resources from that directory.
+    func load(_ fixtureURL: URL) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             loadContinuation = continuation
-            guard webView.loadHTMLString(html, baseURL: baseURL) != nil else {
+            guard webView.loadFileURL(
+                fixtureURL,
+                allowingReadAccessTo: fixtureURL.deletingLastPathComponent()
+            ) != nil else {
                 finishLoad(.failure(EvidenceError.message("WebKit rejected the local fixture")))
                 return
             }
@@ -470,7 +474,6 @@ private struct AppearanceEvidence {
 
     func run() async throws {
         _ = NSApplication.shared
-        let html = try String(contentsOf: fixtureURL, encoding: .utf8)
         let resolverURL = root.appendingPathComponent("Experiments/PreferenceContracts/Web/dist/resolver.js")
         try FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
         var images: [String: PixelImage] = [:]
@@ -493,7 +496,7 @@ private struct AppearanceEvidence {
                 receiverURL: receiverBundleURL,
                 nativeDark: scenario.nativeDark
             )
-            try await page.load(html, baseURL: fixtureURL.deletingLastPathComponent())
+            try await page.load(fixtureURL)
             try await prepareFixture(page, scenario: scenario)
             if scenario.verifiesPreviewDismissal {
                 let focused = try await page.evaluate(
