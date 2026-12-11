@@ -1,7 +1,8 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { startAppearanceVideoServer } from './appearance-video-server.mjs';
 import { runWithCandidateFailureLog } from './appearance-evidence-runner.mjs';
 
 const packageDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -17,7 +18,6 @@ const executable = path.join(executableDirectory, 'AppearanceEvidence');
 const outputDirectory = path.join(packageDirectory, '.build', 'appearance-evidence', candidate);
 
 mkdirSync(executableDirectory, { recursive: true });
-writeFileSync(path.join(contentsDirectory, 'Info.plist'), makeInfoPlist());
 run('swiftc', [
   '-parse-as-library',
   path.join(packageDirectory, 'scripts', 'appearance-evidence.swift'),
@@ -30,25 +30,28 @@ if (existsSync(outputDirectory)) {
   renameSync(outputDirectory, `${outputDirectory}.attempt-${timestamp}`);
 }
 
+const videoServer = await startAppearanceVideoServer();
 const runLog = path.join(outputDirectory, 'run.log');
-const result = runWithCandidateFailureLog(() => {
-  run('/usr/bin/open', [
-    '-n',
-    '-W',
-    '-a',
-    applicationBundle,
-  ], repositoryDirectory, true);
-  if (!existsSync(runLog)) {
-    throw new Error('The app-bundle host exited without writing its completion log; inspect macOS DiagnosticReports for a process failure.');
-  }
-  return readFileSync(runLog, 'utf8');
-}, outputDirectory, candidate);
+let result;
+try {
+  writeFileSync(path.join(contentsDirectory, 'Info.plist'), makeInfoPlist(videoServer.url));
+  result = await runWithCandidateFailureLog(async () => {
+    await launchApplication();
+    if (!existsSync(runLog)) {
+      throw new Error('The app-bundle host exited without writing its completion log; inspect macOS DiagnosticReports for a process failure.');
+    }
+    return readFileSync(runLog, 'utf8');
+  }, outputDirectory, candidate);
+} finally {
+  await videoServer.close();
+}
 process.stdout.write(result);
 process.stdout.write(`Evidence: ${outputDirectory}\n`);
 if (!result.startsWith('result=PASS\n')) process.exitCode = 1;
 
-function makeInfoPlist() {
+function makeInfoPlist(videoURL) {
   const escapedPath = escapeXML(process.env.PATH ?? '');
+  const escapedVideoURL = escapeXML(videoURL);
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -58,9 +61,30 @@ function makeInfoPlist() {
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSEnvironment</key><dict><key>PATH</key><string>${escapedPath}</string></dict>
+  <key>AppearanceEvidenceVideoURL</key><string>${escapedVideoURL}</string>
   <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict></plist>
 `;
+}
+
+function launchApplication() {
+  return new Promise((resolve, reject) => {
+    const child = spawn('/usr/bin/open', [
+      '-n',
+      '-W',
+      '-a',
+      applicationBundle,
+    ], {
+      cwd: repositoryDirectory,
+      env: process.env,
+      stdio: 'inherit',
+    });
+    child.once('error', reject);
+    child.once('exit', (code, signal) => {
+      if (code === 0) resolve();
+      else reject(new Error(`/usr/bin/open failed with status ${code ?? signal}`));
+    });
+  });
 }
 
 function escapeXML(value) {

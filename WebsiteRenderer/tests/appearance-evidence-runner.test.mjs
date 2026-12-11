@@ -9,11 +9,11 @@ function makeOutputDirectory() {
     return mkdtempSync(path.join(tmpdir(), "appearance-evidence-"));
 }
 
-test("records a candidate-bound failure when the host launch throws", () => {
+test("records a candidate-bound failure when the host launch throws", async () => {
     const outputDirectory = makeOutputDirectory();
     try {
-        assert.throws(
-            () => runWithCandidateFailureLog(() => { throw new Error("open failed"); }, outputDirectory, "candidate-sha"),
+        await assert.rejects(
+            runWithCandidateFailureLog(async () => { throw new Error("open failed"); }, outputDirectory, "candidate-sha"),
             /open failed/,
         );
         assert.equal(
@@ -25,14 +25,14 @@ test("records a candidate-bound failure when the host launch throws", () => {
     }
 });
 
-test("preserves a failure log already written by the host", () => {
+test("preserves a failure log already written by the host", async () => {
     const outputDirectory = makeOutputDirectory();
     const runLog = path.join(outputDirectory, "run.log");
     const hostLog = "result=FAIL\ncandidate=candidate-sha\nerror=host failure\n";
     try {
         writeFileSync(runLog, hostLog);
-        assert.throws(
-            () => runWithCandidateFailureLog(() => { throw new Error("open failed"); }, outputDirectory, "candidate-sha"),
+        await assert.rejects(
+            runWithCandidateFailureLog(async () => { throw new Error("open failed"); }, outputDirectory, "candidate-sha"),
             /open failed/,
         );
         assert.equal(readFileSync(runLog, "utf8"), hostLog);
