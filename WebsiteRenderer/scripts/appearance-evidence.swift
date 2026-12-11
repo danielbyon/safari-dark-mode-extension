@@ -646,7 +646,7 @@ private struct AppearanceEvidence {
                   let semantics = values["semantics"] as? [String: Bool],
                   semantics.values.allSatisfy({ $0 })
             else {
-                throw EvidenceError.message("The applied appearance lost its colors, contrast, boundary, focus indicator, or semantic controls")
+                throw EvidenceError.message("The applied appearance failed its color, contrast, boundary, focus, or semantics checks: \(values)")
             }
         }
         return values
