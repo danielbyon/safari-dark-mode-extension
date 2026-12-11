@@ -20,8 +20,13 @@
     #sample-focus { width: max-content; padding: 8px; }
     #sample-input { display: block; width: 260px; height: 40px; margin-top: 8px; padding: 6px; border: 2px solid #687078; border-radius: 4px; background: #fff; color: #202124; }
     #sample-toggle { accent-color: #1c6e8c; }
-    #sample-svg, #sample-chart, #semantic-image, #sample-video { display: block; width: 260px; height: 96px; margin-top: 10px; }
-    #semantic-background, #ambiguous-background { width: 260px; height: 70px; margin-top: 10px; background-size: cover; }
+    #sample-svg, #sample-chart, #sample-video { display: block; width: 260px; height: 96px; margin-top: 10px; }
+    .dimming-matte { display: block; width: 264px; padding: 2px; background-color: #000; }
+    #semantic-image-matte { height: 100px; margin-top: 10px; }
+    #semantic-background-matte { height: 74px; margin-top: 10px; }
+    #semantic-image { display: block; width: 260px; height: 96px; margin: 0; }
+    #semantic-background, #ambiguous-background { width: 260px; height: 70px; background-size: cover; }
+    #ambiguous-background { margin-top: 10px; }
     #semantic-background { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='260' height='70'%3E%3Crect width='130' height='70' fill='%2362d2ed'/%3E%3Crect x='130' width='130' height='70' fill='%23f2a541'/%3E%3C/svg%3E"); }
     #ambiguous-background { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='260' height='70'%3E%3Crect width='260' height='70' fill='%23d9d9d9'/%3E%3Cpath d='M0 60L70 10 130 55 195 12 260 60Z' fill='%23bd5b2b'/%3E%3C/svg%3E"); }
     #compatibility-banner { margin-top: 12px; padding: 12px; background: #202124; color: #fff; }
@@ -52,8 +57,8 @@
     </section>
     <section aria-labelledby="image-heading">
       <h2 id="image-heading">Content and decorative images</h2>
-      <a href="#shoreline-story" aria-label="Read the color panel illustration"><img id="semantic-image" alt="Color panels for appearance dimming measurement" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='260' height='96'%3E%3Crect width='86' height='96' fill='%23f2a541'/%3E%3Crect x='86' width='87' height='96' fill='%2362d2ed'/%3E%3Crect x='173' width='87' height='96' fill='%23e0f4ff'/%3E%3C/svg%3E"></a>
-      <div id="semantic-background" role="img" aria-label="A labeled color block used for appearance dimming measurement"></div>
+      <a id="semantic-image-matte" class="dimming-matte" href="#shoreline-story" aria-label="Read the color panel illustration"><img id="semantic-image" alt="Color panels for appearance dimming measurement" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='260' height='96'%3E%3Crect width='86' height='96' fill='%23f2a541'/%3E%3Crect x='86' width='87' height='96' fill='%2362d2ed'/%3E%3Crect x='173' width='87' height='96' fill='%23e0f4ff'/%3E%3C/svg%3E"></a>
+      <div id="semantic-background-matte" class="dimming-matte"><div id="semantic-background" role="img" aria-label="A labeled color block used for appearance dimming measurement"></div></div>
       <div id="ambiguous-background"></div>
       <img id="decorative-image" alt="" aria-hidden="true" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='36' height='36'%3E%3Ccircle cx='18' cy='18' r='16' fill='%23f2a541'/%3E%3C/svg%3E">
       <nav aria-label="Navigation icons"><a href="#article-heading" aria-label="Return to article"><img id="navigation-icon" alt="" aria-hidden="true" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='36' height='36'%3E%3Crect x='2' y='2' width='32' height='32' rx='4' fill='%2362d2ed'/%3E%3C/svg%3E"></a></nav>
