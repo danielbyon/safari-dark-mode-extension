@@ -126,42 +126,24 @@ private final class EvidenceRequest<Value> {
 }
 
 @MainActor
-/// Creates a short-lived, near-transparent host so WebKit can evaluate the real `:focus` state.
+/// Creates a short-lived key window so WebKit can evaluate the real `:focus` state.
+@available(macOS 14.0, *)
 private final class EvidenceFocusWindow {
     private static let width = 960
     private static let height = 800
     let window: NSWindow
     private let application: NSApplication
-    private let previousActivationPolicy: NSApplication.ActivationPolicy
     private let previousApplication: NSRunningApplication?
     private var isClosed = false
 
-    init() throws {
+    init(previousApplication: NSRunningApplication?) {
         let application = NSApplication.shared
-        let previousActivationPolicy = application.activationPolicy()
-        let previousApplication = NSWorkspace.shared.frontmostApplication
-        var activationPolicyChanged = false
-        var windowForCleanup: NSWindow?
-        defer {
-            if activationPolicyChanged {
-                windowForCleanup?.orderOut(nil)
-                windowForCleanup?.close()
-                _ = application.setActivationPolicy(previousActivationPolicy)
-                previousApplication?.activate(options: [])
-            }
-        }
-        guard application.setActivationPolicy(.accessory) else {
-            throw EvidenceError.message("Could not enable the appearance fixture's accessory activation policy")
-        }
-        activationPolicyChanged = true
-
         let window = NSWindow(
             contentRect: CGRect(x: 0, y: 0, width: CGFloat(Self.width), height: CGFloat(Self.height)),
             styleMask: [.titled],
             backing: .buffered,
             defer: false
         )
-        windowForCleanup = window
         window.titleVisibility = NSWindow.TitleVisibility.hidden
         window.titlebarAppearsTransparent = true
         window.isOpaque = false
@@ -174,9 +156,7 @@ private final class EvidenceFocusWindow {
         window.makeKey()
         self.window = window
         self.application = application
-        self.previousActivationPolicy = previousActivationPolicy
         self.previousApplication = previousApplication
-        activationPolicyChanged = false
     }
 
     func close() {
@@ -184,8 +164,11 @@ private final class EvidenceFocusWindow {
         isClosed = true
         window.orderOut(nil)
         window.close()
-        _ = application.setActivationPolicy(previousActivationPolicy)
-        previousApplication?.activate(options: [])
+        guard let previousApplication,
+              previousApplication.processIdentifier != ProcessInfo.processInfo.processIdentifier
+        else { return }
+        application.yieldActivation(to: previousApplication)
+        previousApplication.activate(options: [])
     }
 }
 
@@ -327,8 +310,9 @@ private struct AppearanceEvidence {
     private let fixtureDigest: String
     private let preferenceBundleDigest: String
     private let rendererDigests: [String: String]
+    private let previousApplication: NSRunningApplication?
 
-    init(root: URL) throws {
+    init(root: URL, previousApplication: NSRunningApplication?) throws {
         let rendererDirectory = root.appendingPathComponent("WebsiteRenderer/.build", isDirectory: true)
         let fixtureURL = root.appendingPathComponent("WebsiteRenderer/tests/fixtures/appearance-evidence.html")
         let candidate = try Self.process("git", ["rev-parse", "HEAD"], in: root)
@@ -358,6 +342,7 @@ private struct AppearanceEvidence {
         self.fixtureDigest = fixtureDigest
         self.preferenceBundleDigest = preferenceBundleDigest
         rendererDigests = digests
+        self.previousApplication = previousApplication
     }
 
     func run() async throws {
@@ -372,7 +357,10 @@ private struct AppearanceEvidence {
         for scenario in Self.scenarios {
             let focusHost: EvidenceFocusWindow?
             if scenario.name == "appearance" {
-                focusHost = try EvidenceFocusWindow()
+                guard #available(macOS 14.0, *) else {
+                    throw EvidenceError.message("The maintained focus fixture requires macOS 14 or later")
+                }
+                focusHost = EvidenceFocusWindow(previousApplication: previousApplication)
             } else {
                 focusHost = nil
             }
@@ -442,6 +430,23 @@ private struct AppearanceEvidence {
     }
 
     func writeFailure(_ error: Error) {
+        Self.writeFailure(error, candidate: candidate, outputDirectory: outputDirectory)
+    }
+
+    static func writeStartupFailure(_ error: Error, root: URL) {
+        do {
+            let candidate = try process("git", ["rev-parse", "HEAD"], in: root)
+            let outputDirectory = root.appendingPathComponent(
+                "WebsiteRenderer/.build/appearance-evidence/\(candidate)",
+                isDirectory: true
+            )
+            writeFailure(error, candidate: candidate, outputDirectory: outputDirectory)
+        } catch {
+            fputs("Could not record appearance startup failure: \(error)\n", stderr)
+        }
+    }
+
+    private static func writeFailure(_ error: Error, candidate: String, outputDirectory: URL) {
         let log = "result=FAIL\ncandidate=\(candidate)\nerror=\(error)\n"
         try? FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
         try? Data(log.utf8).write(to: outputDirectory.appendingPathComponent("run.log"), options: .atomic)
@@ -917,15 +922,58 @@ private extension AppearanceEvidence {
     }
 }
 
-do {
-    let evidence = try AppearanceEvidence(root: AppearanceEvidence.discoverRoot())
-    do {
-        try await evidence.run()
-    } catch {
-        evidence.writeFailure(error)
-        throw error
+@MainActor
+private final class AppearanceEvidenceHost: NSObject, NSApplicationDelegate {
+    private let previousApplication: NSRunningApplication?
+    private var evidence: AppearanceEvidence?
+    private(set) var exitStatus: Int32 = 0
+
+    override init() {
+        let arguments = Array(CommandLine.arguments.dropFirst())
+        if arguments.count == 2,
+           let processIdentifier = Int32(arguments[0]),
+           let application = NSRunningApplication(processIdentifier: processIdentifier),
+           application.bundleIdentifier == arguments[1] {
+            previousApplication = application
+        } else {
+            previousApplication = nil
+        }
+        super.init()
     }
-} catch {
-    fputs("Appearance evidence failed: \(error)\n", stderr)
-    exit(1)
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        Task { @MainActor in
+            do {
+                let evidence = try AppearanceEvidence(
+                    root: AppearanceEvidence.discoverRoot(),
+                    previousApplication: previousApplication
+                )
+                self.evidence = evidence
+                try await evidence.run()
+            } catch {
+                if let evidence {
+                    evidence.writeFailure(error)
+                } else {
+                    AppearanceEvidence.writeStartupFailure(error, root: AppearanceEvidence.discoverRoot())
+                }
+                fputs("Appearance evidence failed: \(error)\n", stderr)
+                exitStatus = 1
+            }
+            NSApplication.shared.terminate(nil)
+        }
+    }
+}
+
+@main
+private struct AppearanceEvidenceApp {
+    @MainActor
+    static func main() {
+        let application = NSApplication.shared
+        let delegate = AppearanceEvidenceHost()
+        application.delegate = delegate
+        application.run()
+        if delegate.exitStatus != 0 {
+            exit(delegate.exitStatus)
+        }
+    }
 }
