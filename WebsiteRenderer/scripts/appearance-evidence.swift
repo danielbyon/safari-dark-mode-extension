@@ -851,24 +851,23 @@ private struct AppearanceEvidence {
             video.currentTime = Math.min(0.25, video.duration / 2);
             await waitForFixturePromise(frameSeek, 'decoded paused video frame');
             video.pause();
-            const decorativeImage = document.querySelector('#decorative-image');
-            const decorativeCanvas = document.createElement('canvas');
-            decorativeCanvas.width = decorativeImage.naturalWidth;
-            decorativeCanvas.height = decorativeImage.naturalHeight;
-            const decorativeContext = decorativeCanvas.getContext('2d', {willReadFrequently: true});
-            let decorativeImagePixelsOpaque = false;
-            if (decorativeContext !== null) {
-                decorativeContext.drawImage(decorativeImage, 0, 0);
-                const decorativePixels = decorativeContext.getImageData(
-                    0, 0, decorativeCanvas.width, decorativeCanvas.height,
-                ).data;
-                decorativeImagePixelsOpaque = Array.from(decorativePixels)
-                    .every((value, index) => index % 4 !== 3 || value === 255);
-            }
+            const imagePixelsAreOpaque = (image) => {
+                const canvas = document.createElement('canvas');
+                canvas.width = image.naturalWidth;
+                canvas.height = image.naturalHeight;
+                const context = canvas.getContext('2d', {willReadFrequently: true});
+                if (context === null) return false;
+                context.drawImage(image, 0, 0);
+                const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+                return Array.from(pixels).every((value, index) => index % 4 !== 3 || value === 255);
+            };
+            const decorativeImagePixelsOpaque = imagePixelsAreOpaque(document.querySelector('#decorative-image'));
+            const navigationIconPixelsOpaque = imagePixelsAreOpaque(document.querySelector('#navigation-icon'));
             const fixtureReady = {
                 fonts: document.fonts.status === 'loaded',
                 images: Array.from(document.images).every((image) => image.complete && image.naturalWidth > 0),
                 decorativeImagePixelsOpaque,
+                navigationIconPixelsOpaque,
                 backgrounds: backgroundSources.length === 2,
                 videoPausedFrame: video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && video.paused &&
                     video.videoWidth === 260 && video.videoHeight === 96,
