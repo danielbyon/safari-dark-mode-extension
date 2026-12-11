@@ -41,6 +41,18 @@ private struct PixelImage {
         return colors.count
     }
 
+    func sample(x: Double, y: Double) -> PixelColor? {
+        let pixelX = Int(floor(x))
+        let pixelY = Int(floor(y))
+        guard pixelX >= 0, pixelX < width, pixelY >= 0, pixelY < height else { return nil }
+        let index = (pixelY * width + pixelX) * 4
+        return PixelColor(
+            red: Double(bytes[index]) / 255,
+            green: Double(bytes[index + 1]) / 255,
+            blue: Double(bytes[index + 2]) / 255
+        )
+    }
+
     func difference(from other: PixelImage, region: Region? = nil) -> PixelDifference {
         let bounds = region.map(pixelBounds) ?? (minX: 0, minY: 0, maxX: width, maxY: height)
         var totalDifference = 0.0
@@ -76,11 +88,41 @@ private struct PixelDifference: Encodable {
     let changedPixelFraction: Double
 }
 
+private struct PixelColor {
+    let red: Double
+    let green: Double
+    let blue: Double
+
+    private var relativeLuminance: Double {
+        func linearize(_ channel: Double) -> Double {
+            channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
+        }
+
+        return 0.2126 * linearize(red) + 0.7152 * linearize(green) + 0.0722 * linearize(blue)
+    }
+
+    func contrastRatio(to other: Self) -> Double {
+        let first = relativeLuminance
+        let second = other.relativeLuminance
+        return (max(first, second) + 0.05) / (min(first, second) + 0.05)
+    }
+}
+
+private enum EligibilityCase: String {
+    case active
+    case inactive
+    case savedOffPreview
+    case nativeDarkPreview
+    case permissionDeniedPreview
+    case invalidAccessPreview
+    case unknownAccessPreview
+    case pausedPreview
+}
+
 private struct Scenario {
     let name: String
     let condition: String
-    let applies: Bool
-    let current: Bool
+    let eligibility: EligibilityCase
     let useBundledFix: Bool
     let disposeBeforeCapture: Bool
     let imageDimming: Double
@@ -97,6 +139,34 @@ private struct Scenario {
         case "recovery-built-in": "built-in"
         default: nil
         }
+    }
+
+    var hasPreview: Bool {
+        switch eligibility {
+        case .savedOffPreview, .nativeDarkPreview, .permissionDeniedPreview, .invalidAccessPreview,
+             .unknownAccessPreview, .pausedPreview:
+            true
+        case .active, .inactive:
+            false
+        }
+    }
+
+    var savedActivationIsActive: Bool {
+        eligibility != .inactive && eligibility != .savedOffPreview && eligibility != .nativeDarkPreview
+    }
+
+    var expectedEffect: Bool {
+        guard !disposeBeforeCapture else { return false }
+        switch eligibility {
+        case .active, .savedOffPreview, .nativeDarkPreview:
+            return true
+        case .inactive, .permissionDeniedPreview, .invalidAccessPreview, .unknownAccessPreview, .pausedPreview:
+            return false
+        }
+    }
+
+    var verifiesPreviewDismissal: Bool {
+        eligibility == .savedOffPreview || eligibility == .nativeDarkPreview
     }
 }
 
@@ -177,7 +247,7 @@ private final class EvidencePage: NSObject, WKNavigationDelegate {
     private var loadContinuation: CheckedContinuation<Void, Error>?
     private var loadTimeout: Task<Void, Never>?
 
-    init(window: NSWindow?, rendererDirectory: URL, resolverURL: URL, nativeDark: Bool) throws {
+    init(window: NSWindow?, rendererDirectory: URL, resolverURL: URL, receiverURL: URL, nativeDark: Bool) throws {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
@@ -186,6 +256,8 @@ private final class EvidencePage: NSObject, WKNavigationDelegate {
         controller.addUserScript(WKUserScript(source: bridge, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
         let resolver = try String(contentsOf: resolverURL, encoding: .utf8)
         controller.addUserScript(WKUserScript(source: resolver, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: world))
+        let receiver = try String(contentsOf: receiverURL, encoding: .utf8)
+        controller.addUserScript(WKUserScript(source: receiver, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: world))
         for path in [
             "vendor/darkreader.js",
             "isolated/inline-style-lease.mjs",
@@ -280,39 +352,42 @@ private struct AppearanceEvidence {
     private static let width = 960
     private static let height = 800
     private static let regionIDs = [
-        "article-panel", "article-copy", "sample-link", "sample-focus", "sample-toggle", "compatibility-banner",
+        "article-panel", "article-copy", "sample-link", "sample-focus", "sample-toggle", "sample-input", "compatibility-banner",
         "semantic-image", "semantic-background", "ambiguous-background", "decorative-image", "navigation-icon",
         "sample-svg", "sample-chart", "sample-video",
     ]
     private static let scenarios = [
-        Scenario(name: "baseline", condition: "extension off", applies: false, current: false, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false),
-        Scenario(name: "appearance", condition: "saved appearance active", applies: true, current: true, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false),
-        Scenario(name: "adaptive-appearance", condition: "built-in adaptive appearance", applies: true, current: true, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false, appearanceMode: "adaptive", themeID: "graphite", background: "#202124", text: "#e8eaed", link: "#90bfff"),
-        Scenario(name: "recovery-custom", condition: "host color owners removed; custom theme and remaining page link render", applies: true, current: true, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false),
-        Scenario(name: "recovery-built-in", condition: "host color owners removed; built-in theme and remaining page link render", applies: true, current: true, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false),
-        Scenario(name: "image-dimming-on", condition: "content-image dimming at 75 percent", applies: true, current: true, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 75, nativeDark: false),
-        Scenario(name: "compatibility-active", condition: "active appearance with a matching compatibility fix", applies: true, current: true, useBundledFix: true, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false),
-        Scenario(name: "preview-saved-off", condition: "saved activation off with an eligible preview", applies: true, current: true, useBundledFix: true, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false),
-        Scenario(name: "preview-native-dark", condition: "native dark appearance with an eligible preview", applies: true, current: true, useBundledFix: true, disposeBeforeCapture: false, imageDimming: 0, nativeDark: true),
-        Scenario(name: "permission-denied", condition: "host permission denied", applies: true, current: false, useBundledFix: true, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false),
-        Scenario(name: "invalid-access", condition: "finite access evidence expired", applies: true, current: false, useBundledFix: true, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false),
-        Scenario(name: "unknown-access", condition: "access status unknown", applies: true, current: false, useBundledFix: true, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false),
-        Scenario(name: "pause-everywhere", condition: "Pause Everywhere enabled", applies: true, current: false, useBundledFix: true, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false),
-        Scenario(name: "restored", condition: "eligible effect disposed before capture", applies: true, current: true, useBundledFix: false, disposeBeforeCapture: true, imageDimming: 0, nativeDark: false),
+        Scenario(name: "baseline", condition: "extension off", eligibility: .inactive, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false),
+        Scenario(name: "appearance", condition: "saved appearance active", eligibility: .active, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false),
+        Scenario(name: "adaptive-appearance", condition: "built-in adaptive appearance", eligibility: .active, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false, appearanceMode: "adaptive", themeID: "graphite", background: "#202124", text: "#e8eaed", link: "#90bfff"),
+        Scenario(name: "recovery-custom", condition: "host color owners removed; custom theme and remaining page link render", eligibility: .active, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false),
+        Scenario(name: "recovery-built-in", condition: "host color owners removed; built-in theme and remaining page link render", eligibility: .active, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false),
+        Scenario(name: "image-dimming-on", condition: "content-image dimming at 75 percent", eligibility: .active, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 75, nativeDark: false),
+        Scenario(name: "compatibility-active", condition: "active appearance with a matching compatibility fix", eligibility: .active, useBundledFix: true, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false),
+        Scenario(name: "preview-saved-off", condition: "saved activation off with an eligible preview", eligibility: .savedOffPreview, useBundledFix: true, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false),
+        Scenario(name: "preview-native-dark", condition: "native dark appearance with an eligible preview", eligibility: .nativeDarkPreview, useBundledFix: true, disposeBeforeCapture: false, imageDimming: 0, nativeDark: true),
+        Scenario(name: "permission-denied", condition: "host permission denied", eligibility: .permissionDeniedPreview, useBundledFix: true, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false),
+        Scenario(name: "invalid-access", condition: "finite access evidence expired", eligibility: .invalidAccessPreview, useBundledFix: true, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false),
+        Scenario(name: "unknown-access", condition: "access status unknown", eligibility: .unknownAccessPreview, useBundledFix: true, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false),
+        Scenario(name: "pause-everywhere", condition: "Pause Everywhere enabled", eligibility: .pausedPreview, useBundledFix: true, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false),
+        Scenario(name: "restored", condition: "eligible effect disposed before capture", eligibility: .active, useBundledFix: false, disposeBeforeCapture: true, imageDimming: 0, nativeDark: false),
     ]
 
     private let root: URL
     private let rendererDirectory: URL
     private let fixtureURL: URL
+    private let receiverBundleURL: URL
     private let outputDirectory: URL
     private let candidate: String
     private let fixtureDigest: String
     private let preferenceBundleDigest: String
+    private let receiverBundleDigest: String
     private let rendererDigests: [String: String]
 
     init(root: URL) throws {
         let rendererDirectory = root.appendingPathComponent("WebsiteRenderer/.build", isDirectory: true)
         let fixtureURL = root.appendingPathComponent("WebsiteRenderer/tests/fixtures/appearance-evidence.html")
+        let receiverBundleURL = root.appendingPathComponent("Experiments/PreferenceContracts/Web/dist/appearance-receiver.js")
         let candidate = try Self.process("git", ["rev-parse", "HEAD"], in: root)
         let status = try Self.process("git", ["status", "--porcelain", "--untracked-files=all"], in: root)
         guard status.isEmpty else {
@@ -322,6 +397,7 @@ private struct AppearanceEvidence {
         let fixtureDigest = Self.digest(try Data(contentsOf: fixtureURL))
         let resolverURL = root.appendingPathComponent("Experiments/PreferenceContracts/Web/dist/resolver.js")
         let preferenceBundleDigest = Self.digest(try Data(contentsOf: resolverURL))
+        let receiverBundleDigest = Self.digest(try Data(contentsOf: receiverBundleURL))
         var digests: [String: String] = [:]
         for path in [
             "vendor/darkreader.js",
@@ -335,10 +411,12 @@ private struct AppearanceEvidence {
         self.root = root
         self.rendererDirectory = rendererDirectory
         self.fixtureURL = fixtureURL
+        self.receiverBundleURL = receiverBundleURL
         self.outputDirectory = outputDirectory
         self.candidate = candidate
         self.fixtureDigest = fixtureDigest
         self.preferenceBundleDigest = preferenceBundleDigest
+        self.receiverBundleDigest = receiverBundleDigest
         rendererDigests = digests
     }
 
@@ -364,14 +442,40 @@ private struct AppearanceEvidence {
                 window: scenario.name == "appearance" ? focusHost?.window : nil,
                 rendererDirectory: rendererDirectory,
                 resolverURL: resolverURL,
+                receiverURL: receiverBundleURL,
                 nativeDark: scenario.nativeDark
             )
             try await page.load(html, baseURL: fixtureURL.deletingLastPathComponent())
+            if scenario.verifiesPreviewDismissal {
+                let focused = try await page.evaluate(
+                    "document.querySelector('#sample-control').focus(); return document.activeElement.id === 'sample-control';",
+                    purpose: "preparing the preview baseline"
+                ) as? Bool
+                guard focused == true else {
+                    throw EvidenceError.message("The preview baseline could not focus its control")
+                }
+                let baselineName = "\(scenario.name)-before-preview"
+                let baselineRegions = try await readRegions(page)
+                let baselineImage = try Self.normalize(try await page.snapshot())
+                let baselineContrast = try validateRegions(baselineRegions, image: baselineImage, scenario: scenario)
+                try Self.savePNG(
+                    baselineImage.cgImage,
+                    at: outputDirectory.appendingPathComponent("\(baselineName).png")
+                )
+                images[baselineName] = baselineImage
+                regionsByScenario[baselineName] = baselineRegions
+                records[baselineName] = [
+                    "condition": "same document before eligible preview",
+                    "nativeAppearance": scenario.nativeDark ? "dark" : "light",
+                    "pixelContrast": baselineContrast,
+                    "snapshotPixels": ["width": baselineImage.width, "height": baselineImage.height],
+                ]
+            }
             let state = try await configure(page, scenario: scenario)
             let regions = try await readRegions(page)
             let image = try Self.normalize(try await page.snapshot())
             try Self.savePNG(image.cgImage, at: outputDirectory.appendingPathComponent("\(scenario.name).png"))
-            try validateRegions(regions, image: image, scenario: scenario)
+            let pixelContrast = try validateRegions(regions, image: image, scenario: scenario)
             images[scenario.name] = image
             regionsByScenario[scenario.name] = regions
             records[scenario.name] = [
@@ -380,8 +484,31 @@ private struct AppearanceEvidence {
                 "state": state,
                 "regions": regions.mapValues { ["x": $0.x, "y": $0.y, "width": $0.width, "height": $0.height] },
                 "distinctColors": Dictionary(uniqueKeysWithValues: regions.map { ($0.key, image.colorCount(in: $0.value)) }),
+                "pixelContrast": pixelContrast,
                 "snapshotPixels": ["width": image.width, "height": image.height],
             ]
+            if scenario.verifiesPreviewDismissal {
+                let dismissal = try await dismissPreview(page, scenario: scenario)
+                let dismissedName = "\(scenario.name)-dismissed"
+                let dismissedRegions = try await readRegions(page)
+                let dismissedImage = try Self.normalize(try await page.snapshot())
+                let dismissedContrast = try validateRegions(dismissedRegions, image: dismissedImage, scenario: scenario)
+                try Self.savePNG(
+                    dismissedImage.cgImage,
+                    at: outputDirectory.appendingPathComponent("\(dismissedName).png")
+                )
+                images[dismissedName] = dismissedImage
+                regionsByScenario[dismissedName] = dismissedRegions
+                records[dismissedName] = [
+                    "condition": "preview dismissed with saved activation unchanged",
+                    "nativeAppearance": scenario.nativeDark ? "dark" : "light",
+                    "state": dismissal,
+                    "regions": dismissedRegions.mapValues { ["x": $0.x, "y": $0.y, "width": $0.width, "height": $0.height] },
+                    "distinctColors": Dictionary(uniqueKeysWithValues: dismissedRegions.map { ($0.key, dismissedImage.colorCount(in: $0.value)) }),
+                    "pixelContrast": dismissedContrast,
+                    "snapshotPixels": ["width": dismissedImage.width, "height": dismissedImage.height],
+                ]
+            }
             if scenario.name == "appearance" {
                 focusHost?.window.orderOut(nil)
             }
@@ -393,6 +520,7 @@ private struct AppearanceEvidence {
             "policyRevision": "cf0537b14343b64f4080ff0c0c5b809ca64fd776",
             "fixtureSHA256": fixtureDigest,
             "preferenceBundleSHA256": preferenceBundleDigest,
+            "receiverBundleSHA256": receiverBundleDigest,
             "rendererSHA256": rendererDigests,
             "capture": [
                 "engine": "WKWebView",
@@ -407,7 +535,9 @@ private struct AppearanceEvidence {
                 "Every named region must be visible, nonempty, inside the capture, and represented by multiple pixel colors.",
                 "The canvas chart and video poster must contain rendered pixels in their named regions.",
                 "Fonts, image elements, CSS background images, and the video poster must finish decoding before capture.",
+                "Input-boundary pixels and every chart-series pair must meet the 3:1 contrast threshold.",
                 "Permission-denied, invalid-access, unknown-access, Pause Everywhere, and restored output must match the no-effect baseline within the stated pixel tolerance.",
+                "Eligible previews pass through DocumentReceiver; dismissal must preserve saved activation and appearance and match the same page before preview.",
             ],
             "scenarios": records,
             "comparisons": comparisons,
@@ -421,8 +551,10 @@ private struct AppearanceEvidence {
             "candidate=\(candidate)",
             "fixtureSHA256=\(fixtureDigest)",
             "preferenceBundleSHA256=\(preferenceBundleDigest)",
+            "receiverBundleSHA256=\(receiverBundleDigest)",
             "scenarios=\(Self.scenarios.map(\.name).joined(separator: ","))",
             "comparisons=\(comparisons.count)",
+            "captures=\(records.count)",
         ].joined(separator: "\n") + "\n"
         try Data(log.utf8).write(to: outputDirectory.appendingPathComponent("run.log"), options: .atomic)
         print("Appearance evidence passed for \(candidate)")
@@ -522,9 +654,23 @@ private struct AppearanceEvidence {
             }
             const chart = document.querySelector('#sample-chart');
             const context = chart.getContext('2d');
-            context.fillStyle = '#1c6e8c'; context.fillRect(0, 0, 86, 96);
-            context.fillStyle = '#f2a541'; context.fillRect(87, 0, 86, 96);
-            context.fillStyle = '#7c4d9e'; context.fillRect(174, 0, 86, 96);
+            const chartSeries = [
+                {x: 0, fill: '#000000', label: '12'},
+                {x: 87, fill: '#767676', label: '18'},
+                {x: 174, fill: '#ffffff', label: '24'},
+            ];
+            for (const series of chartSeries) {
+                context.fillStyle = series.fill;
+                context.fillRect(series.x, 0, 86, 96);
+                context.strokeStyle = series.fill === '#000000' ? '#ffffff' : '#000000';
+                context.lineWidth = 2;
+                context.strokeRect(series.x + 1, 1, 84, 94);
+                context.fillStyle = series.fill === '#000000' ? '#ffffff' : '#000000';
+                context.font = 'bold 12px sans-serif';
+                context.textAlign = 'center';
+                context.textBaseline = 'top';
+                context.fillText(series.label, series.x + 43, 6);
+            }
             await waitForFixturePromise(document.fonts.ready, 'fonts');
             await waitForFixturePromise(Promise.all(Array.from(document.images, (image) => image.decode())), 'images');
             const decodeImage = async (source) => {
@@ -555,27 +701,78 @@ private struct AppearanceEvidence {
             let effect;
             let compatibilityLookups = 0;
             let configuration;
-            if (scenario.applies) {
-                const bundledFix = {
-                    version: 'fixture-v1',
-                    css: '.compatibility-banner { background: #f2a541 !important; color: #102030 !important; }',
-                };
-                const compatibilityFixesForURL = scenario.useBundledFix ? (address) => {
-                    compatibilityLookups += 1;
-                    return new URL(address).hostname === 'appearance.example' ? bundledFix : undefined;
-                } : undefined;
-                effect = globalThis.WebsiteRenderer.createAppearanceEffect({
-                    document,
-                    renderer: globalThis.DarkReader,
-                    appearance: effectiveAppearance,
-                    url: 'https://appearance.example/fixture',
-                    isCurrent: () => scenario.current,
-                    compatibilityFixesForURL,
-                });
-                configuration = effect.configuration;
-                if (scenario.disposeBeforeCapture) effect.dispose();
-            }
-            const expectedStyle = scenario.applies && scenario.current && !scenario.disposeBeforeCapture;
+            const url = 'https://appearance.example/fixture';
+            const recipient = {
+                profile: 'normal', privateBrowsing: false, tab: 1, frame: 1,
+                document: scenario.name, connection: 'appearance-evidence',
+            };
+            const topDocument = `top-${scenario.name}`;
+            const eligibility = scenario.eligibility;
+            const authority = {
+                grant: eligibility === 'permissionDeniedPreview' ? 'denied' : 'granted',
+                paused: eligibility === 'pausedPreview',
+                access: eligibility === 'invalidAccessPreview'
+                    ? {status: 'valid', evidence: {validity: {kind: 'finite', validUntil: Date.now() - 1}}}
+                    : eligibility === 'unknownAccessPreview'
+                        ? {status: 'unknown'}
+                        : {status: 'valid', evidence: {validity: {kind: 'nonExpiring'}}},
+                nativeAppearance: scenario.nativeDark ? 'dark' : 'light',
+                topDocument,
+                navigation: 0,
+                topLevelURL: url,
+                editor: 'appearance-editor',
+            };
+            const savedState = Object.freeze({
+                revision: 1,
+                activation: scenario.savedActivationIsActive ? 'on' : 'off',
+                appearance: {...effectiveAppearance},
+            });
+            const savedStateBefore = JSON.stringify(savedState);
+            const receiver = new globalThis.PreferenceReceiver.DocumentReceiver(
+                recipient,
+                () => authority,
+                () => Date.now(),
+                (_effect, resolvedAppearance, context) => {
+                    const bundledFix = {
+                        version: 'fixture-v1',
+                        css: '.compatibility-banner { background: #f2a541 !important; color: #102030 !important; }',
+                    };
+                    const compatibilityFixesForURL = scenario.useBundledFix ? (address) => {
+                        compatibilityLookups += 1;
+                        return new URL(address).hostname === 'appearance.example' ? bundledFix : undefined;
+                    } : undefined;
+                    effect = globalThis.WebsiteRenderer.createAppearanceEffect({
+                        document,
+                        renderer: globalThis.DarkReader,
+                        appearance: resolvedAppearance ?? effectiveAppearance,
+                        url: context.url,
+                        isCurrent: context.isCurrent,
+                        compatibilityFixesForURL,
+                    });
+                    configuration = effect.configuration;
+                    return effect;
+                },
+            );
+            const deliveryAccepted = receiver.deliver({
+                recipient,
+                revision: 1,
+                generation: 1,
+                topDocument,
+                topLevelURL: url,
+                navigation: 0,
+                policy: {
+                    active: scenario.savedActivationIsActive,
+                    useMyTheme: false,
+                    preview: scenario.hasPreview,
+                },
+                editor: scenario.hasPreview ? authority.editor : undefined,
+                appearance: savedState.appearance,
+            });
+            globalThis.__issue15AppearanceEvidence = {
+                receiver, recipient, topDocument, url, authority, savedState, savedStateBefore,
+            };
+            if (scenario.disposeBeforeCapture) receiver.disconnect();
+            const expectedStyle = scenario.expectedEffect;
             const rendererStable = await new Promise((resolve, reject) => {
                 let attempts = 0;
                 const deadline = performance.now() + 3000;
@@ -617,6 +814,7 @@ private struct AppearanceEvidence {
             const focusStyle = getComputedStyle(focusControl);
             const fixStyle = getComputedStyle(document.querySelector('#compatibility-banner'));
             const panelStyle = getComputedStyle(document.querySelector('#article-panel'));
+            const inputStyle = getComputedStyle(document.querySelector('#sample-input'));
             const labeledImage = document.querySelector('#semantic-image');
             const labeledBackground = document.querySelector('#semantic-background');
             const svg = document.querySelector('#sample-svg');
@@ -635,6 +833,10 @@ private struct AppearanceEvidence {
             }));
             return JSON.stringify({
                 compatibilityLookups,
+                deliveryAccepted,
+                eligibility,
+                savedActivation: savedState.activation,
+                savedStateUnchanged: JSON.stringify(savedState) === savedStateBefore,
                 fixtureReady,
                 documentHasFocus: document.hasFocus(),
                 focusSelectorMatches: focusControl.matches(':focus'),
@@ -652,6 +854,11 @@ private struct AppearanceEvidence {
                 focusContrast: contrast(focusStyle.outlineColor, articleStyle.backgroundColor),
                 focusOutline: {style: focusStyle.outlineStyle, width: focusStyle.outlineWidth},
                 boundary: {style: panelStyle.borderTopStyle, width: panelStyle.borderTopWidth},
+                controlBoundary: {
+                    style: inputStyle.borderTopStyle,
+                    width: inputStyle.borderTopWidth,
+                    contrast: contrast(inputStyle.borderTopColor, inputStyle.backgroundColor),
+                },
                 semantics: {
                     link: document.querySelector('#sample-link').tagName === 'A',
                     labeledImage: labeledImage.alt.length > 0,
@@ -661,6 +868,7 @@ private struct AppearanceEvidence {
                     decorativeImage: decorativeImage.alt === '' && decorativeImage.getAttribute('aria-hidden') === 'true',
                     navigation: navigation.getAttribute('aria-label').length > 0,
                     toggle: toggle.type === 'checkbox' && toggle.checked && toggle.labels.length === 1,
+                    chartLabel: chartImage.getAttribute('role') === 'img' && chartImage.getAttribute('aria-label') === 'Three-column chart with values 12, 18, and 24',
                     focusedControl: document.activeElement === focusControl,
                 },
                 fixedBanner: {color: fixStyle.color, background: fixStyle.backgroundColor},
@@ -669,8 +877,10 @@ private struct AppearanceEvidence {
             """,
             purpose: "rendering scenario \(scenario.name)",
             arguments: ["appearance": appearance, "scenario": [
-                "applies": scenario.applies,
-                "current": scenario.current,
+                "eligibility": scenario.eligibility.rawValue,
+                "savedActivationIsActive": scenario.savedActivationIsActive,
+                "hasPreview": scenario.hasPreview,
+                "expectedEffect": scenario.expectedEffect,
                 "useBundledFix": scenario.useBundledFix,
                 "disposeBeforeCapture": scenario.disposeBeforeCapture,
                 "nativeDark": scenario.nativeDark,
@@ -683,17 +893,21 @@ private struct AppearanceEvidence {
         else {
             throw EvidenceError.message("The WebKit fixture did not return its rendered state")
         }
-        let shouldBeEnabled = scenario.applies && scenario.current && !scenario.disposeBeforeCapture
+        let shouldBeEnabled = scenario.expectedEffect
+        let expectedDeliveryAccepted = scenario.eligibility != .permissionDeniedPreview
         guard (values["rendererEnabled"] as? Bool) == shouldBeEnabled,
               (values["rendererStylePresent"] as? Bool) == shouldBeEnabled,
+              (values["deliveryAccepted"] as? Bool) == expectedDeliveryAccepted,
+              (values["savedStateUnchanged"] as? Bool) == true,
+              (values["savedActivation"] as? String) == (scenario.savedActivationIsActive ? "on" : "off"),
               (values["rendererStable"] as? Bool) == true,
               let fixtureReady = values["fixtureReady"] as? [String: Bool],
               fixtureReady.values.allSatisfy({ $0 }),
-              (values["compatibilityLookups"] as? Int) == (scenario.useBundledFix && scenario.current ? 1 : 0)
+              (values["compatibilityLookups"] as? Int) == (scenario.useBundledFix && scenario.expectedEffect ? 1 : 0)
         else {
             throw EvidenceError.message("\(scenario.name) did not meet its renderer readiness or fix-eligibility condition")
         }
-        if scenario.useBundledFix && scenario.current {
+        if scenario.useBundledFix && scenario.expectedEffect {
             guard values["compatibilityVersion"] as? String == "fixture-v1" else {
                 throw EvidenceError.message("The bundled compatibility fixture was not selected")
             }
@@ -710,7 +924,7 @@ private struct AppearanceEvidence {
                 throw EvidenceError.message("\(scenario.name) did not preserve its broader and narrower values")
             }
         }
-        if scenario.applies && scenario.current {
+        if scenario.expectedEffect {
             let appliedAppearance = values["appliedAppearance"] as? [String: Any] ?? appearance
             let schemeColorsMatch: Bool
             if appliedAppearance["mode"] as? String == "adaptive" {
@@ -724,9 +938,14 @@ private struct AppearanceEvidence {
                   values["themeSaturation"] as? Double == appliedAppearance["saturation"] as? Double,
                   (values["textContrast"] as? Double ?? 0) > 4.5,
                   (values["linkContrast"] as? Double ?? 0) > 4.5,
+                  (values["focusContrast"] as? Double ?? 0) >= 3,
                   let boundary = values["boundary"] as? [String: Any],
                   boundary["style"] as? String != "none",
                   boundary["width"] as? String == "1px",
+                  let controlBoundary = values["controlBoundary"] as? [String: Any],
+                  controlBoundary["style"] as? String == "solid",
+                  controlBoundary["width"] as? String == "2px",
+                  (controlBoundary["contrast"] as? Double ?? 0) >= 3,
                   let semantics = values["semantics"] as? [String: Bool],
                   semantics.values.allSatisfy({ $0 })
             else {
@@ -745,6 +964,57 @@ private struct AppearanceEvidence {
             }
         }
         return values
+    }
+
+    private func dismissPreview(_ page: EvidencePage, scenario: Scenario) async throws -> [String: Any] {
+        let value = try await page.evaluate(
+            """
+            const state = globalThis.__issue15AppearanceEvidence;
+            const accepted = state.receiver.deliver({
+                recipient: state.recipient,
+                revision: 1,
+                generation: 2,
+                topDocument: state.topDocument,
+                topLevelURL: state.url,
+                navigation: 0,
+                policy: {
+                    active: state.savedState.activation === 'on',
+                    useMyTheme: false,
+                    preview: false,
+                },
+                appearance: state.savedState.appearance,
+            });
+            const deadline = performance.now() + 3000;
+            while (document.querySelector('style.darkreader')) {
+                if (performance.now() >= deadline) throw new Error('Renderer output remained after preview dismissal');
+                await new Promise((resolve) => setTimeout(resolve, 25));
+            }
+            const result = {
+                accepted,
+                rendererEnabled: globalThis.DarkReader.isEnabled(),
+                rendererStylePresent: Boolean(document.querySelector('style.darkreader')),
+                savedActivation: state.savedState.activation,
+                savedStateUnchanged: JSON.stringify(state.savedState) === state.savedStateBefore,
+                nativeDark: window.matchMedia('(prefers-color-scheme: dark)').matches,
+            };
+            state.receiver.disconnect();
+            return JSON.stringify(result);
+            """,
+            purpose: "dismissing eligible preview and checking saved state"
+        )
+        guard let json = value as? String,
+              let data = json.data(using: .utf8),
+              let state = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              state["accepted"] as? Bool == true,
+              state["rendererEnabled"] as? Bool == false,
+              state["rendererStylePresent"] as? Bool == false,
+              (state["savedActivation"] as? String) == (scenario.savedActivationIsActive ? "on" : "off"),
+              state["savedStateUnchanged"] as? Bool == true,
+              state["nativeDark"] as? Bool == scenario.nativeDark
+        else {
+            throw EvidenceError.message("Preview dismissal did not restore output and preserve saved state")
+        }
+        return state
     }
 
     private func readRegions(_ page: EvidencePage) async throws -> [String: Region] {
@@ -769,7 +1039,7 @@ private struct AppearanceEvidence {
         return try JSONDecoder().decode([String: Region].self, from: data)
     }
 
-    private func validateRegions(_ regions: [String: Region], image: PixelImage, scenario: Scenario) throws {
+    private func validateRegions(_ regions: [String: Region], image: PixelImage, scenario: Scenario) throws -> [String: Double] {
         guard image.width == Self.width, image.height == Self.height else {
             throw EvidenceError.message("The normalized snapshot has unexpected dimensions")
         }
@@ -789,6 +1059,42 @@ private struct AppearanceEvidence {
         else {
             throw EvidenceError.message("The chart or video poster was not represented in the captured pixels")
         }
+
+        // DOM bounds and the normalized 960 × 800 snapshot share the same pixel scale.
+        guard let input = regions["sample-input"],
+              let inputBorder = image.sample(x: input.x + input.width / 2, y: input.y + 1),
+              let inputFill = image.sample(x: input.x + input.width / 2, y: input.y + 6)
+        else {
+            throw EvidenceError.message("\(scenario.name) did not capture the input boundary and fill pixels")
+        }
+        let inputBoundaryContrast = inputBorder.contrastRatio(to: inputFill)
+        guard inputBoundaryContrast >= 3 else {
+            throw EvidenceError.message("\(scenario.name) input-boundary pixel contrast fell below 3:1: \(inputBoundaryContrast)")
+        }
+
+        let chart = regions["sample-chart"]!
+        // These are the centers of the three full-height bars, below the labels at the top.
+        let seriesOffsets = [43.0, 130.0, 217.0]
+        let seriesColors = try seriesOffsets.map { offset -> PixelColor in
+            guard let color = image.sample(x: chart.x + offset, y: chart.y + 72) else {
+                throw EvidenceError.message("\(scenario.name) did not capture every chart-series pixel")
+            }
+            return color
+        }
+        let seriesContrasts = [
+            seriesColors[0].contrastRatio(to: seriesColors[1]),
+            seriesColors[0].contrastRatio(to: seriesColors[2]),
+            seriesColors[1].contrastRatio(to: seriesColors[2]),
+        ]
+        guard seriesContrasts.allSatisfy({ $0 >= 3 }) else {
+            throw EvidenceError.message("\(scenario.name) chart-series pixel contrast fell below 3:1: \(seriesContrasts)")
+        }
+        return [
+            "inputBoundary": inputBoundaryContrast,
+            "chartFirstToSecond": seriesContrasts[0],
+            "chartFirstToThird": seriesContrasts[1],
+            "chartSecondToThird": seriesContrasts[2],
+        ]
     }
 
     private func compare(
@@ -839,7 +1145,7 @@ private struct AppearanceEvidence {
             results.append(try record("\(name) resolves after owner removal", name, "baseline", "article-copy", 4, 0.10, 255, 1))
             results.append(try record("\(name) retains the narrower page link", name, "appearance", "sample-link", 4, 0.10, 255, 1))
         }
-        results.append(try record("semantic image dimming changes the content image", "image-dimming-on", "appearance", "semantic-image", 8, 0.15, 255, 1))
+        results.append(try record("linked content-image dimming changes the content image", "image-dimming-on", "appearance", "semantic-image", 8, 0.15, 255, 1))
         results.append(try record("semantic background dimming changes the named content image", "image-dimming-on", "appearance", "semantic-background", 8, 0.15, 255, 1))
         for id in ["decorative-image", "navigation-icon", "ambiguous-background", "sample-video", "sample-chart"] {
             results.append(try record("image dimming preserves \(id)", "image-dimming-on", "appearance", id, 0, 0, 2, 0.03))
@@ -847,6 +1153,8 @@ private struct AppearanceEvidence {
         results.append(try record("bundled compatibility fix has a visible effect", "compatibility-active", "appearance", "compatibility-banner", 8, 0.15, 255, 1))
         results.append(try record("saved-off preview visibly applies appearance", "preview-saved-off", "baseline", "article-copy", 4, 0.10, 255, 1))
         results.append(try record("native-dark preview visibly applies appearance", "preview-native-dark", "baseline", "article-copy", 4, 0.10, 255, 1))
+        results.append(try record("saved-off preview dismissal restores the captured page", "preview-saved-off-dismissed", "preview-saved-off-before-preview", nil, 0, 0, 2, 0.03))
+        results.append(try record("native-dark preview dismissal restores the captured page", "preview-native-dark-dismissed", "preview-native-dark-before-preview", nil, 0, 0, 2, 0.03))
         for id in ["permission-denied", "invalid-access", "unknown-access", "pause-everywhere"] {
             results.append(try record("\(id) blocks renderer output", id, "baseline", nil, 0, 0, 2, 0.03))
         }

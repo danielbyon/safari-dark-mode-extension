@@ -4,7 +4,7 @@
 
 `npm test` and `npm run coverage` build the renderer before running the JSDOM suite. `npm run coverage:prebuilt` runs the same suite against the existing `.build` output; use it after `npm run build`. `npm run verify:artifacts` checks each generated file against its SHA-256 entry in `.build/artifact-digests.json`.
 
-On macOS 14 or later, after installing dependencies in this package and `Experiments/PreferenceContracts/Web`, run `npm run test:appearance-evidence` to build the renderer and resolver and capture the fixed Issue #15 fixture in a short-lived app-bundle WKWebView host. The command requires a clean committed candidate and writes PNG captures and a digest sidecar to `.build/appearance-evidence/<candidate-sha>/`.
+On macOS 14 or later, after installing dependencies in this package and `Experiments/PreferenceContracts/Web`, run `npm run test:appearance-evidence`. It builds the renderer, resolver, and receiver fixture bundle, then captures the fixed Issue #15 fixture in a short-lived app-bundle WKWebView host. The capture checks text and focus contrast, measures input-boundary and chart-series contrast from screenshot pixels, and verifies content-image dimming and preserved media. Preview cases run through `DocumentReceiver` and confirm saved appearance and activation survive dismissal. The command requires a clean committed candidate and writes PNG captures and a digest sidecar to `.build/appearance-evidence/<candidate-sha>/`.
 
 ## Ownership and interfaces
 
