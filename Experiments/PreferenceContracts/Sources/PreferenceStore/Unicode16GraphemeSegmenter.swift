@@ -23,12 +23,12 @@ package enum Unicode16GraphemeSegmenter {
     private static let table: Table = {
         guard let url = Bundle.module.url(forResource: "unicode-grapheme-16", withExtension: "json"),
               let data = try? Data(contentsOf: url),
-              let table = try? JSONDecoder().decode(Table.self, from: data),
-              table.unicodeVersion == "16.0.0" else {
+              let decodedTable = try? JSONDecoder().decode(Table.self, from: data),
+              decodedTable.unicodeVersion == "16.0.0" else {
             preconditionFailure("The bundled Unicode grapheme table is missing or has the wrong version")
         }
 
-        return table
+        return decodedTable
     }()
 
     package static func clusters(in value: String) -> [String] {
@@ -57,13 +57,7 @@ package enum Unicode16GraphemeSegmenter {
             return true
         }
 
-        if previous == "L", ["L", "V", "LV", "LVT"].contains(current) {
-            return false
-        }
-        if ["LV", "V"].contains(previous), ["V", "T"].contains(current) {
-            return false
-        }
-        if ["LVT", "T"].contains(previous), current == "T" {
+        if continuesHangulCluster(after: previous, with: current) {
             return false
         }
 
@@ -90,6 +84,16 @@ package enum Unicode16GraphemeSegmenter {
         }
 
         return true
+    }
+
+    private static func continuesHangulCluster(after previous: String, with current: String) -> Bool {
+        if previous == "L", ["L", "V", "LV", "LVT"].contains(current) {
+            return true
+        }
+        if ["LV", "V"].contains(previous), ["V", "T"].contains(current) {
+            return true
+        }
+        return ["LVT", "T"].contains(previous) && current == "T"
     }
 
     private static func isControl(_ value: String) -> Bool {

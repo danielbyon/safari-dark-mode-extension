@@ -263,13 +263,13 @@ public struct PreferenceSampleView: View {
                 Text("\(Int(scale.range.upperBound))")
             }
             .accessibilityLabel(title)
-            .accessibilityValue("\(Int(raw)) percent")
+            .accessibilityValue("\(Self.adjustmentDisplayValue(raw)) percent")
             .accessibilityHint(
                 "Allowed adjustment range: \(Int(scale.range.lowerBound)) to \(Int(scale.range.upperBound)) percent."
             )
 
             HStack {
-                Text("\(Int(raw))% · From \(sourceLabel(appearance, field: fieldName))")
+                Text("\(Self.adjustmentDisplayValue(raw))% · From \(sourceLabel(appearance, field: fieldName))")
                     .font(.caption)
                 Spacer()
                 Button("Use Default \(title)") { store.send(.fieldEdited(field, .null)) }
@@ -287,6 +287,15 @@ public struct PreferenceSampleView: View {
                     .foregroundStyle(.orange)
             }
         }
+    }
+
+    /// Formats saved adjustments for the slider label without narrowing extreme values to `Int`.
+    static func adjustmentDisplayValue(_ raw: Double) -> String {
+        guard raw.isFinite, raw >= Double(Int.min), raw < Double(Int.max) else {
+            return String(raw)
+        }
+
+        return String(Int(raw))
     }
 
     private func previewStatus(_ appearance: SampleAppearance) -> some View {

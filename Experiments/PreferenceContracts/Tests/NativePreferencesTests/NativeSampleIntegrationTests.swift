@@ -266,6 +266,24 @@ final class NativeSampleIntegrationTests: XCTestCase {
         )
     }
 
+    func testVeryLargeFiniteAdjustmentRendersWithoutChangingTheSavedValue() async throws {
+        _ = NSApplication.shared
+        let db = try SampleDatabase()
+        let value = Double.greatestFiniteMagnitude
+        _ = try db.commit(db.host, ["brightness": .number(value)])
+        let view = try await openSample(db)
+        let host = NSHostingView(rootView: view)
+        host.frame.size = host.fittingSize
+        host.layoutSubtreeIfNeeded()
+
+        let mounted = try await waitForSampleView(view, in: host)
+        XCTAssertTrue(mounted)
+        XCTAssertEqual(
+            try PreferenceStore.open(at: db.url).read(db.host).fields["brightness"],
+            .number(value)
+        )
+    }
+
     func testSampleHostPreviewsRemovalAndDiscardsToAConcurrentWritersPageColor() async throws {
         _ = NSApplication.shared
         let db = try SampleDatabase()
