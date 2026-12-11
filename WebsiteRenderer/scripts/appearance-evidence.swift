@@ -871,7 +871,9 @@ private struct AppearanceEvidence {
                 canvas: chart.width === 260 && chart.height === 96,
                 nativeAppearanceMatchesScenario: window.matchMedia('(prefers-color-scheme: dark)').matches === expectedNativeDark,
             };
-            if (Object.values(fixtureReady).some((ready) => !ready)) throw new Error('Fixture rendering was not ready');
+            if (Object.values(fixtureReady).some((ready) => !ready)) {
+                throw new Error(`Fixture rendering was not ready: ${JSON.stringify(fixtureReady)}`);
+            }
             globalThis.__issue15FixtureReady = fixtureReady;
             return JSON.stringify(fixtureReady);
             """,
