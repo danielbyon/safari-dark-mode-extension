@@ -838,6 +838,46 @@ final class PreferenceSyncPersistenceTests: XCTestCase {
         XCTAssertTrue(try appearanceFirst.load().catalogOutbox.isEmpty)
     }
 
+    func testLocalCatalogRetryAfterRemoteEchoReturnsRecordedReceipt() throws {
+        let fixture = try SyncStoreFixture()
+        let syncIdentity = identity("account-a", "cloud-a", 1)
+        let store = try PreferenceStore.open(at: fixture.url)
+        let adapter = PreferenceSyncPersistenceAdapter(store: store)
+        try adapter.setParticipation(participation(.enabled, syncIdentity))
+        let operation = ThemeCatalogOperation(
+            operationID: "00000000-0000-0000-0000-000000000390",
+            baseRevision: 0,
+            themeID: "echo-forest",
+            action: .create(name: "Echo Forest", appearance: ["link": .string("#287a43")])
+        )
+
+        let firstReceipt = try adapter.applyLocalCatalog(operation)
+        let originalOutbox = try XCTUnwrap(adapter.load().pendingCatalogOutbox(for: syncIdentity).first)
+        XCTAssertTrue(try adapter.applyRemoteChanges(
+            [],
+            catalogMutations: [originalOutbox.mutation],
+            checkpoint: PreferenceSyncStudyCheckpoint(
+                identity: syncIdentity,
+                engineState: Data([1]),
+                changeToken: Data([1])
+            )
+        )
+        .isEmpty)
+
+        XCTAssertEqual(try adapter.applyLocalCatalog(operation), firstReceipt)
+        let changedRetry = ThemeCatalogOperation(
+            operationID: operation.operationID,
+            baseRevision: operation.baseRevision,
+            themeID: operation.themeID,
+            action: .create(name: "Changed Echo Forest", appearance: ["link": .string("#287a43")])
+        )
+        XCTAssertThrowsError(try adapter.applyLocalCatalog(changedRetry)) {
+            XCTAssertEqual(($0 as? PreferenceStoreError)?.code, "operationIDReused")
+        }
+        XCTAssertEqual(try store.read(.global).revision, firstReceipt.revision)
+        XCTAssertEqual(try adapter.load().pendingCatalogOutbox(for: syncIdentity), [originalOutbox])
+    }
+
     func testRemoteCatalogAndAppearanceBatchRollsBackWithItsCheckpoint() throws {
         let fixture = try SyncStoreFixture()
         let syncIdentity = identity("account-a", "cloud-a", 1)

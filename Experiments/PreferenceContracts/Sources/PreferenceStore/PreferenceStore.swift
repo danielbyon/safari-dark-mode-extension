@@ -1349,18 +1349,12 @@ extension PreferenceStore {
         let result = try db.transaction(writing: true) {
             try requireCurrentSchema()
             if try db.first(
-                """
-                SELECT 1 FROM receipts WHERE operation_id=?
-                UNION ALL
-                SELECT 1 FROM theme_catalog_sync_receipts WHERE operation_id=?
-                LIMIT 1
-                """,
-                [.text(prepared.id.uuidString), .text(prepared.id.uuidString)],
+                "SELECT 1 FROM receipts WHERE operation_id=?",
+                [.text(prepared.id.uuidString)],
                 { _ in true }
             ) != nil {
                 throw PreferenceStoreError.operationIDReused
             }
-            let identity = try themeCatalogOutboxIdentity()
             if let prior = try db.first(
                 "SELECT request, outcome FROM theme_catalog_receipts WHERE operation_id=?",
                 [.text(prepared.id.uuidString)],
@@ -1374,6 +1368,14 @@ extension PreferenceStore {
             ) {
                 return prior
             }
+            if try db.first(
+                "SELECT 1 FROM theme_catalog_sync_receipts WHERE operation_id=?",
+                [.text(prepared.id.uuidString)],
+                { _ in true }
+            ) != nil {
+                throw PreferenceStoreError.operationIDReused
+            }
+            let identity = try themeCatalogOutboxIdentity()
 
             let application = try applyThemeCatalogWithinTransaction(prepared)
             if case .applied = application.outcome, let identity, let mutation = application.mutation {
