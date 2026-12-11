@@ -651,8 +651,11 @@ private struct AppearanceEvidence {
     private func prepareFixture(_ page: EvidencePage, scenario: Scenario) async throws {
         let value = try await page.evaluate(
             """
-            const waitForFixturePromise = (promise, label) => new Promise((resolve, reject) => {
-                const timeout = setTimeout(() => reject(new Error(`Fixture timed out waiting for ${label}`)), 8000);
+            const waitForFixturePromise = (promise, label, diagnostics) => new Promise((resolve, reject) => {
+                const timeout = setTimeout(() => {
+                    const detail = diagnostics ? `: ${JSON.stringify(diagnostics())}` : '';
+                    reject(new Error(`Fixture timed out waiting for ${label}${detail}`));
+                }, 8000);
                 Promise.resolve(promise).then(
                     (result) => { clearTimeout(timeout); resolve(result); },
                     (error) => { clearTimeout(timeout); reject(error); },
@@ -703,7 +706,17 @@ private struct AppearanceEvidence {
             });
             video.preload = 'auto';
             video.load();
-            await waitForFixturePromise(videoMetadata, 'video metadata');
+            await waitForFixturePromise(videoMetadata, 'video metadata', () => ({
+                sourceAttributeScheme: video.getAttribute('src')?.split(':', 1)[0] ?? 'none',
+                sourceAttributeLength: video.getAttribute('src')?.length ?? 0,
+                currentSourceScheme: video.currentSrc.split(':', 1)[0] || 'none',
+                currentSourceLength: video.currentSrc.length,
+                networkState: video.networkState,
+                readyState: video.readyState,
+                errorCode: video.error?.code ?? null,
+                errorMessage: video.error?.message ?? null,
+                duration: Number.isFinite(video.duration) ? video.duration : null,
+            }));
             const frameSeek = new Promise((resolve, reject) => {
                 video.addEventListener('seeked', resolve, {once: true});
                 video.addEventListener('error', () => reject(new Error('Fixture video frame failed to decode')), {once: true});
