@@ -5,6 +5,31 @@ import WebKit
 import XCTest
 @testable import NativePreferences
 
+enum RendererFixtures {
+    private static var buildDirectory: URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("WebsiteRenderer/.build", isDirectory: true)
+    }
+
+    static func scripts() throws -> [Data] {
+        try [
+            "vendor/darkreader.js",
+            "isolated/inline-style-lease.mjs",
+            "isolated/applied-effect.mjs",
+            "isolated/appearance-renderer.mjs",
+        ].map { try Data(contentsOf: buildDirectory.appendingPathComponent($0)) }
+    }
+
+    static func inlineStyleBridge() throws -> Data {
+        try Data(contentsOf: buildDirectory.appendingPathComponent("main-world/inline-style-bridge.js"))
+    }
+}
+
 @MainActor
 final class OfflineResolverTests: XCTestCase {
     func testWindowlessWebKitMatchesEverySharedExpectation() async throws {
@@ -65,11 +90,33 @@ final class OfflineResolverTests: XCTestCase {
 
     func testSampleTextIsInertAndPageHasNoResolverOrNativeWriteChannel() async throws {
         _ = NSApplication.shared
-        let sample = try OfflineSample(resolverBytes: ResolverFixtures.bundle())
+        let sample = try OfflineSample(
+            resolverBytes: ResolverFixtures.bundle(),
+            rendererScripts: try RendererFixtures.scripts(),
+            inlineStyleBridgeBytes: try RendererFixtures.inlineStyleBridge()
+        )
         let vector = try XCTUnwrap(ResolverFixtures.vectors().first)
         let before = try await sample.evaluate(vector.input)
         let title = #"<b id="unexpected-element">Reader's "notebook" & notes</b>"#
-        try await sample.display(title: title, linkColor: "#123456")
+        let appearance = SampleAppearance(
+            fields: [
+                "theme": .string("graphite"),
+                "mode": .string("adaptive"),
+                "background": .string("#ffffff"),
+                "text": .string("#000000"),
+                "link": .string("#123456"),
+                "brightness": .number(100),
+                "contrast": .number(100),
+                "saturation": .number(100),
+                "warmth": .number(0),
+                "imageDimming": .number(0),
+            ],
+            sources: [:],
+            colorSources: [:],
+            unsupportedColorFields: []
+        )
+        let report = try await sample.display(title: title, appearance: appearance)
+        XCTAssertGreaterThan(report.contrastRatio ?? 0, 4.5)
         let document = try await sample.webView.callAsyncJavaScript(
             """
             return [
@@ -91,6 +138,16 @@ final class OfflineResolverTests: XCTestCase {
         let after = try await sample.evaluate(vector.input)
         XCTAssertEqual(try ResolverFixtures.json(after), vector.expected)
         XCTAssertEqual(before, after)
+    }
+
+    func testCSSColorCandidateUsesWebKitAssignmentAcceptance() async throws {
+        _ = NSApplication.shared
+        let sample = try OfflineSample(resolverBytes: ResolverFixtures.bundle())
+        let accepted = try await sample.firstAcceptedCSSColor(in: [
+            "rgb(8 12 16 / nope)",
+            "rgb(18 52 86)",
+        ])
+        XCTAssertEqual(accepted, 1)
     }
 
     func testOnlyTheInitialMainFrameBlankDocumentCanNavigate() {

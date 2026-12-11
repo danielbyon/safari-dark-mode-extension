@@ -13,9 +13,43 @@ final class NativeSampleIntegrationTests: XCTestCase {
             try await PreferenceSampleView.open(
                 address: "https://www.example.com/docs",
                 database: database.url,
-                resolverBytes: ResolverFixtures.bundle()
+                resolverBytes: ResolverFixtures.bundle(),
+                rendererScripts: try RendererFixtures.scripts(),
+                inlineStyleBridgeBytes: try RendererFixtures.inlineStyleBridge()
             )
         }
+    }
+
+    private func waitForSampleView(_ view: PreferenceSampleView, in host: NSView) async throws -> Bool {
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(5))
+        while clock.now < deadline {
+            host.layoutSubtreeIfNeeded()
+            if view.sample.webView.isDescendant(of: host) { return true }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        host.layoutSubtreeIfNeeded()
+        return view.sample.webView.isDescendant(of: host)
+    }
+
+    func testSamplePreviewStaysMountedWhileAppearanceControlsUpdate() async throws {
+        _ = NSApplication.shared
+        let database = try SampleDatabase()
+        let savedBeforePreview = try database.settings()
+        let view = try await openSample(database)
+        view.store.send(.fieldEdited(.brightness, .number(110)))
+        let host = NSHostingView(rootView: view)
+        host.frame.size = host.fittingSize
+        host.layoutSubtreeIfNeeded()
+
+        let mounted = try await waitForSampleView(view, in: host)
+        XCTAssertTrue(mounted)
+
+        view.store.send(.fieldEdited(.brightness, .number(120)))
+        host.layoutSubtreeIfNeeded()
+
+        XCTAssertTrue(view.sample.webView.isDescendant(of: host))
+        XCTAssertEqual(try database.settings(), savedBeforePreview)
     }
 
     func testCanonicalIdentitiesSurviveSQLiteReopenAndMatchInWebKit() async throws {
@@ -133,9 +167,10 @@ final class NativeSampleIntegrationTests: XCTestCase {
         let host = NSHostingView(rootView: view)
         host.frame.size = host.fittingSize
         host.layoutSubtreeIfNeeded()
-        XCTAssertTrue(view.sample.webView.isDescendant(of: host))
+        let previewMounted = try await waitForSampleView(view, in: host)
+        XCTAssertTrue(previewMounted)
         let draftPreview = try await view.render()
-        XCTAssertEqual(draftPreview.color, "yellow")
+        XCTAssertEqual(draftPreview.string("link"), "yellow")
 
         _ = try db.commit(db.host, ["link": .string("red")])
         let files = FileManager.default
@@ -167,10 +202,10 @@ final class NativeSampleIntegrationTests: XCTestCase {
         XCTAssertEqual(view.store.saved.revision, 2)
         XCTAssertEqual(view.store.draft, nextDraft)
         let retried = try await view.render()
-        XCTAssertEqual(retried.color, "purple")
+        XCTAssertEqual(retried.string("link"), "purple")
         await view.store.send(.discardTapped(view.store.editGeneration)).finish()
         let saved = try await view.render()
-        XCTAssertEqual(saved.color, "red")
+        XCTAssertEqual(saved.string("link"), "red")
         XCTAssertEqual(try db.settings().revision, 2)
     }
 
@@ -180,17 +215,53 @@ final class NativeSampleIntegrationTests: XCTestCase {
         let view = try await openSample(db)
         view.store.send(.linkEdited(.string("purple")))
         let preview = try await view.render()
-        XCTAssertEqual(preview.color, "purple")
+        XCTAssertEqual(preview.string("link"), "purple")
         let oldView = view.sample.webView
         // Deliver the termination callback directly. Both evaluations use real WebKit processes.
         view.sample.webViewWebContentProcessDidTerminate(oldView)
         XCTAssertEqual(view.sample.readiness, .unavailable)
-        XCTAssertEqual(view.store.draft?.link, .string("purple"))
+        XCTAssertEqual(view.store.draft?.fields[.link], .string("purple"))
         let recovered = try await view.render()
         XCTAssertFalse(oldView === view.sample.webView)
         XCTAssertEqual(view.sample.readiness, .ready)
         XCTAssertEqual(recovered, preview)
         XCTAssertEqual(try db.settings().revision, 0)
+    }
+
+    func testInvalidFunctionalColorFallsBackInWebKitWithoutRewritingTheSavedValue() async throws {
+        _ = NSApplication.shared
+        let db = try SampleDatabase()
+        let invalid = "rgb(10 20 30 / nope)"
+        _ = try db.commit(db.host, ["background": .string(invalid)])
+        let view = try await openSample(db)
+
+        let appearance = try await view.render()
+        XCTAssertEqual(appearance.string("background"), invalid)
+        XCTAssertEqual(appearance.renderedString("background"), "#202124")
+        XCTAssertTrue(appearance.unsupportedColorFields.contains("background"))
+        XCTAssertEqual(try PreferenceStore.open(at: db.url).read(db.host).fields["background"], .string(invalid))
+        let rendered = try await view.sample.webView.callAsyncJavaScript(
+            "return getComputedStyle(document.querySelector('article')).backgroundColor;",
+            contentWorld: .page
+        )
+        XCTAssertEqual(rendered as? String, "rgb(32, 33, 36)")
+    }
+
+    func testLegacyOutOfRangeAdjustmentUsesRenderFallbackWithoutChangingTheSavedValue() async throws {
+        _ = NSApplication.shared
+        let db = try SampleDatabase()
+        _ = try db.commit(db.host, ["brightness": .number(250)])
+        let view = try await openSample(db)
+
+        let appearance = try await view.render()
+
+        XCTAssertEqual(appearance.number("brightness", fallback: -1), 250)
+        XCTAssertEqual(appearance.renderedNumber("brightness", fallback: -1), 100)
+        XCTAssertTrue(appearance.unsupportedTransformFields.contains("brightness"))
+        XCTAssertEqual(
+            try PreferenceStore.open(at: db.url).read(db.host).fields["brightness"],
+            .number(250)
+        )
     }
 
     func testSampleHostPreviewsRemovalAndDiscardsToAConcurrentWritersPageColor() async throws {
@@ -204,13 +275,13 @@ final class NativeSampleIntegrationTests: XCTestCase {
         XCTAssertGreaterThan(host.fittingSize.height, 0)
         view.store.send(.linkEdited(.string("yellow")))
         let narrower = try await view.render()
-        XCTAssertEqual(narrower.color, "green")
-        XCTAssertEqual(narrower.source, db.page)
+        XCTAssertEqual(narrower.string("link"), "green")
+        XCTAssertEqual(narrower.source("link"), db.page)
         view.store.send(.scopeSelected(db.page))
         view.store.send(.linkEdited(.null))
         let inherited = try await view.render()
-        XCTAssertEqual(inherited.color, "blue")
-        XCTAssertEqual(inherited.source, db.host)
+        XCTAssertEqual(inherited.string("link"), "blue")
+        XCTAssertEqual(inherited.source("link"), db.host)
         let displayed = try await view.sample.webView.callAsyncJavaScript(
             "return getComputedStyle(document.querySelector('#sample-link')).color;",
             contentWorld: .page
@@ -220,8 +291,8 @@ final class NativeSampleIntegrationTests: XCTestCase {
         _ = try db.commit(db.page, ["link": .string("red")])
         await view.store.send(.discardTapped(view.store.editGeneration)).finish()
         let saved = try await view.render()
-        XCTAssertEqual(saved.color, "red")
-        XCTAssertEqual(saved.source, db.page)
+        XCTAssertEqual(saved.string("link"), "red")
+        XCTAssertEqual(saved.source("link"), db.page)
         XCTAssertEqual(view.store.saved.revision, 3)
         let restored = try await view.sample.webView.callAsyncJavaScript(
             "return getComputedStyle(document.querySelector('#sample-link')).color;",

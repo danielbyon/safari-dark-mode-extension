@@ -450,6 +450,64 @@ test("committed frame delivery binds renderer appearance to the trusted top-leve
     receiver.disconnect();
 });
 
+test("committed delivery advances through resolver candidates before applying an appearance", () => {
+    const recipient = {
+        profile: "normal",
+        privateBrowsing: false,
+        tab: 4,
+        frame: 0,
+        document: "top",
+        connection: "render-fallback",
+    };
+    let applied;
+    const receiver = new DocumentReceiver(
+        recipient,
+        () => authority,
+        () => 1,
+        (_effect, appearance) => {
+            applied = appearance;
+            return () => {};
+        },
+        () => {},
+    );
+    const custom = {kind: "theme", themeID: "night"};
+    const snapshot = {
+        revision: 3,
+        records: [
+            {scope: {kind: "global"}, fields: {theme: "night"}},
+            {scope: custom, fields: {brightness: 201, warmth: 30}},
+            {scope: {kind: "host", host: "books.example"}, fields: {
+                brightness: 250,
+                contrast: -1,
+                saturation: 250,
+                warmth: 101,
+                imageDimming: -1,
+                background: "rgb(8 12 16 / nope)",
+            }},
+        ],
+    };
+    const delivered = deliverCommittedPreferences(receiver, {
+        recipient,
+        generation: 0,
+        url: "https://books.example/",
+        topLevelURL: "https://books.example/",
+        topDocument: "top",
+        navigation: 0,
+        systemDark: true,
+        instant: new Date("2026-01-01T12:00:00Z"),
+        timeZone: "UTC",
+    }, {status: "committed", snapshot});
+
+    assert.equal(delivered, true);
+    assert.equal(applied?.brightness, 100);
+    assert.equal(applied?.contrast, 100);
+    assert.equal(applied?.saturation, 100);
+    assert.equal(applied?.warmth, 30);
+    assert.equal(applied?.imageDimming, 0);
+    assert.equal(applied?.background, "#202124");
+    receiver.disconnect();
+});
+
 test("a delivery for a different top-level URL cannot bind to the current document", () => {
     const { rendered, address, connect, deliver } = deliveryFixture();
     const parentURL = "https://parent.example/";

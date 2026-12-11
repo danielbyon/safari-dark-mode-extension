@@ -120,10 +120,54 @@ package struct PreferenceSyncStudyMetadata: Equatable, Codable, Sendable {
 package struct PreferenceSyncStudyOutboxEntry: Equatable, Codable, Sendable {
     package let identity: PreferenceSyncStudyIdentity
     package let operation: PreferenceOperation
+    package let themeIncarnation: String?
 
-    package init(identity: PreferenceSyncStudyIdentity, operation: PreferenceOperation) {
+    package init(identity: PreferenceSyncStudyIdentity, operation: PreferenceOperation, themeIncarnation: String? = nil) {
         self.identity = identity
         self.operation = operation
+        self.themeIncarnation = themeIncarnation
+    }
+
+    private enum CodingKeys: String, CodingKey { case identity, operation, themeIncarnation }
+
+    package init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        identity = try values.decode(PreferenceSyncStudyIdentity.self, forKey: .identity)
+        operation = try values.decode(PreferenceOperation.self, forKey: .operation)
+        themeIncarnation = try values.decodeIfPresent(String.self, forKey: .themeIncarnation)
+    }
+
+    package func encode(to encoder: any Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(identity, forKey: .identity)
+        try values.encode(operation, forKey: .operation)
+        try values.encodeIfPresent(themeIncarnation, forKey: .themeIncarnation)
+    }
+
+    package var remoteEdit: PreferenceSyncStudyRemotePreferenceEdit {
+        PreferenceSyncStudyRemotePreferenceEdit(operation: operation, themeIncarnation: themeIncarnation)
+    }
+}
+
+/// Carries the stable appearance-record identity alongside an unchanged version-one edit.
+package struct PreferenceSyncStudyRemotePreferenceEdit: Equatable, Sendable {
+    package let operation: PreferenceOperation
+    package let themeIncarnation: String?
+
+    package init(operation: PreferenceOperation, themeIncarnation: String? = nil) {
+        self.operation = operation
+        self.themeIncarnation = themeIncarnation
+    }
+}
+
+/// Keeps catalog lifecycle and name updates attached to their originating sync identity.
+package struct PreferenceSyncStudyCatalogOutboxEntry: Equatable, Codable, Sendable {
+    package let identity: PreferenceSyncStudyIdentity
+    package let mutation: PreferenceSyncStudyCatalogMutation
+
+    package init(identity: PreferenceSyncStudyIdentity, mutation: PreferenceSyncStudyCatalogMutation) {
+        self.identity = identity
+        self.mutation = mutation
     }
 }
 
@@ -131,14 +175,24 @@ package struct PreferenceSyncStudyOutboxEntry: Equatable, Codable, Sendable {
 package struct PreferenceSyncPersistenceSnapshot: Equatable, Sendable {
     package let metadata: PreferenceSyncStudyMetadata
     package let outbox: [PreferenceSyncStudyOutboxEntry]
+    package let catalogOutbox: [PreferenceSyncStudyCatalogOutboxEntry]
 
-    package init(metadata: PreferenceSyncStudyMetadata, outbox: [PreferenceSyncStudyOutboxEntry]) {
+    package init(
+        metadata: PreferenceSyncStudyMetadata,
+        outbox: [PreferenceSyncStudyOutboxEntry],
+        catalogOutbox: [PreferenceSyncStudyCatalogOutboxEntry] = []
+    ) {
         self.metadata = metadata
         self.outbox = outbox
+        self.catalogOutbox = catalogOutbox
     }
 
     package func pendingOutbox(for identity: PreferenceSyncStudyIdentity) -> [PreferenceSyncStudyOutboxEntry] {
         outbox.filter { $0.identity == identity }
+    }
+
+    package func pendingCatalogOutbox(for identity: PreferenceSyncStudyIdentity) -> [PreferenceSyncStudyCatalogOutboxEntry] {
+        catalogOutbox.filter { $0.identity == identity }
     }
 }
 
@@ -165,6 +219,11 @@ package final class PreferenceSyncPersistenceAdapter {
         try store.applyLocalSyncStudyOperation(operation)
     }
 
+    /// Saves a catalog decision and queues lifecycle metadata under the active identity.
+    package func applyLocalCatalog(_ operation: ThemeCatalogOperation) throws -> ThemeCatalogReceipt {
+        try store.applyThemeCatalog(operation)
+    }
+
     /// Applies explicit reconciliation edits for the currently enabled identity.
     package func enqueueReconciliation(
         _ operations: [PreferenceOperation],
@@ -181,9 +240,27 @@ package final class PreferenceSyncPersistenceAdapter {
         try store.applyRemoteSyncStudyOperations(operations, checkpoint: checkpoint)
     }
 
+    /// Commits preference and catalog changes with one checkpoint and no remote echo.
+    package func applyRemoteChanges(
+        _ edits: [PreferenceSyncStudyRemotePreferenceEdit],
+        catalogMutations: [PreferenceSyncStudyCatalogMutation],
+        checkpoint: PreferenceSyncStudyCheckpoint
+    ) throws -> [PreferenceSnapshot] {
+        try store.applyRemoteSyncStudyChanges(
+            edits,
+            catalogMutations: catalogMutations,
+            checkpoint: checkpoint
+        )
+    }
+
     /// Removes an entry only while the same account and configuration remain active.
     package func acknowledge(_ entry: PreferenceSyncStudyOutboxEntry) throws -> Bool {
         try store.acknowledgeSyncStudyOutbox(entry)
+    }
+
+    /// Removes one catalog update only while its account and configuration remain active.
+    package func acknowledgeCatalog(_ entry: PreferenceSyncStudyCatalogOutboxEntry) throws -> Bool {
+        try store.acknowledgeSyncStudyCatalogOutbox(entry)
     }
 
     /// Persists deletion progress without deleting local preferences.

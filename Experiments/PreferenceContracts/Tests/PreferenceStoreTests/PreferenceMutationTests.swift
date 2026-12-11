@@ -66,6 +66,22 @@ func assertLatestRead(
 }
 
 final class PreferenceMutationTests: XCTestCase {
+    func testVersionOneThemeCreationProvisioningDoesNotRepeatOnReceiptReplay() throws {
+        let fixture = try StoreFixture()
+        let store = try PreferenceStore.open(at: fixture.url)
+        let legacy = try HistoricalDatabase(fixture.url)
+        let theme = try PreferenceScope(kind: .theme, themeID: "legacy-forest")
+        let create = operation(["link": .string("green")], at: theme, expected: nil)
+
+        let receipt = try store.apply(create)
+        XCTAssertEqual(try legacy.integer("SELECT count(*) FROM theme_catalog"), 1)
+        XCTAssertEqual(try legacy.text("SELECT requested_name FROM theme_catalog"), "legacy-forest")
+
+        XCTAssertEqual(try store.apply(create), receipt)
+        XCTAssertEqual(try legacy.integer("SELECT count(*) FROM theme_catalog"), 1)
+        XCTAssertEqual(try legacy.integer("SELECT revision FROM store_revision WHERE id=1"), receipt.revision)
+    }
+
     func testThemeDeletionRequiresAnAtomicReplacementDecision() throws {
         let fixture = try StoreFixture()
         let store = try PreferenceStore.open(at: fixture.url)

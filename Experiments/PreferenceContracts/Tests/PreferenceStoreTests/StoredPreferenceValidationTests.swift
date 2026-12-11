@@ -49,7 +49,7 @@ final class StoredPreferenceValidationTests: XCTestCase {
         assertCorruptStore(try store.apply(operation([:], at: blocked, expected: "old-host", base: 3, action: .delete)))
         XCTAssertEqual(try store.read(scopes: [neighbor]).rows.first?.fields, ["activation": .string("on")])
         XCTAssertEqual(try db.integer("SELECT revision FROM store_revision"), 3)
-        XCTAssertEqual(try db.integer("PRAGMA user_version"), 2)
+        XCTAssertEqual(try db.integer("PRAGMA user_version"), 3)
         XCTAssertEqual(try db.integer("SELECT count(*) FROM receipts"), 0)
         XCTAssertEqual(try Data(contentsOf: fixture.url), bytes)
 

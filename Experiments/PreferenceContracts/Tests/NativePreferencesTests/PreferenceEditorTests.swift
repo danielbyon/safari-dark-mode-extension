@@ -125,6 +125,281 @@ final class PreferenceEditorTests: XCTestCase {
         XCTAssertNil(try disk.read(db.host).incarnation)
     }
 
+    func testIndependentAppearanceFieldsSaveTogetherInOneVersionOneOperation() async throws {
+        let db = try SampleDatabase()
+        let saved = try db.settings()
+        let target = try XCTUnwrap(saved.target(db.host))
+        let fields: [PreferenceEditor.EditableField: PreferenceValue] = [
+            .background: .string("#203040"),
+            .brightness: .number(85),
+        ]
+        let edits = Dictionary(uniqueKeysWithValues: fields.map { ($0.key.rawValue, $0.value) })
+        let store = TestStore(initialState: PreferenceEditor.State(selected: db.host, saved: saved)) {
+            PreferenceEditor(read: db.settings, write: db.write)
+        } withDependencies: { $0.uuid = .constant(id) }
+
+        await store.send(.fieldEdited(.brightness, .number(85))) {
+            $0.draft = PreferenceEditor.Draft(target: target, baseRevision: saved.revision, fields: [
+                .brightness: .number(85),
+            ])
+            $0.editGeneration = 1
+        }
+        await store.send(.fieldEdited(.background, .string("#203040"))) {
+            $0.draft?.fields = fields
+            $0.editGeneration = 2
+        }
+
+        let operation = PreferenceOperation(
+            operationID: id.uuidString,
+            baseRevision: saved.revision,
+            target: target,
+            action: .edit,
+            edits: edits
+        )
+        await store.send(.saveTapped(.selected)) {
+            $0.submission = .saving(operation, draftChanged: false)
+        }
+        await store.receive(\.writeFinished) {
+            $0.saved = try db.settings()
+            $0.draft = nil
+            $0.submission = .idle
+        }
+
+        XCTAssertEqual(try PreferenceStore.open(at: db.url).read(db.host).fields, edits)
+    }
+
+    func testCatalogCreateUsesItsOwnReceiptAndRefreshesAppearanceScopes() async throws {
+        let db = try SampleDatabase()
+        let saved = try db.settings()
+        let operation = ThemeCatalogOperation(
+            operationID: id.uuidString,
+            baseRevision: saved.revision,
+            themeID: "native-custom",
+            action: .create(name: "Night Coast", appearance: ["background": .string("#182630")])
+        )
+        let store = TestStore(initialState: PreferenceEditor.State(selected: db.host, saved: saved)) {
+            PreferenceEditor(read: db.settings, write: db.write, catalogWrite: db.catalogWrite)
+        } withDependencies: { $0.uuid = .constant(id) }
+
+        await store.send(.catalogTapped(themeID: operation.themeID, action: operation.action)) {
+            $0.catalogSubmission = .saving(operation)
+        }
+        await store.receive(\.catalogWriteFinished) {
+            $0.saved = try db.settings()
+            $0.catalogSubmission = .idle
+        }
+
+        let theme = try PreferenceScope(kind: .theme, themeID: operation.themeID)
+        XCTAssertEqual(store.state.saved.catalog.themes.first?.requestedName, "Night Coast")
+        XCTAssertEqual(store.state.saved.target(theme)?.expected, try PreferenceStore.open(at: db.url).read(theme).incarnation)
+        XCTAssertEqual(try PreferenceStore.open(at: db.url).read(theme).fields, ["background": .string("#182630")])
+    }
+
+    func testCatalogDeleteRetargetsAnEditorClosedOverTheRetiredTheme() async throws {
+        let db = try SampleDatabase()
+        let firstID = "native-first"
+        let replacementID = "native-replacement"
+        let created = try db.catalogWrite(ThemeCatalogOperation(
+            operationID: UUID().uuidString,
+            baseRevision: 0,
+            themeID: firstID,
+            action: .create(name: "First", appearance: ["background": .string("#101820")])
+        ))
+        _ = try db.catalogWrite(ThemeCatalogOperation(
+            operationID: UUID().uuidString,
+            baseRevision: created.settings.revision,
+            themeID: replacementID,
+            action: .create(name: "Replacement", appearance: ["background": .string("#182430")])
+        ))
+        let saved = try db.settings()
+        let retiredScope = try PreferenceScope(kind: .theme, themeID: firstID)
+        let replacementScope = try PreferenceScope(kind: .theme, themeID: replacementID)
+        let operationID = id.uuidString
+        let store = TestStore(initialState: PreferenceEditor.State(selected: retiredScope, saved: saved)) {
+            PreferenceEditor(read: db.settings, write: db.write, catalogWrite: db.catalogWrite)
+        } withDependencies: { $0.uuid = .constant(id) }
+        let action = ThemeCatalogAction.delete(replacement: .replace(with: replacementID))
+
+        await store.send(.catalogTapped(themeID: firstID, action: action)) {
+            $0.catalogSubmission = .saving(ThemeCatalogOperation(
+                operationID: operationID,
+                baseRevision: saved.revision,
+                themeID: firstID,
+                action: action
+            ))
+        }
+        await store.receive(\.catalogWriteFinished) {
+            $0.saved = try db.settings()
+            $0.selected = replacementScope
+            $0.editGeneration = 1
+            $0.catalogSubmission = .idle
+        }
+
+        XCTAssertNotNil(store.state.saved.target(replacementScope))
+        XCTAssertNil(store.state.saved.target(retiredScope))
+    }
+
+    func testDeletingByteDistinctThemeDoesNotRetargetTheSelectedTheme() async throws {
+        let db = try SampleDatabase()
+        let selectedID = "\u{00E9}"
+        let deletedID = "e\u{0301}"
+        let selectedScope = try PreferenceScope(kind: .theme, themeID: selectedID)
+        let created = try db.catalogWrite(ThemeCatalogOperation(
+            operationID: "10000000-0000-4000-8000-000000000041",
+            baseRevision: 0,
+            themeID: selectedID,
+            action: .create(name: "Selected", appearance: [:])
+        ))
+        _ = try db.catalogWrite(ThemeCatalogOperation(
+            operationID: "10000000-0000-4000-8000-000000000042",
+            baseRevision: created.settings.revision,
+            themeID: deletedID,
+            action: .create(name: "Deleted", appearance: [:])
+        ))
+        let saved = try db.settings()
+        let action = ThemeCatalogAction.delete(replacement: .inherit)
+        let operationID = UUID()
+        let store = TestStore(initialState: PreferenceEditor.State(selected: selectedScope, saved: saved)) {
+            PreferenceEditor(read: db.settings, write: db.write, catalogWrite: db.catalogWrite)
+        } withDependencies: { $0.uuid = .constant(operationID) }
+
+        await store.send(.catalogTapped(themeID: deletedID, action: action)) {
+            $0.catalogSubmission = .saving(ThemeCatalogOperation(
+                operationID: operationID.uuidString,
+                baseRevision: saved.revision,
+                themeID: deletedID,
+                action: action
+            ))
+        }
+        await store.receive(\.catalogWriteFinished) {
+            $0.saved = try db.settings()
+            $0.catalogSubmission = .idle
+        }
+
+        XCTAssertEqual(store.state.selected, selectedScope)
+    }
+
+    func testRetryDoesNotReuseCatalogOperationForByteDistinctThemeID() async throws {
+        let db = try SampleDatabase()
+        let saved = try db.settings()
+        let previousID = "\u{00E9}"
+        let retriedID = "e\u{0301}"
+        let action = ThemeCatalogAction.rename(name: "Renamed")
+        let previous = ThemeCatalogOperation(
+            operationID: "10000000-0000-4000-8000-000000000043",
+            baseRevision: saved.revision,
+            themeID: previousID,
+            action: action
+        )
+        let retryOperationID = UUID()
+        let expectedRetry = ThemeCatalogOperation(
+            operationID: retryOperationID.uuidString,
+            baseRevision: saved.revision,
+            themeID: retriedID,
+            action: action
+        )
+        let store = TestStore(initialState: PreferenceEditor.State(
+            selected: db.host,
+            saved: saved,
+            catalogSubmission: .failed(previous, .storeFailure)
+        )) {
+            PreferenceEditor(
+                read: db.settings,
+                write: db.write,
+                catalogWrite: { _ in throw PreferenceStoreError.themeRetired }
+            )
+        } withDependencies: { $0.uuid = .constant(retryOperationID) }
+
+        await store.send(.catalogTapped(themeID: retriedID, action: action)) {
+            $0.catalogSubmission = .saving(expectedRetry)
+        }
+        await store.receive(\.catalogWriteFinished) {
+            $0.catalogSubmission = .failed(expectedRetry, .themeRetired)
+        }
+    }
+
+    func testCatalogReceiptRequiresByteExactThemeID() async throws {
+        let db = try SampleDatabase()
+        let themeID = "\u{00E9}"
+        let alternateEncoding = "e\u{0301}"
+        let created = try db.catalogWrite(ThemeCatalogOperation(
+            operationID: "10000000-0000-4000-8000-000000000044",
+            baseRevision: 0,
+            themeID: themeID,
+            action: .create(name: "Selected", appearance: [:])
+        ))
+        let saved = created.settings
+        let retryOperationID = UUID()
+        let action = ThemeCatalogAction.rename(name: "Renamed")
+        let expected = ThemeCatalogOperation(
+            operationID: retryOperationID.uuidString,
+            baseRevision: saved.revision,
+            themeID: themeID,
+            action: action
+        )
+        let store = TestStore(initialState: PreferenceEditor.State(selected: db.host, saved: saved)) {
+            PreferenceEditor(read: db.settings, write: db.write, catalogWrite: { operation in
+                let committed = try db.catalogWrite(operation)
+                let receipt = ThemeCatalogReceipt(
+                    operationID: committed.receipt.operationID,
+                    revision: committed.receipt.revision,
+                    themeID: alternateEncoding
+                )
+                return SampleCatalogWrite(receipt: receipt, settings: committed.settings)
+            })
+        } withDependencies: { $0.uuid = .constant(retryOperationID) }
+
+        await store.send(.catalogTapped(themeID: themeID, action: action)) {
+            $0.catalogSubmission = .saving(expected)
+        }
+        await store.receive(\.catalogWriteFinished) {
+            $0.catalogSubmission = .failed(expected, .invalidReceipt)
+        }
+
+        XCTAssertEqual(store.state.saved, saved)
+    }
+
+    func testFieldEditRejectsAValueThatDoesNotMatchItsField() async throws {
+        let db = try SampleDatabase()
+        let saved = try db.settings()
+        let store = TestStore(initialState: PreferenceEditor.State(selected: db.host, saved: saved)) {
+            PreferenceEditor(read: db.settings, write: db.write)
+        }
+
+        await store.send(.fieldEdited(.brightness, .string("100")))
+
+        XCTAssertNil(store.state.draft)
+    }
+
+    func testFiniteAdjustmentOutsideSliderRangeIsWrittenWithoutClamping() async throws {
+        let db = try SampleDatabase()
+        let saved = try db.settings()
+        let target = try XCTUnwrap(saved.target(db.host))
+        let store = TestStore(initialState: PreferenceEditor.State(selected: db.host, saved: saved)) {
+            PreferenceEditor(read: db.settings, write: db.write)
+        } withDependencies: { $0.uuid = .constant(id) }
+        let operation = PreferenceOperation(
+            operationID: id.uuidString,
+            baseRevision: saved.revision,
+            target: target,
+            action: .edit,
+            edits: ["warmth": .number(275)]
+        )
+
+        await store.send(.fieldEdited(.warmth, .number(275))) {
+            $0.draft = PreferenceEditor.Draft(target: target, baseRevision: saved.revision, fields: [.warmth: .number(275)])
+            $0.editGeneration = 1
+        }
+        await store.send(.saveTapped(.selected)) { $0.submission = .saving(operation, draftChanged: false) }
+        await store.receive(\.writeFinished) {
+            $0.saved = try db.settings()
+            $0.draft = nil
+            $0.submission = .idle
+        }
+
+        XCTAssertEqual(try PreferenceStore.open(at: db.url).read(db.host).fields["warmth"], .number(275))
+    }
+
     func testOldReplyCannotDiscardNewerEditsOrRegressObservedRevision() async throws {
         let db = try SampleDatabase()
         let saved = try db.settings()
@@ -265,6 +540,10 @@ final class SampleDatabase: Sendable {
 
     func write(_ operation: PreferenceOperation) throws -> SampleWrite {
         try SampleWrite.apply(operation, database: url, scopes: [.global, .device, host, page])
+    }
+
+    func catalogWrite(_ operation: ThemeCatalogOperation) throws -> SampleCatalogWrite {
+        try SampleCatalogWrite.apply(operation, database: url, scopes: [.global, .device, host, page])
     }
 
     func command(target: PreferenceTarget, value: PreferenceValue, revision: Int, id: UUID) -> PreferenceOperation {

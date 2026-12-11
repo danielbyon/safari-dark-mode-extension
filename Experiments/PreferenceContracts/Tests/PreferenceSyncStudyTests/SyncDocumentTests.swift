@@ -4,6 +4,159 @@ import XCTest
 @testable import PreferenceSyncStudy
 
 final class SyncDocumentTests: XCTestCase {
+    func testOfflineCatalogNameCollisionsConvergeAcrossMergeOrders() throws {
+        let longA = String(repeating: "A", count: 64)
+        let reservedCopy = String(repeating: "a", count: 59) + " Copy"
+        let first = catalogMutation(
+            operationID: "10000000-0000-4000-8000-000000000101",
+            themeID: "a-winner",
+            name: longA
+        )
+        let second = catalogMutation(
+            operationID: "10000000-0000-4000-8000-000000000102",
+            themeID: "b-loser",
+            name: String(repeating: "a", count: 64)
+        )
+        let reserved = catalogMutation(
+            operationID: "10000000-0000-4000-8000-000000000103",
+            themeID: "c-reserved",
+            name: reservedCopy
+        )
+        var phone = SyncDocument(configurationID: "cloud-main")
+        var tablet = SyncDocument(configurationID: "cloud-main")
+        try phone.applyCatalogMutation(first)
+        try phone.applyCatalogMutation(reserved)
+        try tablet.applyCatalogMutation(second)
+
+        let phoneFirst = try tablet.merged(into: phone, configurationID: "cloud-main")
+        let tabletFirst = try phone.merged(into: tablet, configurationID: "cloud-main")
+        XCTAssertEqual(phoneFirst.effectiveCatalogEntries(), tabletFirst.effectiveCatalogEntries())
+        XCTAssertEqual(phoneFirst.effectiveCatalogEntries().map(\.themeID), ["a-winner", "b-loser", "c-reserved"])
+        XCTAssertEqual(phoneFirst.effectiveCatalogEntries().map(\.requestedName), [longA, String(repeating: "a", count: 64), reservedCopy])
+        XCTAssertEqual(phoneFirst.effectiveCatalogEntries().map(\.displayName), [
+            longA,
+            String(repeating: "a", count: 57) + " Copy 2",
+            reservedCopy,
+        ])
+    }
+
+    func testVersionOneAndCatalogOperationIDsCannotBeReusedInEitherMergeOrder() throws {
+        let sharedID = "40000000-0000-4000-8000-000000000002"
+        let mutation = catalogMutation(operationID: sharedID, themeID: "shared-id-theme", name: "Shared")
+        let edit = self.edit(
+            sharedID,
+            field("global", "global", "brightness"),
+            .number(110),
+            timestamp: 1,
+            replica: "phone"
+        )
+
+        var appearanceFirst = SyncDocument(configurationID: "cloud-main")
+        try appearanceFirst.apply(edit)
+        XCTAssertThrowsError(try appearanceFirst.applyCatalogMutation(mutation)) {
+            XCTAssertEqual($0 as? PreferenceSyncStudyError, .operationIDReused)
+        }
+
+        var catalogFirst = SyncDocument(configurationID: "cloud-main")
+        try catalogFirst.applyCatalogMutation(mutation)
+        XCTAssertThrowsError(try catalogFirst.apply(edit)) {
+            XCTAssertEqual($0 as? PreferenceSyncStudyError, .operationIDReused)
+        }
+    }
+
+    func testCatalogOperationReplayRequiresByteExactThemeAndReplacementIDs() throws {
+        let themeOperationID = "40000000-0000-4000-8000-000000000021"
+        let composed = catalogMutation(operationID: themeOperationID, themeID: "\u{00E9}", name: "Selected")
+        let decomposed = catalogMutation(operationID: themeOperationID, themeID: "e\u{0301}", name: "Selected")
+        var themeDocument = SyncDocument(configurationID: "cloud-main")
+        try themeDocument.applyCatalogMutation(composed)
+        XCTAssertThrowsError(try themeDocument.applyCatalogMutation(decomposed)) {
+            XCTAssertEqual($0 as? PreferenceSyncStudyError, .operationIDReused)
+        }
+
+        let replacementOperationID = "40000000-0000-4000-8000-000000000022"
+        let composedReplacement = PreferenceSyncStudyCatalogMutation(
+            operationID: replacementOperationID,
+            baseRevision: 1,
+            themeID: "retired-theme",
+            incarnation: "retired-incarnation",
+            requestedName: "Retired theme",
+            appearance: [:],
+            isDeleted: true,
+            replacement: .replace(with: "\u{00E9}")
+        )
+        let decomposedReplacement = PreferenceSyncStudyCatalogMutation(
+            operationID: replacementOperationID,
+            baseRevision: 1,
+            themeID: "retired-theme",
+            incarnation: "retired-incarnation",
+            requestedName: "Retired theme",
+            appearance: [:],
+            isDeleted: true,
+            replacement: .replace(with: "e\u{0301}")
+        )
+        var replacementDocument = SyncDocument(configurationID: "cloud-main")
+        try replacementDocument.applyCatalogMutation(composedReplacement)
+        XCTAssertThrowsError(try replacementDocument.applyCatalogMutation(decomposedReplacement)) {
+            XCTAssertEqual($0 as? PreferenceSyncStudyError, .operationIDReused)
+        }
+    }
+
+    func testLateAppearanceEditForRetiredThemeIsConsumedWithoutResurrection() throws {
+        let themeID = "late-edit-theme"
+        let incarnation = "inc-\(themeID)"
+        let created = catalogMutation(
+            operationID: "40000000-0000-4000-8000-000000000006",
+            themeID: themeID,
+            name: "Late Edit"
+        )
+        let deleted = PreferenceSyncStudyCatalogMutation(
+            operationID: "40000000-0000-4000-8000-000000000007",
+            baseRevision: 1,
+            themeID: themeID,
+            incarnation: incarnation,
+            requestedName: "Late Edit",
+            appearance: [:],
+            isDeleted: true,
+            replacement: .inherit
+        )
+        let key = field(themeScope(themeID), incarnation, "link")
+        let lateEdit = edit(
+            "40000000-0000-4000-8000-000000000008",
+            key,
+            .string("green"),
+            timestamp: 2,
+            replica: "phone"
+        )
+        var document = SyncDocument(configurationID: "cloud-main")
+        try document.applyCatalogMutation(created)
+        try document.applyCatalogMutation(deleted)
+
+        XCTAssertNoThrow(try document.apply(lateEdit))
+        XCTAssertNoThrow(try document.apply(lateEdit))
+        XCTAssertNil(document.value(for: key))
+        XCTAssertTrue(document.isDeleted(SyncRecordIdentity(scope: themeScope(themeID), incarnation: incarnation)))
+    }
+
+    func testCatalogDeletionCannotReplaceThemeWithItself() throws {
+        let mutation = PreferenceSyncStudyCatalogMutation(
+            operationID: "40000000-0000-4000-8000-000000000019",
+            baseRevision: 0,
+            themeID: "self-replacement",
+            incarnation: "inc-self-replacement",
+            requestedName: "Self replacement",
+            appearance: [:],
+            isDeleted: true,
+            replacement: .replace(with: "self-replacement")
+        )
+        var document = SyncDocument(configurationID: "cloud-main")
+
+        XCTAssertThrowsError(try document.applyCatalogMutation(mutation)) {
+            XCTAssertEqual($0 as? PreferenceSyncStudyError, .invalidOperation)
+        }
+        XCTAssertTrue(document.effectiveCatalogEntries().isEmpty)
+    }
+
     func testRecordIdentityUsesExactBytesForCanonicalEquivalentScopeStrings() throws {
         let firstTheme = "\u{1E0A}\u{0323}"
         let secondTheme = "D\u{0323}\u{0307}"
@@ -33,6 +186,23 @@ final class SyncDocumentTests: XCTestCase {
 
         XCTAssertEqual(document.themeDeletionChoice(for: first.scope), .replace(with: "theme:first-target"))
         XCTAssertEqual(document.themeDeletionChoice(for: second.scope), .replace(with: "theme:second-target"))
+    }
+
+    private func catalogMutation(
+        operationID: String,
+        themeID: String,
+        name: String
+    ) -> PreferenceSyncStudyCatalogMutation {
+        PreferenceSyncStudyCatalogMutation(
+            operationID: operationID,
+            baseRevision: 0,
+            themeID: themeID,
+            incarnation: "inc-\(themeID)",
+            requestedName: name,
+            appearance: [:],
+            isDeleted: false,
+            replacement: nil
+        )
     }
 
     func testOutOfOrderAndDuplicateEditsUseFieldVersionRatherThanDeliveryOrder() throws {

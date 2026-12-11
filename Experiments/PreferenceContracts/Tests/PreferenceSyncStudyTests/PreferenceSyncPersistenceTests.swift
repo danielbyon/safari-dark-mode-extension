@@ -728,7 +728,7 @@ final class PreferenceSyncPersistenceTests: XCTestCase {
         let fixture = try SyncStoreFixture()
         let identity = identity("account-a", "cloud-a", 1)
         let store = try PreferenceStore.open(at: fixture.url)
-        let adapter = try PreferenceSyncPersistenceAdapter(store: store)
+        let adapter = PreferenceSyncPersistenceAdapter(store: store)
         try adapter.setParticipation(participation(.enabled, identity))
         let mixedOperation = operation(
             "00000000-0000-0000-0000-000000000910",
@@ -741,6 +741,288 @@ final class PreferenceSyncPersistenceTests: XCTestCase {
         XCTAssertNil(try adapter.read(.global).fields["link"])
         XCTAssertNil(try adapter.read(.global).fields["paused"])
         XCTAssertTrue(try adapter.load().pendingOutbox(for: identity).isEmpty)
+    }
+
+    func testCatalogAndVersionOneThemeCreationConvergeInEitherDeliveryOrder() throws {
+        let identity = identity("account-a", "cloud-a", 1)
+        let theme = try PreferenceScope(kind: .theme, themeID: "sync-forest")
+        let sourceFixture = try SyncStoreFixture()
+        let sourceAdapter = PreferenceSyncPersistenceAdapter(store: try PreferenceStore.open(at: sourceFixture.url))
+        try sourceAdapter.setParticipation(participation(.enabled, identity))
+        let creation = operation(
+            "00000000-0000-0000-0000-000000000311",
+            base: 0,
+            ["link": .string("#287a43")],
+            expected: nil,
+            scope: theme
+        )
+        _ = try sourceAdapter.applyLocal(creation)
+        _ = try sourceAdapter.applyLocalCatalog(ThemeCatalogOperation(
+            operationID: "00000000-0000-0000-0000-000000000312",
+            baseRevision: 1,
+            themeID: "sync-forest",
+            action: .rename(name: "Forest")
+        ))
+        let sourceOutbox = try sourceAdapter.load()
+        let appearanceEntry = try XCTUnwrap(sourceOutbox.pendingOutbox(for: identity).first)
+        let catalogEntry = try XCTUnwrap(sourceOutbox.pendingCatalogOutbox(for: identity).first)
+        XCTAssertEqual(appearanceEntry.themeIncarnation, catalogEntry.mutation.incarnation)
+
+        let catalogFirstFixture = try SyncStoreFixture()
+        let catalogFirst = PreferenceSyncPersistenceAdapter(store: try PreferenceStore.open(at: catalogFirstFixture.url))
+        try catalogFirst.setParticipation(participation(.enabled, identity))
+        _ = try catalogFirst.applyRemoteChanges(
+            [],
+            catalogMutations: [catalogEntry.mutation],
+            checkpoint: PreferenceSyncStudyCheckpoint(identity: identity, engineState: Data([1]), changeToken: Data([1]))
+        )
+        _ = try catalogFirst.applyRemoteChanges(
+            [appearanceEntry.remoteEdit],
+            catalogMutations: [],
+            checkpoint: PreferenceSyncStudyCheckpoint(identity: identity, engineState: Data([2]), changeToken: Data([2]))
+        )
+
+        let appearanceFirstFixture = try SyncStoreFixture()
+        let appearanceFirst = PreferenceSyncPersistenceAdapter(store: try PreferenceStore.open(at: appearanceFirstFixture.url))
+        try appearanceFirst.setParticipation(participation(.enabled, identity))
+        _ = try appearanceFirst.applyRemoteChanges(
+            [appearanceEntry.remoteEdit],
+            catalogMutations: [],
+            checkpoint: PreferenceSyncStudyCheckpoint(identity: identity, engineState: Data([1]), changeToken: Data([1]))
+        )
+        _ = try appearanceFirst.applyRemoteChanges(
+            [],
+            catalogMutations: [catalogEntry.mutation],
+            checkpoint: PreferenceSyncStudyCheckpoint(identity: identity, engineState: Data([2]), changeToken: Data([2]))
+        )
+
+        let firstTheme = try catalogFirst.read(theme)
+        let secondTheme = try appearanceFirst.read(theme)
+        XCTAssertEqual(firstTheme.incarnation, appearanceEntry.themeIncarnation)
+        XCTAssertEqual(secondTheme.incarnation, appearanceEntry.themeIncarnation)
+        XCTAssertEqual(firstTheme.fields, ["link": .string("#287a43")])
+        XCTAssertEqual(secondTheme.fields, firstTheme.fields)
+        XCTAssertEqual(try PreferenceStore.open(at: catalogFirstFixture.url).readThemeCatalog().themes.first?.displayName, "Forest")
+        XCTAssertEqual(try PreferenceStore.open(at: appearanceFirstFixture.url).readThemeCatalog().themes.first?.displayName, "Forest")
+        XCTAssertTrue(try catalogFirst.load().outbox.isEmpty)
+        XCTAssertTrue(try catalogFirst.load().catalogOutbox.isEmpty)
+        XCTAssertTrue(try appearanceFirst.load().outbox.isEmpty)
+        XCTAssertTrue(try appearanceFirst.load().catalogOutbox.isEmpty)
+    }
+
+    func testRemoteCatalogAndAppearanceBatchRollsBackWithItsCheckpoint() throws {
+        let fixture = try SyncStoreFixture()
+        let syncIdentity = identity("account-a", "cloud-a", 1)
+        let store = try PreferenceStore.open(at: fixture.url)
+        let adapter = PreferenceSyncPersistenceAdapter(store: store)
+        try adapter.setParticipation(participation(.enabled, syncIdentity))
+        let theme = try PreferenceScope(kind: .theme, themeID: "rollback-theme")
+        let rejectedEdit = operation(
+            "00000000-0000-0000-0000-000000000313",
+            base: 0,
+            ["link": .string("#287a43")],
+            expected: "stale-incarnation",
+            scope: theme
+        )
+        let mutation = PreferenceSyncStudyCatalogMutation(
+            operationID: "00000000-0000-0000-0000-000000000314",
+            baseRevision: 0,
+            themeID: "rollback-theme",
+            incarnation: "rollback-incarnation",
+            requestedName: "Rollback",
+            appearance: [:],
+            isDeleted: false,
+            replacement: nil
+        )
+        let checkpoint = PreferenceSyncStudyCheckpoint(
+            identity: syncIdentity,
+            engineState: Data("rolled-back".utf8),
+            changeToken: Data("rolled-back-token".utf8)
+        )
+
+        XCTAssertThrowsError(try adapter.applyRemoteChanges(
+            [PreferenceSyncStudyRemotePreferenceEdit(operation: rejectedEdit, themeIncarnation: mutation.incarnation)],
+            catalogMutations: [mutation],
+            checkpoint: checkpoint
+        ))
+        XCTAssertTrue(try store.readThemeCatalog().themes.isEmpty)
+        XCTAssertEqual(try store.read(.global).revision, 0)
+        XCTAssertNil(try adapter.load().metadata.checkpoint)
+        XCTAssertTrue(try adapter.load().outbox.isEmpty)
+        XCTAssertTrue(try adapter.load().catalogOutbox.isEmpty)
+    }
+
+    func testDeleteFirstDeliveryConsumesStaleThemeEditAndAdvancesCheckpoint() throws {
+        let fixture = try SyncStoreFixture()
+        let syncIdentity = identity("account-a", "cloud-a", 1)
+        let store = try PreferenceStore.open(at: fixture.url)
+        let adapter = PreferenceSyncPersistenceAdapter(store: store)
+        try adapter.setParticipation(participation(.enabled, syncIdentity))
+        let themeID = "delete-first-theme"
+        let theme = try PreferenceScope(kind: .theme, themeID: themeID)
+        let incarnation = "delete-first-incarnation"
+        let created = PreferenceSyncStudyCatalogMutation(
+            operationID: "40000000-0000-4000-8000-000000000003",
+            baseRevision: 0,
+            themeID: themeID,
+            incarnation: incarnation,
+            requestedName: "Delete First",
+            appearance: [:],
+            isDeleted: false,
+            replacement: nil
+        )
+        let firstCheckpoint = PreferenceSyncStudyCheckpoint(
+            identity: syncIdentity,
+            engineState: Data([1]),
+            changeToken: Data([1])
+        )
+        _ = try adapter.applyRemoteChanges([], catalogMutations: [created], checkpoint: firstCheckpoint)
+
+        let deletion = PreferenceSyncStudyCatalogMutation(
+            operationID: "40000000-0000-4000-8000-000000000004",
+            baseRevision: 1,
+            themeID: themeID,
+            incarnation: incarnation,
+            requestedName: "Delete First",
+            appearance: [:],
+            isDeleted: true,
+            replacement: .inherit
+        )
+        let deletionCheckpoint = PreferenceSyncStudyCheckpoint(
+            identity: syncIdentity,
+            engineState: Data([2]),
+            changeToken: Data([2])
+        )
+        _ = try adapter.applyRemoteChanges([], catalogMutations: [deletion], checkpoint: deletionCheckpoint)
+
+        let staleEdit = operation(
+            "40000000-0000-4000-8000-000000000005",
+            base: 1,
+            ["link": .string("#287a43")],
+            expected: incarnation,
+            scope: theme
+        )
+        let finalCheckpoint = PreferenceSyncStudyCheckpoint(
+            identity: syncIdentity,
+            engineState: Data([3]),
+            changeToken: Data([3])
+        )
+        let snapshots = try adapter.applyRemoteChanges(
+            [PreferenceSyncStudyRemotePreferenceEdit(operation: staleEdit, themeIncarnation: incarnation)],
+            catalogMutations: [],
+            checkpoint: finalCheckpoint
+        )
+
+        XCTAssertTrue(snapshots.isEmpty)
+        XCTAssertNil(try store.read(theme).incarnation)
+        XCTAssertTrue(try XCTUnwrap(store.readThemeCatalog().themes.first).isDeleted)
+        XCTAssertEqual(try adapter.load().metadata.checkpoint, finalCheckpoint)
+        XCTAssertTrue(try adapter.load().outbox.isEmpty)
+        XCTAssertTrue(try adapter.load().catalogOutbox.isEmpty)
+    }
+
+    func testRemoteCatalogOperationIDCannotBeReusedByEitherLocalOperationPath() throws {
+        let sharedID = "40000000-0000-4000-8000-000000000009"
+        let syncIdentity = identity("account-a", "cloud-a", 1)
+        let mutation = PreferenceSyncStudyCatalogMutation(
+            operationID: sharedID,
+            baseRevision: 0,
+            themeID: "remote-id-theme",
+            incarnation: "remote-id-incarnation",
+            requestedName: "Remote ID",
+            appearance: [:],
+            isDeleted: false,
+            replacement: nil
+        )
+
+        let remoteFirstFixture = try SyncStoreFixture()
+        let remoteFirstStore = try PreferenceStore.open(at: remoteFirstFixture.url)
+        let remoteFirst = PreferenceSyncPersistenceAdapter(store: remoteFirstStore)
+        try remoteFirst.setParticipation(participation(.enabled, syncIdentity))
+        let checkpoint = PreferenceSyncStudyCheckpoint(
+            identity: syncIdentity,
+            engineState: Data([1]),
+            changeToken: Data([1])
+        )
+        _ = try remoteFirst.applyRemoteChanges([], catalogMutations: [mutation], checkpoint: checkpoint)
+        let global = try remoteFirstStore.read(.global)
+        XCTAssertThrowsError(try remoteFirstStore.apply(PreferenceOperation(
+            operationID: sharedID,
+            baseRevision: global.revision,
+            target: PreferenceTarget(scope: .global, expected: global.incarnation),
+            action: .edit,
+            edits: ["background": .string("#204060")]
+        ))) {
+            XCTAssertEqual(($0 as? PreferenceStoreError)?.code, "operationIDReused")
+        }
+        XCTAssertThrowsError(try remoteFirstStore.applyThemeCatalog(ThemeCatalogOperation(
+            operationID: sharedID,
+            baseRevision: global.revision,
+            themeID: "different-remote-id-theme",
+            action: .create(name: "Different", appearance: [:])
+        ))) {
+            XCTAssertEqual(($0 as? PreferenceStoreError)?.code, "operationIDReused")
+        }
+        XCTAssertEqual(try remoteFirstStore.read(.global).revision, 1)
+        XCTAssertEqual(try remoteFirst.load().metadata.checkpoint, checkpoint)
+        XCTAssertTrue(try remoteFirst.load().outbox.isEmpty)
+        XCTAssertTrue(try remoteFirst.load().catalogOutbox.isEmpty)
+
+        let localFirstFixture = try SyncStoreFixture()
+        let localFirstStore = try PreferenceStore.open(at: localFirstFixture.url)
+        let localFirst = PreferenceSyncPersistenceAdapter(store: localFirstStore)
+        try localFirst.setParticipation(participation(.enabled, syncIdentity))
+        let emptyGlobal = try localFirstStore.read(.global)
+        _ = try localFirst.applyLocal(PreferenceOperation(
+            operationID: sharedID,
+            baseRevision: emptyGlobal.revision,
+            target: PreferenceTarget(scope: .global, expected: emptyGlobal.incarnation),
+            action: .edit,
+            edits: ["background": .string("#204060")]
+        ))
+        XCTAssertThrowsError(try localFirst.applyRemoteChanges(
+            [],
+            catalogMutations: [mutation],
+            checkpoint: checkpoint
+        )) {
+            XCTAssertEqual(($0 as? PreferenceStoreError)?.code, "operationIDReused")
+        }
+        XCTAssertEqual(try localFirstStore.read(.global).revision, 1)
+        XCTAssertTrue(try localFirstStore.readThemeCatalog().themes.isEmpty)
+        XCTAssertNil(try localFirst.load().metadata.checkpoint)
+        XCTAssertEqual(try localFirst.load().outbox.count, 1)
+        XCTAssertTrue(try localFirst.load().catalogOutbox.isEmpty)
+    }
+
+    func testRemoteCatalogDeletionCannotCommitSelfReplacementOrCheckpoint() throws {
+        let fixture = try SyncStoreFixture()
+        let store = try PreferenceStore.open(at: fixture.url)
+        let adapter = PreferenceSyncPersistenceAdapter(store: store)
+        let syncIdentity = identity("account-a", "cloud-a", 1)
+        try adapter.setParticipation(participation(.enabled, syncIdentity))
+        let mutation = PreferenceSyncStudyCatalogMutation(
+            operationID: "40000000-0000-4000-8000-000000000020",
+            baseRevision: 0,
+            themeID: "self-replacement",
+            incarnation: "inc-self-replacement",
+            requestedName: "Self replacement",
+            appearance: [:],
+            isDeleted: true,
+            replacement: .replace(with: "self-replacement")
+        )
+        let checkpoint = PreferenceSyncStudyCheckpoint(
+            identity: syncIdentity,
+            engineState: Data([1]),
+            changeToken: Data([1])
+        )
+
+        XCTAssertThrowsError(try adapter.applyRemoteChanges([], catalogMutations: [mutation], checkpoint: checkpoint)) {
+            XCTAssertEqual(($0 as? PreferenceStoreError)?.code, "invalidOperation")
+        }
+        XCTAssertEqual(try store.read(.global).revision, 0)
+        XCTAssertTrue(try store.readThemeCatalog().themes.isEmpty)
+        XCTAssertNil(try adapter.load().metadata.checkpoint)
+        XCTAssertTrue(try adapter.load().catalogOutbox.isEmpty)
     }
 
     func testRemoteChangesAndEngineCheckpointPersistTogetherWithoutEcho() throws {

@@ -5,14 +5,17 @@ let package = Package(
     name: "PreferenceContracts",
     platforms: [.macOS(.v13), .iOS(.v16)],
     products: [
+        .executable(name: "AppearanceSample", targets: ["AppearanceSampleApp"]),
         .executable(name: "PreferenceWriter", targets: ["PreferenceWriter"]),
         .library(name: "BridgeControls", targets: ["BridgeControls"])
     ],
     dependencies: [
-        .package(url: "https://github.com/pointfreeco/swift-composable-architecture", exact: "1.26.2")
+        .package(url: "https://github.com/pointfreeco/swift-composable-architecture", exact: "1.26.2"),
+.package(url: "https://github.com/BarredEwe/Prefire.git", exact: "6.4.0"),
+.package(url: "https://github.com/pointfreeco/swift-snapshot-testing", from: "1.18.0")
     ],
     targets: [
-        .target(name: "PreferenceStore"),
+        .target(name: "PreferenceStore", resources: [.process("Resources/unicode-case-fold-16.json")]),
         .target(name: "PreferenceSyncStudy", dependencies: ["PreferenceStore"]),
         .target(name: "BridgeControls", dependencies: ["PreferenceStore"]),
         .testTarget(name: "BridgeControlsTests", dependencies: ["BridgeControls", "PreferenceStore"]),
@@ -21,6 +24,12 @@ let package = Package(
             name: "PreferenceSyncWriter",
             dependencies: ["PreferenceStore"],
             path: "Tests/PreferenceSyncWriter"
+        ),
+        .executableTarget(
+            name: "AppearanceSampleApp",
+            dependencies: ["NativePreferences"],
+path: "Fixtures/AppearanceSampleApp",
+exclude: ["README.md"]
         ),
         .target(name: "NativePreferences", dependencies: [
             "PreferenceStore",
@@ -31,8 +40,10 @@ let package = Package(
             "PreferenceSyncStudy", "PreferenceStore", "PreferenceSyncWriter"
         ]),
         .testTarget(name: "NativePreferencesTests", dependencies: [
-            "NativePreferences", "PreferenceStore",
+"NativePreferences", "PreferenceStore",
+.product(name: "Prefire", package: "Prefire"),
+.product(name: "SnapshotTesting", package: "swift-snapshot-testing"),
             .product(name: "ComposableArchitecture", package: "swift-composable-architecture")
-        ])
+        ], plugins: [.plugin(name: "PrefireTestsPlugin", package: "Prefire")])
     ]
 )

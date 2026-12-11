@@ -1,0 +1,99 @@
+diff --git a/src/defaults.ts b/src/defaults.ts
+index 7e73c07..400ee21 100644
+--- a/src/defaults.ts
++++ b/src/defaults.ts
+@@ -23,6 +23,7 @@ export const DEFAULT_THEME: Theme = {
+     mode: 1,
+     brightness: 100,
+     contrast: 100,
++    saturation: 100,
+     grayscale: 0,
+     sepia: 0,
+     useFont: false,
+diff --git a/src/definitions.d.ts b/src/definitions.d.ts
+index e38faf5..0736eaa 100644
+--- a/src/definitions.d.ts
++++ b/src/definitions.d.ts
+@@ -56,6 +56,7 @@ export interface Theme {
+     mode: FilterMode;
+     brightness: number;
+     contrast: number;
++    saturation: number;
+     grayscale: number;
+     sepia: number;
+     useFont: boolean;
+diff --git a/src/generators/css-filter.ts b/src/generators/css-filter.ts
+index 8f67a4b..eb76cd6 100644
+--- a/src/generators/css-filter.ts
++++ b/src/generators/css-filter.ts
+@@ -125,6 +125,9 @@ export function getCSSFilterValue(config: Theme): string | null {
+     if (config.contrast !== 100) {
+         filters.push(`contrast(${config.contrast}%)`);
+     }
++    if (config.saturation !== 100) {
++        filters.push(`saturate(${config.saturation}%)`);
++    }
+     if (config.grayscale !== 0) {
+         filters.push(`grayscale(${config.grayscale}%)`);
+     }
+diff --git a/src/generators/utils/matrix.ts b/src/generators/utils/matrix.ts
+index 72fa9a3..bb60a92 100644
+--- a/src/generators/utils/matrix.ts
++++ b/src/generators/utils/matrix.ts
+@@ -11,6 +11,9 @@ export function createFilterMatrix(config: Theme): Matrix5x5 {
+     if (config.grayscale !== 0) {
+         m = multiplyMatrices(m, Matrix.grayscale(config.grayscale / 100));
+     }
++    if (config.saturation !== 100) {
++        m = multiplyMatrices(m, Matrix.saturation(config.saturation / 100));
++    }
+     if (config.contrast !== 100) {
+         m = multiplyMatrices(m, Matrix.contrast(config.contrast / 100));
+     }
+@@ -85,1 +88,11 @@ export const Matrix = {
++    saturation(v: number): Matrix5x5 {
++        return [
++            [0.213 + 0.787 * v, 0.715 - 0.715 * v, 0.072 - 0.072 * v, 0, 0],
++            [0.213 - 0.213 * v, 0.715 + 0.285 * v, 0.072 - 0.072 * v, 0, 0],
++            [0.213 - 0.213 * v, 0.715 - 0.715 * v, 0.072 + 0.928 * v, 0, 0],
++            [0, 0, 0, 1, 0],
++            [0, 0, 0, 0, 1],
++        ];
++    },
++
+     grayscale(v: number): Matrix5x5 {
+         return [
+             [(0.2126 + 0.7874 * (1 - v)), (0.7152 - 0.7152 * (1 - v)), (0.0722 - 0.0722 * (1 - v)), 0, 0],
+diff --git a/src/inject/dynamic-theme/modify-colors.ts b/src/inject/dynamic-theme/modify-colors.ts
+index 719fc8a..edd977a 100644
+--- a/src/inject/dynamic-theme/modify-colors.ts
++++ b/src/inject/dynamic-theme/modify-colors.ts
+@@ -35,6 +35,7 @@ export const themeCacheKeys: Array<keyof Theme> = [
+     'mode',
+     'brightness',
+     'contrast',
++    'saturation',
+     'grayscale',
+     'sepia',
+     'darkSchemeBackgroundColor',
+diff --git a/src/utils/validation.ts b/src/utils/validation.ts
+index 550d2dc..40b1334 100644
+--- a/src/utils/validation.ts
++++ b/src/utils/validation.ts
+@@ -202,6 +202,7 @@ export function validateTheme(theme: Partial<Theme> | null | undefined): ThemeVa
+     validateProperty(theme, 'mode', isOneOf(0, 1), DEFAULT_THEME);
+     validateProperty(theme, 'brightness', isNumberBetween(0, 200), DEFAULT_THEME);
+     validateProperty(theme, 'contrast', isNumberBetween(0, 200), DEFAULT_THEME);
++    validateProperty(theme, 'saturation', isNumberBetween(0, 200), DEFAULT_THEME);
+     validateProperty(theme, 'grayscale', isNumberBetween(0, 100), DEFAULT_THEME);
+     validateProperty(theme, 'sepia', isNumberBetween(0, 100), DEFAULT_THEME);
+     validateProperty(theme, 'useFont', isBoolean, DEFAULT_THEME);
+diff --git a/src/generators/utils/matrix.ts b/src/generators/utils/matrix.ts
+index 72fa9a3..e639633 100644
+--- a/src/generators/utils/matrix.ts
++++ b/src/generators/utils/matrix.ts
+@@ -8,1 +8,2 @@ export function createFilterMatrix(config: Theme): Matrix5x5 {
++    // Matrix multiplication applies the rightmost operation first; keep adjustments in reverse order.
+     if (config.sepia !== 0) {
+         m = multiplyMatrices(m, Matrix.sepia(config.sepia / 100));
+     }

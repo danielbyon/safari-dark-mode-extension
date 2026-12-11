@@ -6,6 +6,7 @@ import {NativeAppearanceMonitor} from "../../Experiments/PreferenceContracts/Web
 import {createRendererResourceLoader, DocumentReceiver} from "../../Experiments/PreferenceContracts/Web/src/receiver.ts";
 import "../src/inline-style-lease.mjs";
 import "../src/applied-effect.mjs";
+import "../src/appearance-renderer.mjs";
 import {readAdaptedRenderer} from "../scripts/adapted-renderer.mjs";
 
 const {createAppliedEffect} = globalThis.WebsiteRenderer;
@@ -25,10 +26,191 @@ function page(t, head = "", body = "", url = "http://localhost/fixture-csp.html"
     window.SVGTextElement ??= class extends window.SVGElement {};
     t.after(() => window.close());
     window.eval(renderer);
+    window.WebsiteRenderer = globalThis.WebsiteRenderer;
     return {document: window.document, renderer: window.DarkReader, window};
 }
 
 const themeMeta = '<meta name="theme-color" content="#f4f4f4">';
+
+test("an eligible preview reaches the maintained renderer and keeps its authority and resource scope", async (t) => {
+    const url = "https://appearance.example/article";
+    const {document, renderer, window} = page(t, "", "<article><a href='#next'>Next</a><div class='compatibility-banner'>Banner</div></article>", url);
+    const originalEnable = renderer.enable.bind(renderer);
+    let appliedTheme;
+    let appliedFixes;
+    renderer.enable = (theme, fixes) => {
+        appliedTheme = theme;
+        appliedFixes = fixes;
+        return originalEnable(theme, fixes);
+    };
+    const authority = {
+        grant: "granted",
+        paused: false,
+        access: {status: "valid", evidence: {validity: {kind: "nonExpiring"}}},
+        nativeAppearance: "light",
+        topDocument: "top",
+        navigation: 0,
+        topLevelURL: url,
+        editor: "appearance-editor",
+    };
+    const recipient = {
+        profile: "normal",
+        privateBrowsing: false,
+        tab: 1,
+        frame: 1,
+        document: "article",
+        connection: "appearance-renderer",
+    };
+    const appearance = {
+        mode: "palette",
+        theme: "ocean",
+        background: "#102030",
+        text: "#e0f4ff",
+        link: "#62d2ed",
+        brightness: 120,
+        contrast: 80,
+        saturation: 160,
+        warmth: 10,
+        imageDimming: 0,
+    };
+    let context;
+    let resourceLoader;
+    let compatibilityLookups = 0;
+    const receiver = new DocumentReceiver(
+        recipient,
+        () => authority,
+        () => 1,
+        (_effect, resolved, appliedContext) => {
+            context = appliedContext;
+            resourceLoader = context.createResourceLoader({granted: () => false});
+            return globalThis.WebsiteRenderer.createAppearanceEffect({
+                document,
+                renderer,
+                appearance: resolved,
+                url: context.url,
+                isCurrent: context.isCurrent,
+                resourceLoader,
+                compatibilityFixesForURL: (address) => {
+                    compatibilityLookups += 1;
+                    assert.equal(address, url);
+                    return {
+                        version: "fixture-v1",
+                        css: ".compatibility-banner { color: #102030 !important; }",
+                    };
+                },
+            });
+        },
+        () => {},
+    );
+    t.after(() => receiver.disconnect());
+
+    assert.equal(receiver.deliver({
+        recipient,
+        revision: 1,
+        generation: 1,
+        topDocument: "top",
+        topLevelURL: url,
+        navigation: 0,
+        policy: {active: false, useMyTheme: true, preview: true},
+        editor: "appearance-editor",
+        appearance,
+    }), true);
+    assert.equal(context.effect, "preview");
+    assert.equal(context.url, url);
+    assert.equal(context.isCurrent(), true);
+    assert.equal(compatibilityLookups, 1);
+    assert.equal(appliedTheme?.brightness, 120);
+    assert.equal(appliedTheme?.contrast, 80);
+    assert.equal(appliedTheme?.saturation, 160);
+    assert.equal(appliedTheme?.sepia, 10);
+    assert.doesNotMatch(appliedFixes?.css ?? "", /saturate\(160%\)/);
+    assert.equal(window.getComputedStyle(document.querySelector(".compatibility-banner")).color, "rgb(16, 32, 48)");
+    assert.equal(await resourceLoader.authorize({url: "https://assets.example/chart.css", responseType: "text"}), false);
+
+    authority.nativeAppearance = "dark";
+    assert.equal(receiver.deliver({
+        recipient,
+        revision: 2,
+        generation: 2,
+        topDocument: "top",
+        topLevelURL: url,
+        navigation: 0,
+        policy: {active: true, useMyTheme: false, preview: true},
+        editor: "appearance-editor",
+        appearance,
+    }), true);
+    assert.equal(context.effect, "preview");
+    assert.equal(context.isCurrent(), true);
+    assert.equal(compatibilityLookups, 2);
+    assert.ok(document.querySelector("style.darkreader"));
+
+    authority.paused = true;
+    assert.equal(context.isCurrent(), false);
+    receiver.refresh();
+    await frame(window);
+    assert.equal(document.querySelector("style.darkreader"), null);
+});
+
+test("permission, invalid access, unknown access, and Pause Everywhere block preview effects", (t) => {
+    const url = "https://appearance.example/article";
+    const recipient = {
+        profile: "normal",
+        privateBrowsing: false,
+        tab: 1,
+        frame: 1,
+        document: "article",
+        connection: "fix-denial",
+    };
+    const validAuthority = {
+        grant: "granted",
+        paused: false,
+        access: {status: "valid", evidence: {validity: {kind: "nonExpiring"}}},
+        nativeAppearance: "light",
+        topDocument: "top",
+        navigation: 0,
+        topLevelURL: url,
+        editor: "appearance-editor",
+    };
+    const appearance = {
+        mode: "palette", theme: "ocean", background: "#102030", text: "#e0f4ff", link: "#62d2ed",
+        brightness: 100, contrast: 100, saturation: 100, warmth: 0, imageDimming: 0,
+    };
+    const denials = [
+        ["permission", {grant: "denied"}],
+        ["inactive access", {access: {status: "inactive"}}],
+        ["expired access", {access: {status: "valid", evidence: {validity: {kind: "finite", validUntil: 0}}}}],
+        ["unknown access", {access: {status: "unknown"}}],
+        ["pause", {paused: true}],
+    ];
+
+    for (const [name, denial] of denials) {
+        let applyCalls = 0;
+        const authority = {...validAuthority, ...denial};
+        const receiver = new DocumentReceiver(
+            recipient,
+            () => authority,
+            () => 1,
+            () => {
+                applyCalls += 1;
+                return () => {};
+            },
+            () => {},
+        );
+        t.after(() => receiver.disconnect());
+        receiver.deliver({
+            recipient,
+            revision: 1,
+            generation: 1,
+            topDocument: "top",
+            topLevelURL: url,
+            navigation: 0,
+            policy: {active: false, useMyTheme: true, preview: true},
+            editor: "appearance-editor",
+            appearance,
+        });
+        assert.equal(applyCalls, 0, name);
+    }
+});
 
 test("static marker collisions retain their original nodes and contents across enable and disable", (t) => {
     const {document, renderer} = page(t, `

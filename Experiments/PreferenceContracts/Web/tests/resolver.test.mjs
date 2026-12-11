@@ -283,3 +283,100 @@ test("unrepresentable theme identifiers cannot enter a patch or a deletion chain
     assert.deepEqual(atPage({ ...snapshot(), replacements: { dusk: malformed } }), { error: "invalid-snapshot" });
     assert.deepEqual(atPage({ ...snapshot(), replacements: { [malformed]: null } }), { error: "invalid-snapshot" });
 });
+
+test("render projection keeps raw color values and supplies ordered theme fallbacks", () => {
+    const custom = theme("night");
+    const saved = snapshot(
+        record(global, { theme: "night" }),
+        record(custom, { background: "rgb(8 12 16 / nope)", text: "ivory", link: "blue" }),
+        record(host, { background: "var(--missing-background)" }),
+    );
+    const before = JSON.stringify(saved);
+    const result = evaluate({ op: "render", source: "committed", url, saved });
+
+    assert.equal(result.appearance.background, "var(--missing-background)");
+    assert.deepEqual(result.colorCandidates.background, [
+        { value: "var(--missing-background)", source: host },
+        { value: "rgb(8 12 16 / nope)", source: custom },
+        { value: "#202124", source: theme("graphite") },
+    ]);
+    assert.equal(result.appearance.text, "ivory");
+    assert.deepEqual(result.colorCandidates.text, [
+        { value: "ivory", source: custom },
+        { value: "#e8eaed", source: theme("graphite") },
+    ]);
+    assert.equal(JSON.stringify(saved), before);
+});
+
+test("render projection keeps finite adjustments and supplies bounded fallback candidates", () => {
+    const custom = theme("night");
+    const saved = snapshot(
+        record(global, {theme: "night"}),
+        record(custom, {brightness: 140, contrast: 201, saturation: 150, warmth: 40, imageDimming: 60}),
+        record(host, {brightness: 250, contrast: -1, saturation: 250, warmth: 101, imageDimming: -1}),
+    );
+    const before = JSON.stringify(saved);
+    const result = evaluate({op: "render", source: "committed", url, saved});
+
+    assert.deepEqual({
+        brightness: result.appearance.brightness,
+        contrast: result.appearance.contrast,
+        saturation: result.appearance.saturation,
+        warmth: result.appearance.warmth,
+        imageDimming: result.appearance.imageDimming,
+    }, {brightness: 250, contrast: -1, saturation: 250, warmth: 101, imageDimming: -1});
+    assert.deepEqual(result.numericCandidates.brightness, [
+        {value: 250, source: host},
+        {value: 140, source: custom},
+        {value: 100, source: theme("graphite")},
+    ]);
+    assert.deepEqual(result.numericCandidates.contrast, [
+        {value: -1, source: host},
+        {value: 201, source: custom},
+        {value: 100, source: theme("graphite")},
+    ]);
+    assert.deepEqual(result.numericCandidates.saturation, [
+        {value: 250, source: host},
+        {value: 150, source: custom},
+        {value: 100, source: theme("graphite")},
+    ]);
+    assert.deepEqual(result.numericCandidates.warmth, [
+        {value: 101, source: host},
+        {value: 40, source: custom},
+        {value: 0, source: theme("graphite")},
+    ]);
+    assert.deepEqual(result.numericCandidates.imageDimming, [
+        {value: -1, source: host},
+        {value: 60, source: custom},
+        {value: 0, source: theme("graphite")},
+    ]);
+    assert.equal(JSON.stringify(saved), before);
+});
+
+test("render preview edits active custom themes without writing them", () => {
+    const custom = theme("night");
+    const other = theme("other");
+    const saved = snapshot(
+        record(global, { theme: "night" }),
+        record(custom, { background: "#182838" }),
+        record(other, { background: "#314253" }),
+    );
+    const draft = { scope: custom, edits: { background: "#263746", brightness: 72 } };
+    const result = evaluate({ op: "render", source: "committed", url, saved, draft });
+
+    assert.equal(result.appearance.background, "#263746");
+    assert.equal(result.appearance.brightness, 72);
+    assert.deepEqual(result.sources.background, custom);
+    assert.deepEqual(result.colorCandidates.background[0], { value: "#263746", source: custom });
+    assert.deepEqual(saved.records[1].fields, { background: "#182838" });
+
+    const otherPreview = evaluate({ op: "render", source: "committed", url, saved,
+        draft: { scope: other, edits: { background: "#263746" } } });
+    assert.equal(otherPreview.appearance.theme, "other");
+    assert.equal(otherPreview.appearance.background, "#263746");
+    assert.deepEqual(otherPreview.sources.background, other);
+    assert.deepEqual(saved.records[2].fields, { background: "#314253" });
+
+    assert.deepEqual(evaluate({ op: "render", source: "committed", url, saved,
+        draft: { scope: theme("missing"), edits: { background: "#263746" } } }), { error: "unrelated-scope" });
+});

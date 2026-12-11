@@ -1,11 +1,69 @@
 <!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><title>Preference bridge controls</title></head>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Appearance</title>
+  <style>
+    body { color-scheme: light dark; font: menu; margin: 0; min-width: 22rem; }
+    main { display: grid; gap: 0.75rem; padding: 1rem; }
+    h1 { font-size: 1rem; margin: 0; }
+    .scope-note, .control-output { color: color-mix(in srgb, currentColor 72%, transparent); font-size: 0.85rem; margin: 0; }
+    .color-grid { display: grid; gap: 0.6rem; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .color-control, .slider-control { display: grid; gap: 0.35rem; }
+    .slider-label { display: flex; justify-content: space-between; gap: 0.5rem; }
+    .actions { display: flex; gap: 0.5rem; }
+    #result { margin: 0; min-height: 1.25em; }
+    :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
+  </style>
+</head>
 <body>
-  <label>Global background value <input id="background" type="text"></label>
-  <button id="read" type="button">Read global setting</button>
-  <button id="write" type="button" disabled>Write global background setting</button>
-  <pre id="result" aria-live="polite"></pre>
+  <main aria-labelledby="title">
+    <h1 id="title">Appearance</h1>
+    <p class="scope-note">These controls edit the global appearance. More specific site or theme settings can override these values.</p>
+
+    <label for="mode">Color mode</label>
+    <select id="mode" name="mode">
+      <option value="adaptive">Adaptive</option>
+      <option value="palette">Palette</option>
+    </select>
+
+    <fieldset>
+      <legend>Palette colors</legend>
+      <div class="color-grid">
+        <div class="color-control"><label for="background">Background</label><input id="background" name="background" type="color" value="#202124"></div>
+        <div class="color-control"><label for="text">Text</label><input id="text" name="text" type="color" value="#e8eaed"></div>
+        <div class="color-control"><label for="link">Links</label><input id="link" name="link" type="color" value="#90bfff"></div>
+      </div>
+    </fieldset>
+
+    <div class="slider-control">
+      <label class="slider-label" for="brightness"><span>Brightness</span><output class="control-output" id="brightness-value" for="brightness">100%</output></label>
+      <input id="brightness" name="brightness" type="range" min="0" max="200" step="1" value="100" aria-valuetext="100 percent">
+    </div>
+    <div class="slider-control">
+      <label class="slider-label" for="contrast"><span>Contrast</span><output class="control-output" id="contrast-value" for="contrast">100%</output></label>
+      <input id="contrast" name="contrast" type="range" min="0" max="200" step="1" value="100" aria-valuetext="100 percent">
+    </div>
+    <div class="slider-control">
+      <label class="slider-label" for="saturation"><span>Saturation</span><output class="control-output" id="saturation-value" for="saturation">100%</output></label>
+      <input id="saturation" name="saturation" type="range" min="0" max="200" step="1" value="100" aria-valuetext="100 percent">
+    </div>
+    <div class="slider-control">
+      <label class="slider-label" for="warmth"><span>Warmth</span><output class="control-output" id="warmth-value" for="warmth">0%</output></label>
+      <input id="warmth" name="warmth" type="range" min="0" max="100" step="1" value="0" aria-valuetext="0 percent">
+    </div>
+    <div class="slider-control">
+      <label class="slider-label" for="imageDimming"><span>Image dimming</span><output class="control-output" id="imageDimming-value" for="imageDimming">0%</output></label>
+      <input id="imageDimming" name="imageDimming" type="range" min="0" max="100" step="1" value="0" aria-valuetext="0 percent">
+    </div>
+
+    <div class="actions">
+      <button id="read" type="button">Read saved appearance</button>
+      <button id="write" type="button" disabled>Save appearance</button>
+    </div>
+    <p id="result" role="status" aria-live="polite" aria-atomic="true">Reading saved global appearance…</p>
+  </main>
   <script src="popup.js"></script>
 </body>
 </html>

@@ -207,10 +207,32 @@ struct SyncDocument: Equatable, Sendable {
     private(set) var operationsByID: [String: SyncEdit] = [:]
     private(set) var tombstones: [SyncRecordIdentity: SyncRecordTombstone] = [:]
     private(set) var tombstoneOperationsByID: [String: SyncRecordTombstone] = [:]
+    private(set) var catalogByThemeID: [ThemeReferenceID: PreferenceSyncStudyCatalogMutation] = [:]
+    private(set) var catalogOperationsByID: [String: PreferenceSyncStudyCatalogMutation] = [:]
 
     init(configurationID: String, verifiedDomains: Set<PreferenceScope> = []) {
         self.configurationID = configurationID
         self.verifiedDomains = verifiedDomains
+    }
+
+    /// Returns active themes with the deterministic display names used by both peers.
+    func effectiveCatalogEntries() -> [ThemeCatalogEntry] {
+        let active = catalogByThemeID.values.filter { !$0.isDeleted }
+        let projected = ThemeName.effectiveDisplayNames(active.compactMap { mutation in
+            mutation.requestedName.map { (id: mutation.themeID, requestedName: $0) }
+        })
+        var namesByID: [Data: String] = [:]
+        for item in projected { namesByID[Data(item.themeID.utf8)] = item.value }
+        return active.compactMap { mutation in
+            guard let requestedName = mutation.requestedName else { return nil }
+            return ThemeCatalogEntry(
+                themeID: mutation.themeID,
+                requestedName: requestedName,
+                displayName: namesByID[Data(mutation.themeID.utf8)] ?? requestedName,
+                isDeleted: false,
+                replacement: nil
+            )
+        }.sorted { Array($0.themeID.utf8).lexicographicallyPrecedes(Array($1.themeID.utf8)) }
     }
 
     /// A local edit is recorded after this replica's resolver context admits it.
@@ -221,6 +243,91 @@ struct SyncDocument: Equatable, Sendable {
     /// A validated remote edit is stored here; merge checks it against the receiving replica's resolver verdict.
     mutating func applyAdmittedRemoteEdit(_ edit: SyncEdit) throws {
         try apply(edit, domainAdmission: .prevalidatedRemote)
+    }
+
+    /// Merges catalog names and lifecycle outcomes by stable theme ID.
+    mutating func applyCatalogMutation(_ mutation: PreferenceSyncStudyCatalogMutation) throws {
+        try applyCatalogMutation(mutation, domainAdmission: .receiverVerified(verifiedDomains))
+    }
+
+    /// Stores a catalog update that has already passed the transport and account checks.
+    mutating func applyAdmittedRemoteCatalogMutation(_ mutation: PreferenceSyncStudyCatalogMutation) throws {
+        try applyCatalogMutation(mutation, domainAdmission: .prevalidatedRemote)
+    }
+
+    private mutating func applyCatalogMutation(
+        _ mutation: PreferenceSyncStudyCatalogMutation,
+        domainAdmission: SyncFieldPolicy.DomainAdmission
+    ) throws {
+        guard UUID(uuidString: mutation.operationID) != nil,
+              (0 ... 9_007_199_254_740_991).contains(mutation.baseRevision),
+              let scope = try? PreferenceScope(kind: .theme, themeID: mutation.themeID),
+              mutation.themeID != "graphite", mutation.themeID != "ocean",
+              let requestedName = mutation.requestedName,
+              let normalizedName = ThemeName.normalized(requestedName),
+              normalizedName.utf8.elementsEqual(requestedName.utf8),
+              let incarnation = mutation.incarnation, !incarnation.isEmpty,
+              domainAdmission.permits(scope),
+              mutation.appearance.allSatisfy({ PreferenceOperation.accepts($0.key, value: $0.value, at: .theme) }) else {
+            throw PreferenceSyncStudyError.invalidOperation
+        }
+        if mutation.isDeleted {
+            guard let replacement = mutation.replacement, mutation.appearance.isEmpty else {
+                throw PreferenceSyncStudyError.invalidOperation
+            }
+            if case let .replace(themeID) = replacement,
+               !PreferenceScope.isThemeID(themeID) || PreferenceScope.themeIDsMatch(themeID, mutation.themeID) {
+                throw PreferenceSyncStudyError.invalidOperation
+            }
+        } else if mutation.replacement != nil {
+            throw PreferenceSyncStudyError.invalidOperation
+        }
+
+        if operationsByID[mutation.operationID] != nil || tombstoneOperationsByID[mutation.operationID] != nil {
+            throw PreferenceSyncStudyError.operationIDReused
+        }
+        if let prior = catalogOperationsByID[mutation.operationID] {
+            guard let priorPayload = exactCatalogMutationPayload(prior),
+                  let replayPayload = exactCatalogMutationPayload(mutation),
+                  priorPayload == replayPayload else {
+                throw PreferenceSyncStudyError.operationIDReused
+            }
+            return
+        }
+        catalogOperationsByID[mutation.operationID] = mutation
+
+        let identifier = ThemeReferenceID(mutation.themeID)
+        if let current = catalogByThemeID[identifier] {
+            if current.isDeleted && !mutation.isDeleted { return }
+            if current.isDeleted == mutation.isDeleted,
+               !catalogMutationWins(mutation, over: current) {
+                return
+            }
+        }
+        catalogByThemeID[identifier] = mutation
+
+        guard mutation.isDeleted,
+              let scopeIdentity = PreferenceSyncFieldPolicy.synchronizationIdentity(for: scope) else {
+            return
+        }
+        let choice: ThemeDeletionChoice
+        switch mutation.replacement! {
+        case let .replace(themeID):
+            let reference = themeID == "graphite" || themeID == "ocean" ? themeID : "theme:" + themeID
+            choice = .replace(with: reference)
+        case .inherit: choice = .inherit
+        }
+        try deleteRecord(
+            SyncRecordIdentity(scope: scopeIdentity, incarnation: incarnation),
+            operationID: mutation.operationID,
+            version: EditVersion(
+                timestamp: Int64(mutation.baseRevision),
+                replicaID: mutation.operationID,
+                operationID: mutation.operationID
+            ),
+            themeChoice: choice,
+            domainAdmission: domainAdmission
+        )
     }
 
     private mutating func apply(_ edit: SyncEdit, domainAdmission: SyncFieldPolicy.DomainAdmission) throws {
@@ -239,11 +346,11 @@ struct SyncDocument: Equatable, Sendable {
         guard !edit.operationID.isEmpty, edit.version.operationID == edit.operationID else {
             throw PreferenceSyncStudyError.invalidOperation
         }
-        guard tombstoneOperationsByID[edit.operationID] == nil else {
+        guard catalogOperationsByID[edit.operationID] == nil else {
             throw PreferenceSyncStudyError.operationIDReused
         }
-        guard tombstones[edit.key.record] == nil else {
-            throw PreferenceSyncStudyError.deletedRecord
+        guard tombstoneOperationsByID[edit.operationID] == nil else {
+            throw PreferenceSyncStudyError.operationIDReused
         }
 
         if let prior = operationsByID[edit.operationID] {
@@ -253,12 +360,41 @@ struct SyncDocument: Equatable, Sendable {
 
             return
         }
+        let retiredTheme: Bool
+        if record.scope.kind == .theme, let themeID = record.scope.themeID {
+            retiredTheme = catalogByThemeID[ThemeReferenceID(themeID)]?.isDeleted == true
+        } else {
+            retiredTheme = false
+        }
+        if retiredTheme {
+            operationsByID[edit.operationID] = edit
+            return
+        }
+        if tombstones[edit.key.record] != nil {
+            throw PreferenceSyncStudyError.deletedRecord
+        }
         operationsByID[edit.operationID] = edit
 
         if let current = editsByField[edit.key], !(current.version < edit.version) {
             return
         }
         editsByField[edit.key] = edit
+    }
+
+private func exactCatalogMutationPayload(_ mutation: PreferenceSyncStudyCatalogMutation) -> Data? {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.sortedKeys]
+    return try? encoder.encode(mutation)
+}
+
+    private func catalogMutationWins(
+        _ candidate: PreferenceSyncStudyCatalogMutation,
+        over current: PreferenceSyncStudyCatalogMutation
+    ) -> Bool {
+        if candidate.baseRevision != current.baseRevision {
+            return candidate.baseRevision > current.baseRevision
+        }
+        return Array(candidate.operationID.utf8).lexicographicallyPrecedes(Array(current.operationID.utf8)) == false
     }
 
     /// A merge preserves receiver-local state and adds source operations admitted by the receiver's resolver verdict.
@@ -292,6 +428,13 @@ struct SyncDocument: Equatable, Sendable {
         }
 
         var result = Self(configurationID: configurationID, verifiedDomains: receiver.verifiedDomains)
+        let catalogOperations = Array(receiver.catalogOperationsByID.values) + Array(catalogOperationsByID.values)
+        for mutation in catalogOperations.sorted(by: {
+            if $0.baseRevision != $1.baseRevision { return $0.baseRevision < $1.baseRevision }
+            return Array($0.operationID.utf8).lexicographicallyPrecedes(Array($1.operationID.utf8))
+        }) {
+            try result.applyCatalogMutation(mutation, domainAdmission: .prevalidatedRemote)
+        }
         for tombstone in receiver.tombstones.values where receiverAdmission.permits(tombstone.record) {
             try result.deleteRecord(
                 tombstone.record,
@@ -334,7 +477,10 @@ struct SyncDocument: Equatable, Sendable {
             return value
         }
 
-        let availableCustomThemes = Set(editsByField.keys.compactMap { fieldKey -> ThemeReferenceID? in
+        var availableCustomThemes = Set(catalogByThemeID.compactMap { id, mutation in
+            mutation.isDeleted ? nil : id
+        })
+        availableCustomThemes.formUnion(editsByField.keys.compactMap { fieldKey -> ThemeReferenceID? in
             guard !isDeleted(fieldKey.record),
                   let themeReference = PreferenceSyncFieldPolicy.themeReference(
                       forScopeIdentity: fieldKey.record.scope

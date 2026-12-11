@@ -47,10 +47,15 @@ public final class PreferenceStore {
             }
         }
 
-        func enqueue(_ operation: PreferenceOperation, for identity: PreferenceSyncStudyIdentity) throws {
+        func enqueue(
+            _ operation: PreferenceOperation,
+            snapshot: PreferenceSnapshot,
+            for identity: PreferenceSyncStudyIdentity
+        ) throws {
             try store.insertSyncOutbox(PreferenceSyncStudyOutboxEntry(
                 identity: identity,
-                operation: operation
+                operation: operation,
+                themeIncarnation: snapshot.scope.kind == .theme ? snapshot.incarnation : nil
             ))
         }
     }
@@ -82,10 +87,10 @@ public final class PreferenceStore {
             }
         }
         let connection = try SQLiteDatabase(at: url, flags: SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE)
-        if try connection.integer("PRAGMA user_version") != 2 {
+        if try connection.integer("PRAGMA user_version") != 3 {
             try connection.transaction(writing: true) {
-                let version = try recognizedVersion(in: connection)
-                if version == 2 {
+                var version = try recognizedVersion(in: connection)
+                if version == 3 {
                     return
                 } // Another opener finished the migration while this one waited.
                 if version == 1 {
@@ -101,15 +106,22 @@ public final class PreferenceStore {
                     CREATE TABLE preferences (scope TEXT COLLATE BINARY PRIMARY KEY NOT NULL, incarnation TEXT,
                                               guard_revision INTEGER NOT NULL, fields TEXT NOT NULL)
                     """)
+                    version = 1
                 }
-                // Version one tracked the whole record. Its last revision remains the conservative
-                // lower bound for any edit. New edits also track each touched field, including removals.
-                try connection.execute("ALTER TABLE preferences ADD COLUMN field_revisions TEXT NOT NULL DEFAULT '{}'")
-                try connection.execute("""
-                CREATE TABLE receipts (operation_id TEXT PRIMARY KEY NOT NULL, request TEXT NOT NULL,
-                                       outcome TEXT NOT NULL)
-                """)
-                try connection.execute("PRAGMA user_version=2")
+                if version == 1 {
+                    // Version one tracked whole records. Field revisions preserve independent edits and receipt rows preserve retries.
+                    try connection.execute("ALTER TABLE preferences ADD COLUMN field_revisions TEXT NOT NULL DEFAULT '{}'")
+                    try connection.execute("""
+                    CREATE TABLE receipts (operation_id TEXT PRIMARY KEY NOT NULL, request TEXT NOT NULL,
+                                           outcome TEXT NOT NULL)
+                    """)
+                    try connection.execute("PRAGMA user_version=2")
+                    version = 2
+                }
+                if version == 2 {
+                    try Self.migrateThemeCatalog(in: connection)
+                    try connection.execute("PRAGMA user_version=3")
+                }
             }
         }
         return PreferenceStore(connection, verifiedDomains: verifiedDomains)
@@ -129,7 +141,7 @@ public final class PreferenceStore {
             }
             let snapshotRevision = try revision()
             let rows = try scopes.map { scope in
-                let record = try record(for: scope, key: canonicalJSON(scope))
+                let record = try record(for: scope, key: canonicalJSON(scope), includeCatalogIncarnation: true)
                 return record.snapshot(scope: scope, revision: snapshotRevision, operationID: nil)
             }
             return (snapshotRevision, rows)
@@ -162,21 +174,25 @@ public final class PreferenceStore {
         )
         let application = try applyWithinTransaction(prepared)
         if application.isNew,
-           case .applied = application.outcome,
+           case let .applied(snapshot) = application.outcome,
            let outboxIdentity {
-            try syncCoordinator.enqueue(prepared.operation, for: outboxIdentity)
+            try syncCoordinator.enqueue(prepared.operation, snapshot: snapshot, for: outboxIdentity)
         }
         return application.outcome
     }
 
     /// Applies an operation inside its caller's transaction and reports whether it created a receipt.
-    private func applyWithinTransaction(_ operation: PreferenceOperation) throws
+    private func applyWithinTransaction(
+        _ operation: PreferenceOperation,
+        themeIncarnation: String? = nil
+    ) throws
         -> (outcome: RecordedOutcome, isNew: Bool) {
-        try applyWithinTransaction(PreparedPreferenceOperation(operation))
+        try applyWithinTransaction(PreparedPreferenceOperation(operation), themeIncarnation: themeIncarnation)
     }
 
     private func applyWithinTransaction(
-        _ prepared: PreparedPreferenceOperation
+        _ prepared: PreparedPreferenceOperation,
+        themeIncarnation: String? = nil
     ) throws -> (outcome: RecordedOutcome, isNew: Bool) {
         try requireCurrentSchema()
         let operation = prepared.operation
@@ -205,22 +221,67 @@ public final class PreferenceStore {
             return (recorded, false)
         }
 
+        if try db.first(
+            """
+            SELECT 1 FROM theme_catalog_receipts WHERE operation_id=?
+            UNION ALL
+            SELECT 1 FROM theme_catalog_sync_receipts WHERE operation_id=?
+            LIMIT 1
+            """,
+            [.text(operationID.uuidString), .text(operationID.uuidString)],
+            { _ in true }
+        ) != nil {
+            return (.rejected(.operationIDReused), false)
+        }
+
         let scope = operation.target.scope
         try requireDomainVerdict(for: scope)
         try operation.validatePayload()
         let key = try canonicalJSON(scope)
         var record = try record(for: scope, key: key)
+        let hasStoredRecord = try preferenceRecordExists(key: key)
+        if !hasStoredRecord,
+           scope.kind == .theme,
+           let themeID = scope.themeID {
+            if let themeIncarnation, !themeIncarnation.isEmpty {
+                record = ScopeRecord(incarnation: themeIncarnation)
+            } else if let catalog = try themeCatalogRow(themeID),
+                      catalog.lifecycle == "active",
+                      let incarnation = catalog.appearanceIncarnation {
+                record = ScopeRecord(incarnation: incarnation)
+            }
+        }
+        let previousIncarnation = record.incarnation
         let current = try revision()
         let decision: RecordedOutcome
-        do throws(PreferenceStoreError) {
-            try record.apply(operation, currentRevision: current)
-            decision = .applied(record.snapshot(
-                scope: scope,
-                revision: current + 1,
-                operationID: operation.operationID
-            ))
-        } catch {
-            decision = .rejected(error)
+        if scope.kind == .theme,
+           let themeID = scope.themeID,
+           try isRetiredTheme(themeID) {
+            decision = .rejected(.themeRetired)
+        } else {
+            let effectiveOperation: PreferenceOperation
+            if !hasStoredRecord, operation.target.expected == nil, record.incarnation != nil {
+                effectiveOperation = PreferenceOperation(
+                    version: operation.version,
+                    operationID: operation.operationID,
+                    baseRevision: operation.baseRevision,
+                    target: PreferenceTarget(scope: scope, expected: record.incarnation),
+                    action: operation.action,
+                    edits: operation.edits
+                )
+            } else {
+                effectiveOperation = operation
+            }
+            do throws(PreferenceStoreError) {
+                try record.apply(effectiveOperation, currentRevision: current)
+                decision = .applied(record.snapshot(
+                    scope: scope,
+                    revision: current + 1,
+                    operationID: operation.operationID
+                ))
+            } catch {
+                decision = .rejected(error)
+            }
         }
         if case .applied = decision {
             try db.execute("""
@@ -237,6 +298,17 @@ public final class PreferenceStore {
                 .text(canonicalJSON(record.fieldRevisions)),
             ])
             try db.execute("UPDATE store_revision SET revision=? WHERE id=1", [.integer(current + 1)])
+            if previousIncarnation == nil,
+               record.incarnation != nil,
+               scope.kind == .theme,
+               let themeID = scope.themeID,
+               let incarnation = record.incarnation {
+                try provisionThemeCatalogEntryFromVersionOne(
+                    themeID: themeID,
+                    incarnation: incarnation,
+                    revision: current + 1
+                )
+            }
         }
         try db.execute(
             "INSERT INTO receipts VALUES (?, ?, ?)",
@@ -247,7 +319,7 @@ public final class PreferenceStore {
 
     private static func recognizedVersion(in db: SQLiteDatabase) throws -> Int {
         let version = try db.integer("PRAGMA user_version")
-        guard (0 ... 2).contains(version) else {
+        guard (0 ... 3).contains(version) else {
             throw PreferenceStoreError.unsupportedSchema(version)
         }
 
@@ -257,9 +329,83 @@ public final class PreferenceStore {
         return version
     }
 
+    /// Adds catalog metadata for live custom themes without rewriting their preference records.
+    private static func migrateThemeCatalog(in db: SQLiteDatabase) throws {
+        try db.execute("""
+        CREATE TABLE theme_catalog (
+            theme_id TEXT COLLATE BINARY PRIMARY KEY NOT NULL,
+            requested_name TEXT NOT NULL,
+            appearance_incarnation TEXT,
+            name_revision INTEGER NOT NULL,
+            name_version INTEGER NOT NULL,
+            name_operation_id TEXT NOT NULL,
+            lifecycle TEXT NOT NULL CHECK(lifecycle IN ('active', 'deleted')),
+            lifecycle_revision INTEGER NOT NULL,
+            lifecycle_version INTEGER NOT NULL,
+            lifecycle_operation_id TEXT NOT NULL,
+            replacement_theme_id TEXT
+        )
+        """)
+        try db.execute("""
+        CREATE TABLE theme_catalog_receipts (
+            operation_id TEXT PRIMARY KEY NOT NULL,
+            request TEXT NOT NULL,
+            outcome TEXT NOT NULL,
+            sync_payload TEXT
+        )
+        """)
+        try db.execute("""
+        CREATE TABLE theme_catalog_sync_receipts (
+            operation_id TEXT PRIMARY KEY NOT NULL,
+            payload TEXT NOT NULL
+        )
+        """)
+        try db.execute("""
+        CREATE TABLE study_sync_catalog_outbox (
+            sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+            operation_id TEXT NOT NULL UNIQUE,
+            account_id TEXT NOT NULL,
+            configuration_id TEXT NOT NULL,
+            generation INTEGER NOT NULL,
+            payload TEXT NOT NULL
+        )
+        """)
+
+        try db.forEachRow("SELECT scope, incarnation, fields FROM preferences ORDER BY scope COLLATE BINARY") { row in
+            guard let encodedScope = storedText(row, 0),
+                  let object = (try? JSONSerialization.jsonObject(with: Data(encodedScope.utf8))) as? [String: Any],
+                  object["kind"] as? String == PreferenceScope.Kind.theme.rawValue else {
+                return
+            }
+
+            let scope: PreferenceScope
+            do {
+                scope = try JSONDecoder().decode(PreferenceScope.self, from: Data(encodedScope.utf8))
+            } catch {
+                throw PreferenceStoreError.database(SQLITE_CORRUPT, "Malformed custom-theme scope during migration")
+            }
+            guard let themeID = scope.themeID,
+                  sqlite3_column_type(row, 1) != SQLITE_NULL,
+                  let incarnation = storedText(row, 1) else {
+                return
+            }
+            let fields = try decode([String: PreferenceValue].self, row, 2)
+            guard scope.acceptsStoredRecord(incarnation: incarnation, fields: fields) else {
+                throw PreferenceStoreError.database(SQLITE_CORRUPT, "Malformed custom-theme record during migration")
+            }
+
+            try db.execute("""
+            INSERT INTO theme_catalog (
+                theme_id, requested_name, appearance_incarnation, name_revision, name_version, name_operation_id,
+                lifecycle, lifecycle_revision, lifecycle_version, lifecycle_operation_id, replacement_theme_id
+            ) VALUES (?, ?, ?, 0, 0, '', 'active', 0, 0, '', NULL)
+            """, [.text(themeID), .text(ThemeName.legacyDisplayName(for: themeID)), .text(incarnation)])
+        }
+    }
+
     private func requireCurrentSchema() throws {
         let version = try db.integer("PRAGMA user_version")
-        if version != 2 {
+        if version != 3 {
             throw PreferenceStoreError.unsupportedSchema(version)
         }
     }
@@ -279,11 +425,11 @@ public final class PreferenceStore {
         return revision
     }
 
-    private func record(for scope: PreferenceScope, key: String) throws -> ScopeRecord {
-        try db.first(
+    private func record(for scope: PreferenceScope, key: String, includeCatalogIncarnation: Bool = false) throws -> ScopeRecord {
+        if let stored = try db.first(
             "SELECT incarnation, guard_revision, fields, field_revisions FROM preferences WHERE scope COLLATE BINARY=?",
-            [.text(key)]
-        ) { row in
+            [.text(key)],
+            { row in
             let incarnation = storedText(row, 0)
             let fields = try decode([String: PreferenceValue].self, row, 2)
             guard incarnation != nil || sqlite3_column_type(row, 0) == SQLITE_NULL,
@@ -297,7 +443,19 @@ public final class PreferenceStore {
                 fields: fields,
                 fieldRevisions: decode([String: Int].self, row, 3)
             )
-        } ?? ScopeRecord(incarnation: scope.kind == .global || scope.kind == .device ? scope.kind.rawValue : nil)
+            }
+        ) {
+            return stored
+        }
+        if includeCatalogIncarnation,
+           scope.kind == .theme,
+           let themeID = scope.themeID,
+           let catalog = try themeCatalogRow(themeID),
+           catalog.lifecycle == "active",
+           let incarnation = catalog.appearanceIncarnation {
+            return ScopeRecord(incarnation: incarnation)
+        }
+        return ScopeRecord(incarnation: scope.kind == .global || scope.kind == .device ? scope.kind.rawValue : nil)
     }
 }
 
@@ -309,6 +467,7 @@ extension PreferenceStore {
             try ensureSyncStudySchema()
             let metadata = try syncStudyMetadata()
             var outbox: [PreferenceSyncStudyOutboxEntry] = []
+            var catalogOutbox: [PreferenceSyncStudyCatalogOutboxEntry] = []
             try db.forEachRow("""
             SELECT operation_id, account_id, configuration_id, generation, payload
             FROM study_sync_outbox ORDER BY sequence
@@ -319,7 +478,7 @@ extension PreferenceStore {
                     throw PreferenceStoreError.database(SQLITE_CORRUPT, "Malformed sync outbox identity")
                 }
 
-                let entry = try decode(PreferenceSyncStudyOutboxEntry.self, row, 4)
+                var entry = try decode(PreferenceSyncStudyOutboxEntry.self, row, 4)
                 guard entry.operation.operationID == operationID,
                       entry.identity.accountID == accountID,
                       entry.identity.configurationID == configurationID,
@@ -337,13 +496,53 @@ extension PreferenceStore {
                 }
 
                 let scope = entry.operation.target.scope
+                if scope.kind == .theme {
+                    if let incarnation = entry.themeIncarnation {
+                        guard !incarnation.isEmpty else {
+                            throw PreferenceStoreError.database(SQLITE_CORRUPT, "Theme outbox entry has an empty incarnation")
+                        }
+                    } else {
+                        guard let receipt = try db.first(
+                            "SELECT outcome FROM receipts WHERE operation_id=?",
+                            [.text(entry.operation.operationID.uppercased())],
+                            { try decode(RecordedOutcome.self, $0, 0) }
+                        ), case let .applied(snapshot) = receipt, let incarnation = snapshot.incarnation else {
+                            throw PreferenceStoreError.database(SQLITE_CORRUPT, "Theme outbox entry is missing its saved incarnation")
+                        }
+                        entry = PreferenceSyncStudyOutboxEntry(
+                            identity: entry.identity,
+                            operation: entry.operation,
+                            themeIncarnation: incarnation
+                        )
+                    }
+                } else if entry.themeIncarnation != nil {
+                    throw PreferenceStoreError.database(SQLITE_CORRUPT, "Non-theme outbox entry carries a theme incarnation")
+                }
                 guard scope.kind != .domain || verifiedDomains.contains(scope) else {
                     return
                 }
 
                 outbox.append(entry)
             }
-            return PreferenceSyncPersistenceSnapshot(metadata: metadata, outbox: outbox)
+            try db.forEachRow("""
+            SELECT operation_id, account_id, configuration_id, generation, payload
+            FROM study_sync_catalog_outbox ORDER BY sequence
+            """) { row in
+                guard let operationID = storedText(row, 0),
+                      let accountID = storedText(row, 1),
+                      let configurationID = storedText(row, 2) else {
+                    throw PreferenceStoreError.database(SQLITE_CORRUPT, "Malformed catalog outbox identity")
+                }
+                let entry = try decode(PreferenceSyncStudyCatalogOutboxEntry.self, row, 4)
+                guard entry.mutation.operationID == operationID,
+                      entry.identity.accountID == accountID,
+                      entry.identity.configurationID == configurationID,
+                      entry.identity.generation == sqlite3_column_int64(row, 3) else {
+                    throw PreferenceStoreError.database(SQLITE_CORRUPT, "Catalog outbox identity does not match its payload")
+                }
+                catalogOutbox.append(entry)
+            }
+            return PreferenceSyncPersistenceSnapshot(metadata: metadata, outbox: outbox, catalogOutbox: catalogOutbox)
         }
     }
 
@@ -402,7 +601,7 @@ extension PreferenceStore {
 
             for operation in operations {
                 let application = try applyWithinTransaction(operation)
-                guard case .applied = application.outcome else {
+                guard case let .applied(snapshot) = application.outcome else {
                     if case let .rejected(error) = application.outcome {
                         throw error
                     }
@@ -410,7 +609,11 @@ extension PreferenceStore {
                 }
 
                 if application.isNew {
-                    try insertSyncOutbox(PreferenceSyncStudyOutboxEntry(identity: identity, operation: operation))
+                    try insertSyncOutbox(PreferenceSyncStudyOutboxEntry(
+                        identity: identity,
+                        operation: operation,
+                        themeIncarnation: snapshot.scope.kind == .theme ? snapshot.incarnation : nil
+                    ))
                 }
             }
         }
@@ -450,6 +653,49 @@ extension PreferenceStore {
         }
     }
 
+    /// Commits preference edits, catalog lifecycle changes, and their checkpoint without creating local outbox work.
+    package func applyRemoteSyncStudyChanges(
+        _ edits: [PreferenceSyncStudyRemotePreferenceEdit],
+        catalogMutations: [PreferenceSyncStudyCatalogMutation],
+        checkpoint: PreferenceSyncStudyCheckpoint
+    ) throws -> [PreferenceSnapshot] {
+        try db.transaction(writing: true) {
+            try ensureSyncStudySchema()
+            try validate(checkpoint.identity)
+            let metadata = try syncStudyMetadata()
+            guard metadata.participation.status == .enabled,
+                  metadata.participation.identity == checkpoint.identity else {
+                throw PreferenceStoreError.invalidOperation
+            }
+            guard edits.allSatisfy({ PreferenceSyncFieldPolicy.isSynchronizable($0.operation) }) else {
+                throw PreferenceStoreError.invalidOperation
+            }
+
+            for mutation in catalogMutations where !mutation.isDeleted {
+                try applyRemoteThemeCatalogMutation(mutation)
+            }
+            var snapshots: [PreferenceSnapshot] = []
+            for edit in edits {
+                let application = try applyWithinTransaction(
+                    edit.operation,
+                    themeIncarnation: edit.themeIncarnation
+                )
+                switch application.outcome {
+                case let .applied(snapshot): snapshots.append(snapshot)
+                case .rejected(.themeRetired): continue
+                case let .rejected(error): throw error
+                }
+            }
+            for mutation in catalogMutations where mutation.isDeleted {
+                try applyRemoteThemeCatalogMutation(mutation)
+            }
+            var updated = metadata
+            updated.checkpoint = checkpoint
+            try saveSyncStudyMetadata(updated)
+            return snapshots
+        }
+    }
+
     /// Acknowledges one queued operation only while its owning identity is enabled.
     package func acknowledgeSyncStudyOutbox(_ entry: PreferenceSyncStudyOutboxEntry) throws -> Bool {
         try db.transaction(writing: true) {
@@ -465,6 +711,28 @@ extension PreferenceStore {
             WHERE operation_id=? AND account_id=? AND configuration_id=? AND generation=?
             """, [
                 .text(entry.operation.operationID),
+                .text(entry.identity.accountID),
+                .text(entry.identity.configurationID),
+                .integer(Int(entry.identity.generation)),
+            ])
+            return try db.integer("SELECT changes()") == 1
+        }
+    }
+
+    /// Acknowledges one catalog update only while its owning identity is enabled.
+    package func acknowledgeSyncStudyCatalogOutbox(_ entry: PreferenceSyncStudyCatalogOutboxEntry) throws -> Bool {
+        try db.transaction(writing: true) {
+            try ensureSyncStudySchema()
+            let metadata = try syncStudyMetadata()
+            guard metadata.participation.status == .enabled,
+                  metadata.participation.identity == entry.identity else {
+                return false
+            }
+            try db.execute("""
+            DELETE FROM study_sync_catalog_outbox
+            WHERE operation_id=? AND account_id=? AND configuration_id=? AND generation=?
+            """, [
+                .text(entry.mutation.operationID),
                 .text(entry.identity.accountID),
                 .text(entry.identity.configurationID),
                 .integer(Int(entry.identity.generation)),
@@ -894,4 +1162,624 @@ extension PreferenceOperation {
             return false
         }
     }
+}
+
+private struct PreparedThemeCatalogOperation {
+    let operation: ThemeCatalogOperation
+    let id: UUID
+    let request: String
+    let normalizedName: String?
+
+    init(_ operation: ThemeCatalogOperation) throws {
+        guard operation.version == 1 else { throw PreferenceStoreError.unsupportedVersion(operation.version) }
+        guard (0 ... 9_007_199_254_740_991).contains(operation.baseRevision),
+              let id = UUID(uuidString: operation.operationID),
+              (try? PreferenceScope(kind: .theme, themeID: operation.themeID)) != nil,
+              operation.themeID != "graphite", operation.themeID != "ocean" else {
+            throw PreferenceStoreError.invalidOperation
+        }
+        let name: String?
+        switch operation.action {
+        case let .create(value, appearance):
+            guard appearance.allSatisfy({ PreferenceOperation.accepts($0.key, value: $0.value, at: .theme) }),
+                  let normalized = ThemeName.normalized(value) else { throw PreferenceStoreError.invalidOperation }
+            name = normalized
+        case let .duplicate(sourceThemeID, value):
+            guard (try? PreferenceScope(kind: .theme, themeID: sourceThemeID)) != nil,
+                  sourceThemeID != "graphite", sourceThemeID != "ocean",
+                  let normalized = ThemeName.normalized(value) else { throw PreferenceStoreError.invalidOperation }
+            name = normalized
+        case let .rename(value):
+            guard let normalized = ThemeName.normalized(value) else { throw PreferenceStoreError.invalidOperation }
+            name = normalized
+        case let .delete(replacement):
+            if case let .replace(themeID) = replacement,
+               !PreferenceScope.isThemeID(themeID) || PreferenceScope.themeIDsMatch(themeID, operation.themeID) {
+                throw PreferenceStoreError.invalidOperation
+            }
+            name = nil
+        }
+        self.operation = operation
+        self.id = id
+        request = try canonicalJSON(operation)
+        normalizedName = name
+    }
+}
+
+private enum RecordedThemeCatalogOutcome: Codable {
+    case applied(ThemeCatalogReceipt)
+    case rejected(PreferenceStoreError)
+}
+
+private struct ThemeCatalogStoredRow: Equatable {
+    let themeID: String
+    let requestedName: String
+    let appearanceIncarnation: String?
+    let nameRevision: Int
+    let nameVersion: Int
+    let nameOperationID: String
+    let lifecycle: String
+    let lifecycleRevision: Int
+    let lifecycleVersion: Int
+    let lifecycleOperationID: String
+    let replacementThemeID: String?
+}
+
+private struct ThemeCatalogApplication {
+    let outcome: RecordedThemeCatalogOutcome
+    let mutation: PreferenceSyncStudyCatalogMutation?
+}
+
+extension PreferenceStore {
+    /// Reads requested and effective names with their retained deletion outcomes.
+    public func readThemeCatalog() throws -> ThemeCatalogSnapshot {
+        try db.transaction(writing: false) {
+            try requireCurrentSchema()
+            let rows = try themeCatalogRows()
+            let active = rows.filter { $0.lifecycle == "active" }
+            let projected = ThemeName.effectiveDisplayNames(active.map { (id: $0.themeID, requestedName: $0.requestedName) })
+            var namesByID: [Data: String] = [:]
+            for item in projected { namesByID[Data(item.themeID.utf8)] = item.value }
+            let entries = rows.map { row in
+                ThemeCatalogEntry(
+                    themeID: row.themeID,
+                    requestedName: row.requestedName,
+                    displayName: namesByID[Data(row.themeID.utf8)] ?? row.requestedName,
+                    isDeleted: row.lifecycle == "deleted",
+                    replacement: row.lifecycle == "deleted"
+                        ? row.replacementThemeID.map(ThemeCatalogReplacement.replace(with:)) ?? .inherit
+                        : nil
+                )
+            }
+            return ThemeCatalogSnapshot(revision: try revision(), themes: entries)
+        }
+    }
+
+    /// Suggests the next available copy name using the same rules as the store validator.
+    public func suggestedCopyName(for themeID: String) throws -> String {
+        try db.transaction(writing: false) {
+            try requireCurrentSchema()
+            let sourceName: String
+            if let row = try themeCatalogRow(themeID), row.lifecycle == "active" {
+                sourceName = row.requestedName
+            } else if PreferenceScope.themeIDsMatch(themeID, "graphite") {
+                sourceName = "Graphite"
+            } else if PreferenceScope.themeIDsMatch(themeID, "ocean") {
+                sourceName = "Ocean"
+            } else {
+                if try isRetiredTheme(themeID) { throw PreferenceStoreError.themeRetired }
+                throw PreferenceStoreError.targetChanged
+            }
+            let names = try themeCatalogRows().filter { $0.lifecycle == "active" }.map(\.requestedName)
+            return ThemeName.copyName(from: sourceName, occupiedNames: names)
+        }
+    }
+
+    /// Applies one catalog decision with an idempotent receipt and an atomic optional outbox write.
+    public func applyThemeCatalog(_ operation: ThemeCatalogOperation) throws -> ThemeCatalogReceipt {
+        let prepared = try PreparedThemeCatalogOperation(operation)
+        let result = try db.transaction(writing: true) {
+            try requireCurrentSchema()
+            if try db.first(
+                """
+                SELECT 1 FROM receipts WHERE operation_id=?
+                UNION ALL
+                SELECT 1 FROM theme_catalog_sync_receipts WHERE operation_id=?
+                LIMIT 1
+                """,
+                [.text(prepared.id.uuidString), .text(prepared.id.uuidString)],
+                { _ in true }
+            ) != nil {
+                throw PreferenceStoreError.operationIDReused
+            }
+            let identity = try themeCatalogOutboxIdentity()
+            if let prior = try db.first(
+                "SELECT request, outcome FROM theme_catalog_receipts WHERE operation_id=?",
+                [.text(prepared.id.uuidString)],
+                { row in
+                    guard let request = storedText(row, 0), request.utf8.elementsEqual(prepared.request.utf8) else {
+                        throw PreferenceStoreError.operationIDReused
+                    }
+                    return try decode(RecordedThemeCatalogOutcome.self, row, 1)
+                }
+            ) { return prior }
+
+            let application = try applyThemeCatalogWithinTransaction(prepared)
+            if case .applied = application.outcome, let identity, let mutation = application.mutation {
+                try insertThemeCatalogOutbox(PreferenceSyncStudyCatalogOutboxEntry(identity: identity, mutation: mutation))
+            }
+            try db.execute(
+                "INSERT INTO theme_catalog_receipts (operation_id, request, outcome, sync_payload) VALUES (?, ?, ?, ?)",
+                [
+                    .text(prepared.id.uuidString), .text(prepared.request),
+                    .text(canonicalJSON(application.outcome)),
+                    try application.mutation.map { .text(try canonicalJSON($0)) } ?? .null,
+                ]
+            )
+            return application.outcome
+        }
+        switch result {
+        case let .applied(receipt): return receipt
+        case let .rejected(error): throw error
+        }
+    }
+
+    private func applyThemeCatalogWithinTransaction(
+        _ prepared: PreparedThemeCatalogOperation
+    ) throws -> ThemeCatalogApplication {
+        let operation = prepared.operation
+        let current = try revision()
+        guard operation.baseRevision <= current else { return rejectedThemeCatalog(.futureRevision) }
+
+        let targetScope = try PreferenceScope(kind: .theme, themeID: operation.themeID)
+        let targetRecord = try record(for: targetScope, key: canonicalJSON(targetScope))
+        let targetRow = try themeCatalogRow(operation.themeID)
+        switch operation.action {
+        case let .create(_, appearance):
+            if targetRow?.lifecycle == "deleted" { return rejectedThemeCatalog(.themeRetired) }
+            guard targetRow == nil, targetRecord.incarnation == nil,
+                  targetRecord.guardRevision <= operation.baseRevision else { return rejectedThemeCatalog(.targetChanged) }
+            guard try !themeNameIsOccupied(prepared.normalizedName!, excluding: nil) else {
+                return rejectedThemeCatalog(.duplicateThemeName)
+            }
+            return try createThemeCatalogEntry(
+                prepared, scope: targetScope, requestedName: prepared.normalizedName!,
+                appearance: appearance, sourceRevision: current
+            )
+
+        case let .duplicate(sourceThemeID, _):
+            if targetRow?.lifecycle == "deleted" { return rejectedThemeCatalog(.themeRetired) }
+            guard targetRow == nil, targetRecord.incarnation == nil,
+                  targetRecord.guardRevision <= operation.baseRevision else { return rejectedThemeCatalog(.targetChanged) }
+            guard let source = try themeCatalogRow(sourceThemeID), source.lifecycle == "active" else {
+                return rejectedThemeCatalog(try isRetiredTheme(sourceThemeID) ? .themeRetired : .targetChanged)
+            }
+            let sourceScope = try PreferenceScope(kind: .theme, themeID: sourceThemeID)
+            let sourceRecord = try record(for: sourceScope, key: canonicalJSON(sourceScope))
+            guard sourceRecord.incarnation != nil else { return rejectedThemeCatalog(.targetChanged) }
+            guard try !themeNameIsOccupied(prepared.normalizedName!, excluding: nil) else {
+                return rejectedThemeCatalog(.duplicateThemeName)
+            }
+            return try createThemeCatalogEntry(
+                prepared, scope: targetScope, requestedName: prepared.normalizedName!,
+                appearance: sourceRecord.fields, sourceRevision: current
+            )
+
+        case .rename:
+            guard let row = targetRow, row.lifecycle == "active", targetRecord.incarnation != nil else {
+                return rejectedThemeCatalog(targetRow?.lifecycle == "deleted" ? .themeRetired : .targetChanged)
+            }
+            guard row.nameRevision <= operation.baseRevision else { return rejectedThemeCatalog(.staleFields(["name"])) }
+            guard try !themeNameIsOccupied(prepared.normalizedName!, excluding: operation.themeID) else {
+                return rejectedThemeCatalog(.duplicateThemeName)
+            }
+            let next = current + 1
+            try db.execute("""
+            UPDATE theme_catalog SET requested_name=?, name_revision=?, name_version=?, name_operation_id=?
+            WHERE theme_id COLLATE BINARY=?
+            """, [
+                .text(prepared.normalizedName!), .integer(next), .integer(operation.baseRevision),
+                .text(prepared.id.uuidString), .text(operation.themeID),
+            ])
+            try updateStoreRevision(next)
+            return ThemeCatalogApplication(
+                outcome: .applied(ThemeCatalogReceipt(operationID: prepared.id.uuidString, revision: next, themeID: operation.themeID)),
+                mutation: PreferenceSyncStudyCatalogMutation(
+                    operationID: prepared.id.uuidString, baseRevision: operation.baseRevision,
+                    themeID: operation.themeID, incarnation: targetRecord.incarnation,
+                    requestedName: prepared.normalizedName, appearance: [:], isDeleted: false, replacement: nil
+                )
+            )
+
+        case let .delete(replacement):
+            guard let row = targetRow, row.lifecycle == "active", let incarnation = targetRecord.incarnation else {
+                return rejectedThemeCatalog(targetRow?.lifecycle == "deleted" ? .themeRetired : .targetChanged)
+            }
+            if case let .replace(replacementID) = replacement {
+                guard !PreferenceScope.themeIDsMatch(replacementID, operation.themeID) else {
+                    return rejectedThemeCatalog(.invalidOperation)
+                }
+                if replacementID != "graphite", replacementID != "ocean" {
+                    guard let replacementRow = try themeCatalogRow(replacementID), replacementRow.lifecycle == "active" else {
+                        return rejectedThemeCatalog(.targetChanged)
+                    }
+                }
+            }
+            let next = current + 1
+            try saveThemeRecord(scope: targetScope, incarnation: nil, guardRevision: next, fields: [:], fieldRevisions: [:])
+            try db.execute("""
+            UPDATE theme_catalog SET lifecycle='deleted', lifecycle_revision=?, lifecycle_version=?,
+                lifecycle_operation_id=?, replacement_theme_id=? WHERE theme_id COLLATE BINARY=?
+            """, [
+                .integer(next), .integer(operation.baseRevision), .text(prepared.id.uuidString),
+                replacement.binding, .text(operation.themeID),
+            ])
+            try updateStoreRevision(next)
+            return ThemeCatalogApplication(
+                outcome: .applied(ThemeCatalogReceipt(operationID: prepared.id.uuidString, revision: next, themeID: operation.themeID)),
+                mutation: PreferenceSyncStudyCatalogMutation(
+                    operationID: prepared.id.uuidString, baseRevision: operation.baseRevision,
+                    themeID: operation.themeID, incarnation: incarnation, requestedName: row.requestedName,
+                    appearance: [:], isDeleted: true, replacement: replacement
+                )
+            )
+        }
+    }
+
+    private func createThemeCatalogEntry(
+        _ prepared: PreparedThemeCatalogOperation,
+        scope: PreferenceScope,
+        requestedName: String,
+        appearance: [String: PreferenceValue],
+        sourceRevision: Int
+    ) throws -> ThemeCatalogApplication {
+        let next = sourceRevision + 1
+        let incarnation = UUID().uuidString
+        let fields = appearance.filter { $0.value != .null }
+        let fieldRevisions = Dictionary(uniqueKeysWithValues: fields.keys.map { ($0, next) })
+        try saveThemeRecord(scope: scope, incarnation: incarnation, guardRevision: next, fields: fields, fieldRevisions: fieldRevisions)
+        try db.execute("""
+        INSERT INTO theme_catalog (
+            theme_id, requested_name, appearance_incarnation, name_revision, name_version, name_operation_id,
+            lifecycle, lifecycle_revision, lifecycle_version, lifecycle_operation_id, replacement_theme_id
+        ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, NULL)
+        """, [
+            .text(prepared.operation.themeID), .text(requestedName), .text(incarnation), .integer(next),
+            .integer(prepared.operation.baseRevision), .text(prepared.id.uuidString), .integer(next),
+            .integer(prepared.operation.baseRevision), .text(prepared.id.uuidString),
+        ])
+        try updateStoreRevision(next)
+        return ThemeCatalogApplication(
+            outcome: .applied(ThemeCatalogReceipt(operationID: prepared.id.uuidString, revision: next, themeID: prepared.operation.themeID)),
+            mutation: PreferenceSyncStudyCatalogMutation(
+                operationID: prepared.id.uuidString, baseRevision: prepared.operation.baseRevision,
+                themeID: prepared.operation.themeID, incarnation: incarnation, requestedName: requestedName,
+                appearance: fields, isDeleted: false, replacement: nil
+            )
+        )
+    }
+
+    private func themeCatalogOutboxIdentity() throws -> PreferenceSyncStudyIdentity? {
+        guard try hasSyncStudySchema() else { return nil }
+        let metadata = try syncStudyMetadata()
+        switch metadata.participation.status {
+        case .enabled, .temporarilyUnavailable:
+            guard let identity = metadata.participation.identity else { throw PreferenceStoreError.invalidOperation }
+            return identity
+        default:
+            return nil
+        }
+    }
+
+    private func insertThemeCatalogOutbox(_ entry: PreferenceSyncStudyCatalogOutboxEntry) throws {
+        try db.execute("""
+        INSERT INTO study_sync_catalog_outbox (operation_id, account_id, configuration_id, generation, payload)
+        VALUES (?, ?, ?, ?, ?)
+        """, [
+            .text(entry.mutation.operationID), .text(entry.identity.accountID),
+            .text(entry.identity.configurationID), .integer(Int(entry.identity.generation)),
+            .text(canonicalJSON(entry)),
+        ])
+    }
+
+    private func themeCatalogRows() throws -> [ThemeCatalogStoredRow] {
+        var rows: [ThemeCatalogStoredRow] = []
+        try db.forEachRow("""
+        SELECT theme_id, requested_name, appearance_incarnation, name_revision, name_version, name_operation_id,
+               lifecycle, lifecycle_revision, lifecycle_version, lifecycle_operation_id, replacement_theme_id
+        FROM theme_catalog ORDER BY theme_id COLLATE BINARY
+        """) { row in
+            guard let themeID = storedText(row, 0), let requestedName = storedText(row, 1),
+                  let nameOperationID = storedText(row, 5), let lifecycle = storedText(row, 6),
+                  let lifecycleOperationID = storedText(row, 9) else {
+                throw PreferenceStoreError.database(SQLITE_CORRUPT, "Malformed theme catalog row")
+            }
+            rows.append(ThemeCatalogStoredRow(
+                themeID: themeID, requestedName: requestedName, appearanceIncarnation: storedText(row, 2),
+                nameRevision: Int(sqlite3_column_int64(row, 3)), nameVersion: Int(sqlite3_column_int64(row, 4)),
+                nameOperationID: nameOperationID, lifecycle: lifecycle,
+                lifecycleRevision: Int(sqlite3_column_int64(row, 7)), lifecycleVersion: Int(sqlite3_column_int64(row, 8)),
+                lifecycleOperationID: lifecycleOperationID, replacementThemeID: storedText(row, 10)
+            ))
+        }
+        return rows
+    }
+
+    private func themeCatalogRow(_ themeID: String) throws -> ThemeCatalogStoredRow? {
+        try themeCatalogRows().first { $0.themeID.utf8.elementsEqual(themeID.utf8) }
+    }
+
+    private func isRetiredTheme(_ themeID: String) throws -> Bool {
+        try themeCatalogRow(themeID)?.lifecycle == "deleted"
+    }
+
+    private func themeNameIsOccupied(_ name: String, excluding themeID: String?) throws -> Bool {
+        let key = ThemeName.comparisonKey(name)
+        return try themeCatalogRows().contains { row in
+            row.lifecycle == "active"
+                && !(themeID.map { row.themeID.utf8.elementsEqual($0.utf8) } ?? false)
+                && ThemeName.comparisonKey(row.requestedName) == key
+        }
+    }
+
+    private func saveThemeRecord(
+        scope: PreferenceScope,
+        incarnation: String?,
+        guardRevision: Int,
+        fields: [String: PreferenceValue],
+        fieldRevisions: [String: Int]
+    ) throws {
+        try db.execute("""
+        INSERT INTO preferences (scope, incarnation, guard_revision, fields, field_revisions)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(scope COLLATE BINARY) DO UPDATE SET incarnation=excluded.incarnation,
+            guard_revision=excluded.guard_revision, fields=excluded.fields, field_revisions=excluded.field_revisions
+        """, [
+            .text(canonicalJSON(scope)), incarnation.map(Binding.text) ?? .null,
+            .integer(guardRevision), .text(canonicalJSON(fields)), .text(canonicalJSON(fieldRevisions)),
+        ])
+    }
+
+    private func updateStoreRevision(_ value: Int) throws {
+        try db.execute("UPDATE store_revision SET revision=? WHERE id=1", [.integer(value)])
+    }
+
+    private func provisionThemeCatalogEntryFromVersionOne(themeID: String, incarnation: String, revision: Int) throws {
+        if let existing = try themeCatalogRow(themeID) {
+            if existing.lifecycle == "active", existing.appearanceIncarnation == nil {
+                try db.execute(
+                    "UPDATE theme_catalog SET appearance_incarnation=? WHERE theme_id COLLATE BINARY=?",
+                    [.text(incarnation), .text(themeID)]
+                )
+            }
+            return
+        }
+        try db.execute("""
+        INSERT INTO theme_catalog (
+            theme_id, requested_name, appearance_incarnation, name_revision, name_version, name_operation_id,
+            lifecycle, lifecycle_revision, lifecycle_version, lifecycle_operation_id, replacement_theme_id
+        ) VALUES (?, ?, ?, ?, 0, '', 'active', ?, 0, '', NULL)
+        """, [
+            .text(themeID), .text(ThemeName.legacyDisplayName(for: themeID)), .text(incarnation),
+            .integer(revision), .integer(revision),
+        ])
+    }
+}
+
+private func rejectedThemeCatalog(_ error: PreferenceStoreError) -> ThemeCatalogApplication {
+    ThemeCatalogApplication(outcome: .rejected(error), mutation: nil)
+}
+
+fileprivate extension ThemeCatalogReplacement {
+    var binding: Binding {
+        switch self {
+        case let .replace(themeID): .text(themeID)
+        case .inherit: .null
+        }
+    }
+}
+
+extension PreferenceStore {
+    private func applyRemoteThemeCatalogMutation(_ mutation: PreferenceSyncStudyCatalogMutation) throws {
+        try validate(mutation)
+        let payload = try canonicalJSON(mutation)
+        if try db.first(
+            "SELECT 1 FROM receipts WHERE operation_id=?",
+            [.text(mutation.operationID)],
+            { _ in true }
+        ) != nil {
+            throw PreferenceStoreError.operationIDReused
+        }
+        if let prior = try db.first(
+            "SELECT payload FROM theme_catalog_sync_receipts WHERE operation_id=?",
+            [.text(mutation.operationID)],
+            { row in
+                guard let value = storedText(row, 0) else {
+                    throw PreferenceStoreError.database(SQLITE_CORRUPT, "Malformed catalog sync receipt")
+                }
+                return value
+            }
+        ) {
+            guard prior.utf8.elementsEqual(payload.utf8) else { throw PreferenceStoreError.operationIDReused }
+            return
+        }
+        if let localPayload = try db.first(
+            "SELECT sync_payload FROM theme_catalog_receipts WHERE operation_id=?",
+            [.text(mutation.operationID)],
+            { row in
+                guard let value = storedText(row, 0) else {
+                    throw PreferenceStoreError.operationIDReused
+                }
+                return value
+            }
+        ) {
+            guard localPayload.utf8.elementsEqual(payload.utf8) else { throw PreferenceStoreError.operationIDReused }
+            try db.execute(
+                "INSERT INTO theme_catalog_sync_receipts (operation_id, payload) VALUES (?, ?)",
+                [.text(mutation.operationID), .text(payload)]
+            )
+            return
+        }
+
+        let current = try revision()
+        let next = current + 1
+        let scope = try PreferenceScope(kind: .theme, themeID: mutation.themeID)
+        let row = try themeCatalogRow(mutation.themeID)
+        if mutation.isDeleted {
+            try applyRemoteThemeRetirement(mutation, row: row, scope: scope, current: current, next: next)
+        } else if row?.lifecycle != "deleted" {
+            try applyRemoteThemeActivation(mutation, row: row, scope: scope, current: current, next: next)
+        }
+        try db.execute(
+            "INSERT INTO theme_catalog_sync_receipts (operation_id, payload) VALUES (?, ?)",
+            [.text(mutation.operationID), .text(payload)]
+        )
+    }
+
+    private func validate(_ mutation: PreferenceSyncStudyCatalogMutation) throws {
+        guard UUID(uuidString: mutation.operationID) != nil,
+              (0 ... 9_007_199_254_740_991).contains(mutation.baseRevision),
+              (try? PreferenceScope(kind: .theme, themeID: mutation.themeID)) != nil,
+              mutation.themeID != "graphite", mutation.themeID != "ocean",
+              let name = mutation.requestedName,
+              let normalized = ThemeName.normalized(name), normalized.utf8.elementsEqual(name.utf8),
+              let incarnation = mutation.incarnation, !incarnation.isEmpty,
+              mutation.appearance.allSatisfy({ PreferenceOperation.accepts($0.key, value: $0.value, at: .theme) }) else {
+            throw PreferenceStoreError.invalidOperation
+        }
+        if mutation.isDeleted {
+            guard let replacement = mutation.replacement, mutation.appearance.isEmpty else {
+                throw PreferenceStoreError.invalidOperation
+            }
+            if case let .replace(themeID) = replacement,
+               !PreferenceScope.isThemeID(themeID) || PreferenceScope.themeIDsMatch(themeID, mutation.themeID) {
+                throw PreferenceStoreError.invalidOperation
+            }
+        } else if mutation.replacement != nil {
+            throw PreferenceStoreError.invalidOperation
+        }
+    }
+
+    private func applyRemoteThemeActivation(
+        _ mutation: PreferenceSyncStudyCatalogMutation,
+        row: ThemeCatalogStoredRow?,
+        scope: PreferenceScope,
+        current: Int,
+        next: Int
+    ) throws {
+        let nameWins = row.map {
+            catalogVersionWins(
+                revision: mutation.baseRevision,
+                operationID: mutation.operationID,
+                overRevision: $0.nameVersion,
+                operationID: $0.nameOperationID
+            )
+        } ?? true
+        let hasStoredRecord = try preferenceRecordExists(key: canonicalJSON(scope))
+        let needsAppearanceSeed = !hasStoredRecord && !mutation.appearance.isEmpty
+        let needsIncarnation = row?.appearanceIncarnation == nil
+        guard row == nil || nameWins || needsIncarnation || needsAppearanceSeed else { return }
+
+        if let row {
+            if nameWins {
+                try db.execute("""
+                UPDATE theme_catalog SET requested_name=?, name_revision=?, name_version=?, name_operation_id=?,
+                    appearance_incarnation=COALESCE(appearance_incarnation, ?)
+                WHERE theme_id COLLATE BINARY=?
+                """, [
+                    .text(mutation.requestedName!), .integer(next), .integer(mutation.baseRevision),
+                    .text(mutation.operationID), .text(mutation.incarnation!), .text(row.themeID),
+                ])
+            } else if needsIncarnation {
+                try db.execute(
+                    "UPDATE theme_catalog SET appearance_incarnation=? WHERE theme_id COLLATE BINARY=?",
+                    [.text(mutation.incarnation!), .text(row.themeID)]
+                )
+            }
+        } else {
+            try db.execute("""
+            INSERT INTO theme_catalog (
+                theme_id, requested_name, appearance_incarnation, name_revision, name_version, name_operation_id,
+                lifecycle, lifecycle_revision, lifecycle_version, lifecycle_operation_id, replacement_theme_id
+            ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, NULL)
+            """, [
+                .text(mutation.themeID), .text(mutation.requestedName!), .text(mutation.incarnation!),
+                .integer(next), .integer(mutation.baseRevision), .text(mutation.operationID),
+                .integer(next), .integer(mutation.baseRevision), .text(mutation.operationID),
+            ])
+        }
+
+        if needsAppearanceSeed {
+            let fields = mutation.appearance.filter { $0.value != .null }
+            let revisions = Dictionary(uniqueKeysWithValues: fields.keys.map { ($0, 0) })
+            try saveThemeRecord(
+                scope: scope,
+                incarnation: mutation.incarnation,
+                guardRevision: 0,
+                fields: fields,
+                fieldRevisions: revisions
+            )
+        }
+        try updateStoreRevision(next)
+        _ = current
+    }
+
+    private func applyRemoteThemeRetirement(
+        _ mutation: PreferenceSyncStudyCatalogMutation,
+        row: ThemeCatalogStoredRow?,
+        scope: PreferenceScope,
+        current: Int,
+        next: Int
+    ) throws {
+        if let row, row.lifecycle == "deleted" {
+            let wins = catalogVersionWins(
+                revision: mutation.baseRevision,
+                operationID: mutation.operationID,
+                overRevision: row.lifecycleVersion,
+                operationID: row.lifecycleOperationID
+            )
+            guard wins else { return }
+            try db.execute("""
+            UPDATE theme_catalog SET lifecycle_revision=?, lifecycle_version=?, lifecycle_operation_id=?,
+                replacement_theme_id=? WHERE theme_id COLLATE BINARY=?
+            """, [
+                .integer(next), .integer(mutation.baseRevision), .text(mutation.operationID),
+                mutation.replacement!.binding, .text(row.themeID),
+            ])
+        } else if let row {
+            try db.execute("""
+            UPDATE theme_catalog SET lifecycle='deleted', lifecycle_revision=?, lifecycle_version=?,
+                lifecycle_operation_id=?, replacement_theme_id=?,
+                appearance_incarnation=COALESCE(appearance_incarnation, ?)
+            WHERE theme_id COLLATE BINARY=?
+            """, [
+                .integer(next), .integer(mutation.baseRevision), .text(mutation.operationID),
+                mutation.replacement!.binding, .text(mutation.incarnation!), .text(row.themeID),
+            ])
+            try saveThemeRecord(scope: scope, incarnation: nil, guardRevision: next, fields: [:], fieldRevisions: [:])
+        } else {
+            try db.execute("""
+            INSERT INTO theme_catalog (
+                theme_id, requested_name, appearance_incarnation, name_revision, name_version, name_operation_id,
+                lifecycle, lifecycle_revision, lifecycle_version, lifecycle_operation_id, replacement_theme_id
+            ) VALUES (?, ?, ?, ?, ?, ?, 'deleted', ?, ?, ?, ?)
+            """, [
+                .text(mutation.themeID), .text(mutation.requestedName!), .text(mutation.incarnation!),
+                .integer(next), .integer(mutation.baseRevision), .text(mutation.operationID),
+                .integer(next), .integer(mutation.baseRevision), .text(mutation.operationID), mutation.replacement!.binding,
+            ])
+            try saveThemeRecord(scope: scope, incarnation: nil, guardRevision: next, fields: [:], fieldRevisions: [:])
+        }
+        try updateStoreRevision(next)
+        _ = current
+    }
+
+    private func preferenceRecordExists(key: String) throws -> Bool {
+        try db.first("SELECT 1 FROM preferences WHERE scope COLLATE BINARY=?", [.text(key)], { _ in true }) ?? false
+    }
+}
+
+private func catalogVersionWins(revision: Int, operationID: String, overRevision: Int, operationID currentID: String) -> Bool {
+    if revision != overRevision { return revision > overRevision }
+    return Array(operationID.utf8).lexicographicallyPrecedes(Array(currentID.utf8)) == false
 }
