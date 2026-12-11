@@ -472,7 +472,9 @@ private struct AppearanceEvidence {
                 nativeDark: window.matchMedia('(prefers-color-scheme: dark)').matches === scenario.nativeDark,
             };
             if (Object.values(fixtureReady).some((ready) => !ready)) throw new Error('Fixture rendering was not ready');
-            document.querySelector('#sample-control').focus();
+            const focusControl = document.querySelector('#sample-control');
+            window.focus();
+            focusControl.focus();
             let effect;
             let compatibilityLookups = 0;
             let configuration;
@@ -535,7 +537,6 @@ private struct AppearanceEvidence {
             const copyStyle = getComputedStyle(document.querySelector('#article-copy'));
             const articleStyle = getComputedStyle(document.querySelector('section'));
             const linkStyle = getComputedStyle(document.querySelector('#sample-link'));
-            const focusControl = document.querySelector('#sample-control');
             const focusStyle = getComputedStyle(focusControl);
             const fixStyle = getComputedStyle(document.querySelector('#compatibility-banner'));
             const panelStyle = getComputedStyle(document.querySelector('#article-panel'));
@@ -558,6 +559,8 @@ private struct AppearanceEvidence {
             return JSON.stringify({
                 compatibilityLookups,
                 fixtureReady,
+                documentHasFocus: document.hasFocus(),
+                focusSelectorMatches: focusControl.matches(':focus'),
                 rendererEnabled: globalThis.DarkReader.isEnabled(),
                 rendererStylePresent: Boolean(document.querySelector('style.darkreader')),
                 rendererStable,
@@ -582,7 +585,6 @@ private struct AppearanceEvidence {
                     navigation: navigation.getAttribute('aria-label').length > 0,
                     toggle: toggle.type === 'checkbox' && toggle.checked && toggle.labels.length === 1,
                     focusedControl: document.activeElement === focusControl,
-                    focusPseudo: focusControl.matches(':focus'),
                 },
                 fixedBanner: {color: fixStyle.color, background: fixStyle.backgroundColor},
                 regions,
