@@ -856,11 +856,15 @@ private struct AppearanceEvidence {
             decorativeCanvas.width = decorativeImage.naturalWidth;
             decorativeCanvas.height = decorativeImage.naturalHeight;
             const decorativeContext = decorativeCanvas.getContext('2d', {willReadFrequently: true});
-            const decorativePixels = decorativeContext?.getImageData(
-                0, 0, decorativeCanvas.width, decorativeCanvas.height,
-            ).data;
-            const decorativeImagePixelsOpaque = decorativePixels !== undefined &&
-                Array.from(decorativePixels).every((value, index) => index % 4 !== 3 || value === 255);
+            let decorativeImagePixelsOpaque = false;
+            if (decorativeContext !== null) {
+                decorativeContext.drawImage(decorativeImage, 0, 0);
+                const decorativePixels = decorativeContext.getImageData(
+                    0, 0, decorativeCanvas.width, decorativeCanvas.height,
+                ).data;
+                decorativeImagePixelsOpaque = Array.from(decorativePixels)
+                    .every((value, index) => index % 4 !== 3 || value === 255);
+            }
             const fixtureReady = {
                 fonts: document.fonts.status === 'loaded',
                 images: Array.from(document.images).every((image) => image.complete && image.naturalWidth > 0),
