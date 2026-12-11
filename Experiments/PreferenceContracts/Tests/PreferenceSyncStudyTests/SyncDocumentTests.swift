@@ -40,6 +40,57 @@ final class SyncDocumentTests: XCTestCase {
         ])
     }
 
+    func testDistinctOfflineCollisionGroupsWithTruncatedCopyNamesConvergeAcrossDeliveryOrders() throws {
+        let firstName = String(repeating: "A", count: 64)
+        let secondName = String(repeating: "a", count: 59) + "b" + String(repeating: "c", count: 4)
+        let firstWinner = catalogMutation(
+            operationID: "10000000-0000-4000-8000-000000000111",
+            themeID: "a-first",
+            name: firstName
+        )
+        let firstLoser = catalogMutation(
+            operationID: "10000000-0000-4000-8000-000000000112",
+            themeID: "a-second",
+            name: String(repeating: "a", count: 64)
+        )
+        let secondWinner = catalogMutation(
+            operationID: "10000000-0000-4000-8000-000000000113",
+            themeID: "b-first",
+            name: secondName
+        )
+        let secondLoser = catalogMutation(
+            operationID: "10000000-0000-4000-8000-000000000114",
+            themeID: "b-second",
+            name: secondName
+        )
+
+        var phone = SyncDocument(configurationID: "cloud-main")
+        try phone.applyCatalogMutation(secondWinner)
+        try phone.applyCatalogMutation(firstWinner)
+        var tablet = SyncDocument(configurationID: "cloud-main")
+        try tablet.applyCatalogMutation(secondLoser)
+        try tablet.applyCatalogMutation(firstLoser)
+
+        let phoneFirst = try tablet.merged(into: phone, configurationID: "cloud-main")
+        let tabletFirst = try phone.merged(into: tablet, configurationID: "cloud-main")
+        let entries = phoneFirst.effectiveCatalogEntries()
+        XCTAssertEqual(entries, tabletFirst.effectiveCatalogEntries())
+        XCTAssertEqual(entries.map(\.themeID), ["a-first", "a-second", "b-first", "b-second"])
+        XCTAssertEqual(entries.map(\.requestedName), [
+            firstName,
+            String(repeating: "a", count: 64),
+            secondName,
+            secondName,
+        ])
+        XCTAssertEqual(entries.map(\.displayName), [
+            firstName,
+            String(repeating: "a", count: 59) + " Copy",
+            secondName,
+            String(repeating: "a", count: 57) + " Copy 2",
+        ])
+        XCTAssertEqual(Set(entries.map(\.displayName)).count, 4)
+    }
+
     func testVersionOneAndCatalogOperationIDsCannotBeReusedInEitherMergeOrder() throws {
         let sharedID = "40000000-0000-4000-8000-000000000002"
         let mutation = catalogMutation(operationID: sharedID, themeID: "shared-id-theme", name: "Shared")

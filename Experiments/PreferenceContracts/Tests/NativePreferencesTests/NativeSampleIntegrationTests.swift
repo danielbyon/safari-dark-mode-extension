@@ -232,7 +232,7 @@ final class NativeSampleIntegrationTests: XCTestCase {
         _ = NSApplication.shared
         let db = try SampleDatabase()
         let invalid = "rgb(10 20 30 / nope)"
-        _ = try db.commit(db.host, ["background": .string(invalid)])
+        _ = try db.commit(db.host, ["background": .string(invalid), "mode": .string("palette")])
         let view = try await openSample(db)
 
         let appearance = try await view.render()

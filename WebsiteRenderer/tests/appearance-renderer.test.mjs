@@ -102,6 +102,7 @@ test("keeps image dimming on named content images and away from decorative or in
         <div id="named-background" role="img" aria-label="A mountain range"></div>
         <video id="video" poster="data:image/png;base64,AA=="></video>
         <canvas id="chart" role="img" aria-label="A labeled chart"></canvas>
+        <div id="chart-wrapper" role="img" aria-label="A chart wrapper"><canvas></canvas></div>
     </body></html>`, {pretendToBeVisual: true}).window;
     t.after(() => window.close());
 
@@ -121,9 +122,10 @@ test("keeps image dimming on named content images and away from decorative or in
     assert.equal(computedFilter("named-background"), "brightness(0.25)");
     assert.equal(computedFilter("video"), "none");
     assert.equal(computedFilter("chart"), "none");
+    assert.equal(computedFilter("chart-wrapper"), "none");
 });
 
-test("adaptive and palette strategies both request the renderer's dark appearance mode", (t) => {
+test("adaptive appearance uses renderer scheme colors while palette mode pins selected colors", (t) => {
     const window = new JSDOM("<!doctype html><html><head></head><body></body></html>", {
         pretendToBeVisual: true,
         runScripts: "outside-only",
@@ -131,7 +133,14 @@ test("adaptive and palette strategies both request the renderer's dark appearanc
     t.after(() => window.close());
 
     const runtime = loadRuntime(window);
-    assert.equal(runtime.createAppearanceConfiguration({...appearance, mode: "adaptive"}).theme.mode, 1);
+    const adaptive = runtime.createAppearanceConfiguration({...appearance, mode: "adaptive"});
+    const palette = runtime.createAppearanceConfiguration(appearance);
+    assert.equal(adaptive.strategy, "adaptive");
+    assert.equal(adaptive.theme.mode, 1);
+    assert.equal("darkSchemeBackgroundColor" in adaptive.theme, false);
+    assert.equal("darkSchemeTextColor" in adaptive.theme, false);
+    assert.equal(palette.theme.darkSchemeBackgroundColor, appearance.background);
+    assert.equal(palette.theme.darkSchemeTextColor, appearance.text);
 });
 
 test("does not select or apply compatibility fixes after authority is lost", (t) => {

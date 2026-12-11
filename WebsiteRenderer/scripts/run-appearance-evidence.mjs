@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runWithCandidateFailureLog } from './appearance-evidence-runner.mjs';
 
 const packageDirectory = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const repositoryDirectory = path.resolve(packageDirectory, '..');
@@ -29,25 +30,19 @@ if (existsSync(outputDirectory)) {
   renameSync(outputDirectory, `${outputDirectory}.attempt-${timestamp}`);
 }
 
-run('/usr/bin/open', [
-  '-n',
-  '-W',
-  '-a',
-  applicationBundle,
-], repositoryDirectory, true);
-
 const runLog = path.join(outputDirectory, 'run.log');
-if (!existsSync(runLog)) {
-  mkdirSync(outputDirectory, { recursive: true });
-  writeFileSync(runLog, [
-    'result=FAIL',
-    `candidate=${candidate}`,
-    'error=The app-bundle host exited without writing its completion log; inspect macOS DiagnosticReports for a process failure.',
-    '',
-  ].join('\n'));
-  throw new Error(`The appearance host exited without writing its completion log; failure recorded at ${runLog}`);
-}
-const result = readFileSync(runLog, 'utf8');
+const result = runWithCandidateFailureLog(() => {
+  run('/usr/bin/open', [
+    '-n',
+    '-W',
+    '-a',
+    applicationBundle,
+  ], repositoryDirectory, true);
+  if (!existsSync(runLog)) {
+    throw new Error('The app-bundle host exited without writing its completion log; inspect macOS DiagnosticReports for a process failure.');
+  }
+  return readFileSync(runLog, 'utf8');
+}, outputDirectory, candidate);
 process.stdout.write(result);
 process.stdout.write(`Evidence: ${outputDirectory}\n`);
 if (!result.startsWith('result=PASS\n')) process.exitCode = 1;

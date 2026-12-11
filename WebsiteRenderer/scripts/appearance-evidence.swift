@@ -85,6 +85,8 @@ private struct Scenario {
     let disposeBeforeCapture: Bool
     let imageDimming: Double
     let nativeDark: Bool
+    var appearanceMode: String = "palette"
+    var themeID: String = "ocean"
 
     var recoveryKind: String? {
         switch name {
@@ -282,6 +284,7 @@ private struct AppearanceEvidence {
     private static let scenarios = [
         Scenario(name: "baseline", condition: "extension off", applies: false, current: false, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false),
         Scenario(name: "appearance", condition: "saved appearance active", applies: true, current: true, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false),
+        Scenario(name: "adaptive-appearance", condition: "built-in adaptive appearance", applies: true, current: true, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false, appearanceMode: "adaptive", themeID: "graphite"),
         Scenario(name: "recovery-custom", condition: "host color owners removed; custom theme and remaining page link render", applies: true, current: true, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false),
         Scenario(name: "recovery-built-in", condition: "host color owners removed; built-in theme and remaining page link render", applies: true, current: true, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false),
         Scenario(name: "image-dimming-on", condition: "content-image dimming at 75 percent", applies: true, current: true, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 75, nativeDark: false),
@@ -444,8 +447,8 @@ private struct AppearanceEvidence {
 
     private func configure(_ page: EvidencePage, scenario: Scenario) async throws -> [String: Any] {
         let appearance: [String: Any] = [
-            "mode": "palette",
-            "theme": "ocean",
+            "mode": scenario.appearanceMode,
+            "theme": scenario.themeID,
             "background": "#102030",
             "text": "#e0f4ff",
             "link": "#62d2ed",
@@ -821,6 +824,7 @@ private struct AppearanceEvidence {
 
         var results: [[String: Any]] = []
         results.append(try record("appearance changes article rendering", "appearance", "baseline", "article-copy", 4, 0.10, 255, 1))
+        results.append(try record("adaptive appearance uses renderer scheme colors", "adaptive-appearance", "appearance", "article-panel", 4, 0.10, 255, 1))
         for name in ["recovery-custom", "recovery-built-in"] {
             results.append(try record("\(name) resolves after owner removal", name, "baseline", "article-copy", 4, 0.10, 255, 1))
             results.append(try record("\(name) retains the narrower page link", name, "appearance", "sample-link", 4, 0.10, 255, 1))

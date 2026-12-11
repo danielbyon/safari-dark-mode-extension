@@ -1,8 +1,8 @@
 const CONTENT_IMAGE_SELECTOR = [
     'img[alt]:not([alt=""]):not([aria-hidden="true"]):not([role="presentation"]):not([role="none"]):not(nav img):not([role="navigation"] img):not(button img):not([role="button"] img)',
-    // Canvas charts carry their own colors and should not receive image dimming.
-    '[role="img"][aria-label]:not([aria-label=""]):not([aria-hidden="true"]):not(canvas):not(nav [role="img"]):not([role="navigation"] [role="img"]):not(button [role="img"]):not([role="button"] [role="img"])',
-    '[role="img"][aria-labelledby]:not([aria-labelledby=""]):not([aria-hidden="true"]):not(canvas):not(nav [role="img"]):not([role="navigation"] [role="img"]):not(button [role="img"]):not([role="button"] [role="img"])',
+    // Keep chart colors intact when the canvas or its labeled wrapper is selected.
+    '[role="img"][aria-label]:not([aria-label=""]):not([aria-hidden="true"]):not(canvas):not(:has(canvas)):not(nav [role="img"]):not([role="navigation"] [role="img"]):not(button [role="img"]):not([role="button"] [role="img"])',
+    '[role="img"][aria-labelledby]:not([aria-labelledby=""]):not([aria-hidden="true"]):not(canvas):not(:has(canvas)):not(nav [role="img"]):not([role="navigation"] [role="img"]):not(button [role="img"]):not([role="button"] [role="img"])',
 ].join(",\n");
 
 function isColor(value) {
@@ -66,6 +66,8 @@ function createAppearanceConfiguration(appearance, compatibilityFix) {
     }
     if (compatibility.css.length > 0) rules.push(compatibility.css);
 
+    // Adaptive mode leaves scheme colors unset so the renderer can adapt them to page content.
+    // Palette mode supplies the selected background and text colors.
     const configuration = {
         strategy: appearance.mode,
         theme: {
@@ -74,8 +76,12 @@ function createAppearanceConfiguration(appearance, compatibilityFix) {
             contrast: appearance.contrast,
             saturation: appearance.saturation,
             sepia: appearance.warmth,
-            darkSchemeBackgroundColor: appearance.background,
-            darkSchemeTextColor: appearance.text,
+            ...(appearance.mode === "palette"
+                ? {
+                      darkSchemeBackgroundColor: appearance.background,
+                      darkSchemeTextColor: appearance.text,
+                  }
+                : {}),
         },
         fixes: {css: rules.join("\n")},
     };

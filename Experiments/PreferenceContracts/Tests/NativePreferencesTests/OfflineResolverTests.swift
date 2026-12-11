@@ -102,9 +102,9 @@ final class OfflineResolverTests: XCTestCase {
             fields: [
                 "theme": .string("graphite"),
                 "mode": .string("adaptive"),
-                "background": .string("#ffffff"),
-                "text": .string("#000000"),
-                "link": .string("#123456"),
+                "background": .string("#202124"),
+                "text": .string("#e8eaed"),
+                "link": .string("#90bfff"),
                 "brightness": .number(100),
                 "contrast": .number(100),
                 "saturation": .number(100),
@@ -133,7 +133,7 @@ final class OfflineResolverTests: XCTestCase {
         )
         XCTAssertEqual(
             document as? [String],
-            [title, "rgb(18, 52, 86)", "false", "undefined", "undefined", "about:blank", "blocked"]
+            [title, "rgb(144, 191, 255)", "false", "undefined", "undefined", "about:blank", "blocked"]
         )
         let after = try await sample.evaluate(vector.input)
         XCTAssertEqual(try ResolverFixtures.json(after), vector.expected)
