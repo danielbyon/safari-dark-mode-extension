@@ -610,25 +610,30 @@ private struct AppearanceEvidence {
                     "snapshotPixels": ["width": dismissedImage.width, "height": dismissedImage.height],
                 ]
             }
-            let videoReleased = try await page.evaluate(
+            let videoReleaseJSON = try await page.evaluate(
                 """
                 const video = document.querySelector('#sample-video');
-                if (video.currentSrc !== videoSource) return false;
-                video.pause();
-                // WebKit resets a media resource asynchronously after `load()`.
                 const releaseState = () => ({
                     currentSource: video.currentSrc,
+                    sourceAttributePresent: video.hasAttribute('src'),
+                    sourceElementCount: video.querySelectorAll('source').length,
                     networkState: video.networkState,
                     readyState: video.readyState,
                     paused: video.paused,
                 });
                 const isReleased = () => {
                     const state = releaseState();
-                    return state.currentSource === '' &&
-                        state.networkState === HTMLMediaElement.NETWORK_EMPTY &&
+                    return !state.sourceAttributePresent && state.sourceElementCount === 0 &&
+                        (state.networkState === HTMLMediaElement.NETWORK_EMPTY ||
+                            state.networkState === HTMLMediaElement.NETWORK_NO_SOURCE) &&
                         state.readyState === HTMLMediaElement.HAVE_NOTHING && state.paused;
                 };
+                if (video.currentSrc !== videoSource) {
+                    throw new Error(`Fixture video source changed before release: ${JSON.stringify(releaseState())}`);
+                }
+                video.pause();
                 let cancelEmptiedWait = () => {};
+                let emptiedEventObserved = false;
                 const emptied = new Promise((resolve, reject) => {
                     let timeout;
                     const cleanup = () => {
@@ -636,6 +641,7 @@ private struct AppearanceEvidence {
                         video.removeEventListener('emptied', finish);
                     };
                     const finish = () => {
+                        emptiedEventObserved = true;
                         cleanup();
                         resolve();
                     };
@@ -654,14 +660,20 @@ private struct AppearanceEvidence {
                     const releasedState = releaseState();
                     throw new Error(`Fixture video remained active after the emptied event: ${JSON.stringify(releasedState)}`);
                 }
-                return true;
+                return JSON.stringify({...releaseState(), emptiedEventObserved});
                 """,
                 purpose: "releasing the decoded fixture video",
                 arguments: ["videoSource": videoSourceURL.absoluteString]
-            ) as? Bool
-            guard videoReleased == true else {
+            ) as? String
+            guard let videoReleaseJSON,
+                  let videoReleaseData = videoReleaseJSON.data(using: .utf8),
+                  let videoRelease = try JSONSerialization.jsonObject(with: videoReleaseData) as? [String: Any]
+            else {
                 throw EvidenceError.message("The decoded fixture video resource could not be released")
             }
+            var scenarioRecord = records[scenario.name] as? [String: Any] ?? [:]
+            scenarioRecord["videoRelease"] = videoRelease
+            records[scenario.name] = scenarioRecord
         }
 
         let comparisons = try compare(images, regionsByScenario: regionsByScenario)
