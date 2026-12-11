@@ -1,4 +1,5 @@
 import AppKit
+import Foundation
 import CryptoKit
 import Foundation
 import WebKit
@@ -323,11 +324,11 @@ private final class EvidencePage: NSObject, WKNavigationDelegate {
         webView.navigationDelegate = self
     }
 
-    /// Loads inline markup without granting file access; the video comes from the loopback fixture server.
-    func load(_ html: String) async throws {
+    /// Loads the exact fixture document from its loopback origin, without granting file access.
+    func load(_ url: URL) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             loadContinuation = continuation
-            guard webView.loadHTMLString(html, baseURL: nil) != nil else {
+            guard webView.load(URLRequest(url: url)) != nil else {
                 finishLoad(.failure(EvidenceError.message("WebKit rejected the local fixture")))
                 return
             }
@@ -433,8 +434,8 @@ private struct AppearanceEvidence {
     private let rendererDirectory: URL
     private let fixtureURL: URL
     private let videoFixtureURL: URL
+    private let fixtureDocumentURL: URL
     private let videoSourceURL: URL
-    private let videoMediaOrigin: String
     private let receiverBundleURL: URL
     private let outputDirectory: URL
     private let candidate: String
@@ -448,6 +449,20 @@ private struct AppearanceEvidence {
         let rendererDirectory = root.appendingPathComponent("WebsiteRenderer/.build", isDirectory: true)
         let fixtureURL = root.appendingPathComponent("WebsiteRenderer/tests/fixtures/appearance-evidence.html")
         let videoFixtureURL = root.appendingPathComponent("WebsiteRenderer/tests/fixtures/appearance-evidence-video.mp4")
+        guard let fixtureURLString = Bundle.main.object(forInfoDictionaryKey: "AppearanceEvidenceFixtureURL") as? String,
+              let fixtureDocumentURL = URL(string: fixtureURLString),
+              fixtureDocumentURL.scheme == "http",
+              fixtureDocumentURL.host == "127.0.0.1",
+              fixtureDocumentURL.user == nil,
+              fixtureDocumentURL.password == nil,
+              let fixturePort = fixtureDocumentURL.port,
+              fixturePort > 0,
+              fixtureDocumentURL.path == "/appearance-evidence.html",
+              fixtureDocumentURL.query == nil,
+              fixtureDocumentURL.fragment == nil
+        else {
+            throw EvidenceError.message("The evidence fixture URL must use the loopback page route")
+        }
         guard let videoSourceString = Bundle.main.object(forInfoDictionaryKey: "AppearanceEvidenceVideoURL") as? String,
               let videoSourceURL = URL(string: videoSourceString),
               videoSourceURL.scheme == "http",
@@ -462,7 +477,9 @@ private struct AppearanceEvidence {
         else {
             throw EvidenceError.message("The evidence video URL must use the loopback fixture route")
         }
-        let videoMediaOrigin = "http://127.0.0.1:\(videoPort)"
+        guard fixturePort == videoPort else {
+            throw EvidenceError.message("The evidence page and media must use one loopback origin")
+        }
         let receiverBundleURL = root.appendingPathComponent("Experiments/PreferenceContracts/Web/dist/appearance-receiver.js")
         let candidate = try Self.process("git", ["rev-parse", "HEAD"], in: root)
         let status = try Self.process("git", ["status", "--porcelain", "--untracked-files=all"], in: root)
@@ -489,8 +506,8 @@ private struct AppearanceEvidence {
         self.rendererDirectory = rendererDirectory
         self.fixtureURL = fixtureURL
         self.videoFixtureURL = videoFixtureURL
+        self.fixtureDocumentURL = fixtureDocumentURL
         self.videoSourceURL = videoSourceURL
-        self.videoMediaOrigin = videoMediaOrigin
         self.receiverBundleURL = receiverBundleURL
         self.outputDirectory = outputDirectory
         self.candidate = candidate
@@ -504,16 +521,9 @@ private struct AppearanceEvidence {
     func run() async throws {
         _ = NSApplication.shared
         let fixtureTemplate = try String(contentsOf: fixtureURL, encoding: .utf8)
-        let mediaOriginMarker = "__ISSUE15_VIDEO_MEDIA_ORIGIN__"
-        guard let mediaOriginRange = fixtureTemplate.range(of: mediaOriginMarker),
-              fixtureTemplate.range(of: mediaOriginMarker, range: mediaOriginRange.upperBound..<fixtureTemplate.endIndex) == nil
-        else {
-            throw EvidenceError.message("The evidence fixture must contain exactly one media origin marker")
-        }
-        let html = fixtureTemplate.replacingCharacters(in: mediaOriginRange, with: videoMediaOrigin)
         let videoElement = #"<video id="sample-video" preload="none" muted playsinline></video>"#
-        guard let videoElementRange = html.range(of: videoElement),
-              html.range(of: videoElement, range: videoElementRange.upperBound..<html.endIndex) == nil
+        guard let videoElementRange = fixtureTemplate.range(of: videoElement),
+              fixtureTemplate.range(of: videoElement, range: videoElementRange.upperBound..<fixtureTemplate.endIndex) == nil
         else {
             throw EvidenceError.message("The rendered fixture must contain exactly one sample video element")
         }
@@ -539,7 +549,7 @@ private struct AppearanceEvidence {
                 receiverURL: receiverBundleURL,
                 nativeDark: scenario.nativeDark
             )
-            try await page.load(html)
+            try await page.load(fixtureDocumentURL)
             try await prepareFixture(page, scenario: scenario, videoSource: videoSourceURL.absoluteString)
             if scenario.verifiesPreviewDismissal {
                 let focused = try await page.evaluate(
@@ -630,7 +640,7 @@ private struct AppearanceEvidence {
             "policyRevision": "cf0537b14343b64f4080ff0c5c5b809ca64fd776",
             "fixtureSHA256": fixtureDigest,
             "videoFixtureSHA256": videoFixtureDigest,
-            "videoFixtureTransport": "HTTP endpoint bound to 127.0.0.1 on an ephemeral port and named by the fixture's media-src directive",
+            "videoFixtureTransport": "Fixture page and checked-in MP4 served from one ephemeral 127.0.0.1 HTTP origin; the page allows media only from 'self'.",
             "preferenceBundleSHA256": preferenceBundleDigest,
             "receiverBundleSHA256": receiverBundleDigest,
             "rendererSHA256": rendererDigests,

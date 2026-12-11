@@ -4,13 +4,17 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const scriptsDirectory = path.dirname(fileURLToPath(import.meta.url));
+const fixtureHTMLPath = path.resolve(scriptsDirectory, '../tests/fixtures/appearance-evidence.html');
 const fixturePath = path.resolve(scriptsDirectory, '../tests/fixtures/appearance-evidence-video.mp4');
+const fixtureResourcePath = '/appearance-evidence.html';
 const resourcePath = '/appearance-evidence-video.mp4';
 
-/** Starts a loopback server for the checked-in MP4 and returns its URL and close operation. */
+/** Serves the checked-in page and MP4 on one loopback origin for the rendered evidence fixture. */
 export async function startAppearanceVideoServer() {
+  const fixtureHTML = readFileSync(fixtureHTMLPath, 'utf8');
   const video = readFileSync(fixturePath);
   const requests = [];
+  let origin;
   const server = createServer((request, response) => {
     const remoteAddress = request.socket.remoteAddress;
     const record = {
@@ -26,14 +30,25 @@ export async function startAppearanceVideoServer() {
       response.writeHead(403, { 'content-length': '0' }).end();
       return;
     }
-    if (request.url !== resourcePath) {
-      response.writeHead(404, { 'content-length': '0' }).end();
-      return;
-    }
-
     const method = request.method ?? 'GET';
     if (method !== 'GET' && method !== 'HEAD') {
       response.writeHead(405, { allow: 'GET, HEAD', 'content-length': '0' }).end();
+      return;
+    }
+
+    if (request.url === fixtureResourcePath) {
+      const body = Buffer.from(fixtureHTML, 'utf8');
+      response.writeHead(200, {
+        'cache-control': 'no-store',
+        'content-length': String(body.length),
+        'content-type': 'text/html; charset=utf-8',
+        'x-content-type-options': 'nosniff',
+      });
+      response.end(method === 'HEAD' ? undefined : body);
+      return;
+    }
+    if (request.url !== resourcePath) {
+      response.writeHead(404, { 'content-length': '0' }).end();
       return;
     }
 
@@ -89,10 +104,13 @@ export async function startAppearanceVideoServer() {
   if (!address || typeof address === 'string') {
     throw new Error('Appearance video fixture server did not receive a TCP address');
   }
-  const url = `http://127.0.0.1:${address.port}${resourcePath}`;
+  origin = `http://127.0.0.1:${address.port}`;
+  const fixtureURL = `${origin}${fixtureResourcePath}`;
+  const url = `${origin}${resourcePath}`;
   let closePromise;
   return {
     url,
+    fixtureURL,
     get requests() {
       return requests.map((request) => ({...request}));
     },

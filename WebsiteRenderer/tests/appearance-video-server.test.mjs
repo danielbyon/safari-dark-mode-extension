@@ -8,6 +8,13 @@ test("serves only the checked-in appearance video with correct range responses",
     const server = await startAppearanceVideoServer();
     context.after(() => server.close());
 
+    const fixtureHTML = readFileSync(new URL("./fixtures/appearance-evidence.html", import.meta.url), "utf8");
+    const fixture = await globalThis.fetch(server.fixtureURL);
+    assert.equal(fixture.status, 200);
+    assert.equal(fixture.headers.get("content-type"), "text/html; charset=utf-8");
+    assert.equal(await fixture.text(), fixtureHTML);
+    assert.match(fixtureHTML, /media-src 'self'/);
+
     const full = await globalThis.fetch(server.url);
     assert.equal(full.status, 200);
     assert.equal(full.headers.get("content-type"), "video/mp4");
@@ -38,6 +45,7 @@ test("serves only the checked-in appearance video with correct range responses",
     assert.equal(unsupportedMethod.status, 405);
 
     assert.deepEqual(server.requests.map(({method, path, status}) => ({method, path, status})), [
+        {method: "GET", path: "/appearance-evidence.html", status: 200},
         {method: "GET", path: "/appearance-evidence-video.mp4", status: 200},
         {method: "GET", path: "/appearance-evidence-video.mp4", status: 206},
         {method: "GET", path: "/appearance-evidence-video.mp4", status: 206},

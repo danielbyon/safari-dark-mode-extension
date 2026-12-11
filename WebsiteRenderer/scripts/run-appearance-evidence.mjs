@@ -34,7 +34,7 @@ const videoServer = await startAppearanceVideoServer();
 const runLog = path.join(outputDirectory, 'run.log');
 let result;
 try {
-  writeFileSync(path.join(contentsDirectory, 'Info.plist'), makeInfoPlist(videoServer.url));
+  writeFileSync(path.join(contentsDirectory, 'Info.plist'), makeInfoPlist(videoServer.url, videoServer.fixtureURL));
   result = await runWithCandidateFailureLog(async () => {
     await launchApplication();
     if (!existsSync(runLog)) {
@@ -57,9 +57,10 @@ process.stdout.write(result);
 process.stdout.write(`Evidence: ${outputDirectory}\n`);
 if (!result.startsWith('result=PASS\n')) process.exitCode = 1;
 
-function makeInfoPlist(videoURL) {
+function makeInfoPlist(videoURL, fixtureURL) {
   const escapedPath = escapeXML(process.env.PATH ?? '');
   const escapedVideoURL = escapeXML(videoURL);
+  const escapedFixtureURL = escapeXML(fixtureURL);
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -70,6 +71,7 @@ function makeInfoPlist(videoURL) {
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSEnvironment</key><dict><key>PATH</key><string>${escapedPath}</string></dict>
   <key>AppearanceEvidenceVideoURL</key><string>${escapedVideoURL}</string>
+  <key>AppearanceEvidenceFixtureURL</key><string>${escapedFixtureURL}</string>
   <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict></plist>
 `;
