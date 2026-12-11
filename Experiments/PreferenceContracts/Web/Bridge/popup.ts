@@ -52,6 +52,8 @@ export function mountPopup(root: Document, send: Send): Promise<void> {
     const savedDisplay = new Map<AppearanceField, string | number>();
     const dirty = new Set<AppearanceField>();
     let revision: number | undefined;
+    // A failed write may have reached the store, so keep its draft until a fresh read.
+    let recoveryDraft: Map<AppearanceField, string | number> | undefined;
     let busy = false;
 
     function readValue(field: AppearanceField): string | number {
@@ -65,8 +67,12 @@ export function mountPopup(root: Document, send: Send): Promise<void> {
     }
 
     function updateDirty(field: AppearanceField): void {
-        if (Object.is(readValue(field), savedDisplay.get(field))) dirty.delete(field);
+        const value = readValue(field);
+        if (Object.is(value, savedDisplay.get(field))) dirty.delete(field);
         else dirty.add(field);
+        if (recoveryDraft && (recoveryDraft.has(field) || dirty.has(field))) {
+            recoveryDraft.set(field, value);
+        }
         const range = sliderRanges[field];
         if (range) {
             const input = controls.get(field) as HTMLInputElement;
@@ -97,16 +103,20 @@ export function mountPopup(root: Document, send: Send): Promise<void> {
                 const color = pickerColor(saved);
                 if (color) control.value = color;
                 else unshown.push(field);
-            } else if (range && typeof saved === "number" && Number.isFinite(saved)) {
-                const [minimum, maximum] = range;
-                const shown = Math.min(maximum, Math.max(minimum, saved));
-                control.value = String(shown);
-                const valueOutput = root.querySelector<HTMLOutputElement>(`#${field}-value`);
-                if (valueOutput) {
-                    valueOutput.value = saved === shown ? `${saved}%` : `Saved ${saved}%; slider shows ${shown}%`;
+            } else if (range) {
+                if (typeof saved !== "number" || !Number.isFinite(saved)) {
+                    unshown.push(field);
+                } else {
+                    const [minimum, maximum] = range;
+                    const shown = Math.min(maximum, Math.max(minimum, saved));
+                    control.value = String(shown);
+                    const valueOutput = root.querySelector<HTMLOutputElement>(`#${field}-value`);
+                    if (valueOutput) {
+                        valueOutput.value = saved === shown ? `${saved}%` : `Saved ${saved}%; slider shows ${shown}%`;
+                    }
+                    (control as HTMLInputElement).setAttribute("aria-valuetext", `${saved} percent saved`);
+                    if (saved !== shown) outOfRange.push(field);
                 }
-                (control as HTMLInputElement).setAttribute("aria-valuetext", `${saved} percent saved`);
-                if (saved !== shown) outOfRange.push(field);
             }
             savedDisplay.set(field, range && typeof saved === "number" && Number.isFinite(saved)
                 ? saved
@@ -114,6 +124,27 @@ export function mountPopup(root: Document, send: Send): Promise<void> {
         }
         dirty.clear();
         return {unshown, outOfRange};
+    }
+
+    function restoreDraft(
+        fields: Record<string, unknown> | undefined,
+        unshown: string[],
+        savedBeforeRead: Map<AppearanceField, string | number>,
+        draft: Map<AppearanceField, string | number>,
+    ): void {
+        for (const [field, value] of draft) {
+            const control = controls.get(field);
+            if (!control) continue;
+            const unrepresented = fields?.[field] === undefined || unshown.includes(field);
+            if (unrepresented) {
+                const saved = savedBeforeRead.get(field);
+                if (saved !== undefined) savedDisplay.set(field, saved);
+            }
+            control.value = String(value);
+            updateDirty(field);
+            if (unrepresented) dirty.add(field);
+        }
+        refreshWriteState();
     }
 
     async function request(operationID?: string): Promise<void> {
@@ -158,9 +189,18 @@ export function mountPopup(root: Document, send: Send): Promise<void> {
                     : "Global appearance saved.";
                 output.textContent = dirty.size > 0 ? `${savedStatus} Newer edits are not saved.` : savedStatus;
             } else {
+                const preserveDraft = recoveryDraft !== undefined || dirty.size > 0;
+                const draft = new Map<AppearanceField, string | number>(recoveryDraft ?? []);
+                for (const field of dirty) draft.set(field, readValue(field));
+                const savedBeforeRead = preserveDraft ? new Map(savedDisplay) : undefined;
                 const {unshown, outOfRange} = loadFields(reply.fields);
+                if (preserveDraft && savedBeforeRead) {
+                    restoreDraft(reply.fields, unshown, savedBeforeRead, draft);
+                    recoveryDraft = undefined;
+                }
                 const onlyBackground = reply.fields && Object.keys(reply.fields).length === 1 && Object.hasOwn(reply.fields, "background");
                 const notices = [];
+                if (preserveDraft && dirty.size > 0) notices.push("Unsaved edits were kept.");
                 if (unshown.length > 0) {
                     notices.push(`Some saved values cannot be shown by these controls: ${unshown.join(", ")}.`);
                 }
@@ -177,6 +217,15 @@ export function mountPopup(root: Document, send: Send): Promise<void> {
             }
         } catch (error) {
             revision = undefined;
+            if (isWrite) {
+                const recoveryFields = new Set<AppearanceField>([
+                    ...(Object.keys(edits) as AppearanceField[]),
+                    ...dirty,
+                ]);
+                recoveryDraft = new Map(
+                    [...recoveryFields].map((field) => [field, readValue(field)]),
+                );
+            }
             const detail = error instanceof Error ? error.message : String(error);
             output.textContent = `Could not ${isWrite ? "save" : "read"} global appearance: ${detail}`;
         } finally {

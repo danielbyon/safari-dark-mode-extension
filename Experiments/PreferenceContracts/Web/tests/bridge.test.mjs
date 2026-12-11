@@ -66,6 +66,35 @@ test("the popup loads the saved global background before enabling a write", asyn
     assert.match(elements["#result"].textContent, /loaded saved global background/i);
 });
 
+test("a refreshed read preserves dirty fields edited while the read is in flight", async () => {
+    const elements = popupElements();
+    let reads = 0;
+    let finishRefresh;
+    await mountPopup({querySelector: (key) => elements[key]}, async () => {
+        reads += 1;
+        if (reads === 1) {
+            return {
+                worker: "worker",
+                reply: {version: 1, revision: 7, fields: {background: "#112233"}},
+            };
+        }
+        return new Promise((resolve) => { finishRefresh = resolve; });
+    });
+
+    const refresh = elements["#read"].onclick();
+    elements["#background"].value = "#b8394f";
+    elements["#background"].oninput();
+    finishRefresh({
+        worker: "worker",
+        reply: {version: 1, revision: 8, fields: {background: "#334455"}},
+    });
+    await refresh;
+
+    assert.equal(elements["#background"].value, "#b8394f");
+    assert.equal(elements["#write"].disabled, false);
+    assert.match(elements["#result"].textContent, /unsaved edits were kept/i);
+});
+
 test("an out-of-range saved slider value stays recoverable and is not mistaken for its clamp", async () => {
     const elements = popupElements();
     const sent = [];
@@ -166,6 +195,133 @@ test("the popup writes only global background with its read revision and announc
     assert.equal(elements["#write"].disabled, true);
 });
 
+test("a reread after a failed save preserves the draft while refreshing its revision", async () => {
+    const elements = popupElements();
+    const sent = [];
+    let reads = 0;
+    let writes = 0;
+    await mountPopup({querySelector: (key) => elements[key]}, async (message) => {
+        sent.push(message);
+        if (message.action === "read") {
+            reads += 1;
+            return {
+                worker: "worker",
+                reply: {
+                    version: 1,
+                    revision: reads === 1 ? 7 : 8,
+                    fields: {background: reads === 1 ? "#112233" : "#334455"},
+                },
+            };
+        }
+        writes += 1;
+        return writes === 1
+            ? {worker: "worker", reply: {version: 1, error: "staleFields"}}
+            : {
+                  worker: "worker",
+                  reply: {
+                      version: 1,
+                      revision: 9,
+                      operationID: message.operationID,
+                      fields: message.edits,
+                  },
+              };
+    });
+
+    elements["#background"].value = "#b8394f";
+    elements["#background"].oninput();
+    await elements["#write"].onclick();
+    assert.equal(elements["#write"].disabled, true);
+
+    await elements["#read"].onclick();
+
+    assert.equal(elements["#background"].value, "#b8394f");
+    assert.equal(elements["#write"].disabled, false);
+    assert.match(elements["#result"].textContent, /unsaved edits were kept/i);
+    await elements["#write"].onclick();
+    assert.equal(sent[3].baseRevision, 8);
+    assert.deepEqual(sent[3].edits, {background: "#b8394f"});
+    assert.equal(elements["#write"].disabled, true);
+});
+
+test("a failed recovery read preserves edits while the revision is uncertain", async () => {
+    const elements = popupElements();
+    const sent = [];
+    let reads = 0;
+    await mountPopup({querySelector: (key) => elements[key]}, async (message) => {
+        sent.push(message);
+        if (message.action === "read") {
+            reads += 1;
+            if (reads === 2) return {worker: "worker", reply: {version: 1, error: "unavailable"}};
+            return {
+                worker: "worker",
+                reply: {
+                    version: 1,
+                    revision: reads === 1 ? 7 : 8,
+                    fields: {background: reads === 1 ? "#112233" : "#b8394f"},
+                },
+            };
+        }
+        return {worker: "worker", reply: {version: 1, error: "staleFields"}};
+    });
+
+    elements["#background"].value = "#b8394f";
+    elements["#background"].oninput();
+    await elements["#write"].onclick();
+    elements["#background"].value = "#112233";
+    elements["#background"].oninput();
+
+    await elements["#read"].onclick();
+    assert.equal(elements["#background"].value, "#112233");
+    assert.equal(elements["#write"].disabled, true);
+
+    await elements["#read"].onclick();
+
+    assert.equal(elements["#background"].value, "#112233");
+    assert.equal(elements["#write"].disabled, false);
+    assert.match(elements["#result"].textContent, /unsaved edits were kept/i);
+});
+
+test("a recovery read that omits an attempted field keeps its draft writable", async () => {
+    const elements = popupElements();
+    const sent = [];
+    let reads = 0;
+    let writes = 0;
+    await mountPopup({querySelector: (key) => elements[key]}, async (message) => {
+        sent.push(message);
+        if (message.action === "read") {
+            reads += 1;
+            return reads === 1
+                ? {worker: "worker", reply: {version: 1, revision: 7, fields: {background: "#112233"}}}
+                : {worker: "worker", reply: {version: 1, revision: 8, fields: {text: "#e8eaed"}}};
+        }
+        writes += 1;
+        return writes === 1
+            ? {worker: "worker", reply: {version: 1, error: "staleFields"}}
+            : {
+                  worker: "worker",
+                  reply: {
+                      version: 1,
+                      revision: 9,
+                      operationID: message.operationID,
+                      fields: message.edits,
+                  },
+              };
+    });
+
+    elements["#background"].value = "#b8394f";
+    elements["#background"].oninput();
+    await elements["#write"].onclick();
+    elements["#background"].value = "#112233";
+    elements["#background"].oninput();
+    await elements["#read"].onclick();
+
+    assert.equal(elements["#background"].value, "#112233");
+    assert.equal(elements["#write"].disabled, false);
+    assert.match(elements["#result"].textContent, /unsaved edits were kept/i);
+    await elements["#write"].onclick();
+    assert.deepEqual(sent[3].edits, {background: "#112233"});
+});
+
 test("failed and stale replies are announced and require another read", async () => {
     const elements = popupElements();
     const sent = [];
@@ -193,7 +349,8 @@ test("failed and stale replies are announced and require another read", async ()
     assert.equal(elements["#write"].disabled, true);
 
     await elements["#read"].onclick();
-    assert.equal(elements["#background"].value, "#334455");
+    assert.equal(elements["#background"].value, "#b8394f");
+    assert.match(elements["#result"].textContent, /unsaved edits were kept/i);
     elements["#background"].value = "#445566";
     elements["#background"].oninput();
     await elements["#write"].onclick();
