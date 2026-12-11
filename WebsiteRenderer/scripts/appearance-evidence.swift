@@ -429,24 +429,20 @@ private struct AppearanceEvidence {
         print("Evidence: \(outputDirectory.path)")
     }
 
-    func writeFailure(_ error: Error) {
-        Self.writeFailure(error, candidate: candidate, outputDirectory: outputDirectory)
-    }
-
-    static func writeStartupFailure(_ error: Error, root: URL) {
+    static func writeFailure(_ error: Error, root: URL) {
         do {
             let candidate = try process("git", ["rev-parse", "HEAD"], in: root)
             let outputDirectory = root.appendingPathComponent(
                 "WebsiteRenderer/.build/appearance-evidence/\(candidate)",
                 isDirectory: true
             )
-            writeFailure(error, candidate: candidate, outputDirectory: outputDirectory)
+            recordFailure(error, candidate: candidate, outputDirectory: outputDirectory)
         } catch {
             fputs("Could not record appearance startup failure: \(error)\n", stderr)
         }
     }
 
-    private static func writeFailure(_ error: Error, candidate: String, outputDirectory: URL) {
+    private static func recordFailure(_ error: Error, candidate: String, outputDirectory: URL) {
         let log = "result=FAIL\ncandidate=\(candidate)\nerror=\(error)\n"
         try? FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
         try? Data(log.utf8).write(to: outputDirectory.appendingPathComponent("run.log"), options: .atomic)
@@ -922,58 +918,27 @@ private extension AppearanceEvidence {
     }
 }
 
-@MainActor
-private final class AppearanceEvidenceHost: NSObject, NSApplicationDelegate {
-    private let previousApplication: NSRunningApplication?
-    private var evidence: AppearanceEvidence?
-    private(set) var exitStatus: Int32 = 0
-
-    override init() {
-        let arguments = Array(CommandLine.arguments.dropFirst())
-        if arguments.count == 2,
-           let processIdentifier = Int32(arguments[0]),
-           let application = NSRunningApplication(processIdentifier: processIdentifier),
-           application.bundleIdentifier == arguments[1] {
-            previousApplication = application
-        } else {
-            previousApplication = nil
-        }
-        super.init()
-    }
-
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        Task { @MainActor in
-            do {
-                let evidence = try AppearanceEvidence(
-                    root: AppearanceEvidence.discoverRoot(),
-                    previousApplication: previousApplication
-                )
-                self.evidence = evidence
-                try await evidence.run()
-            } catch {
-                if let evidence {
-                    evidence.writeFailure(error)
-                } else {
-                    AppearanceEvidence.writeStartupFailure(error, root: AppearanceEvidence.discoverRoot())
-                }
-                fputs("Appearance evidence failed: \(error)\n", stderr)
-                exitStatus = 1
-            }
-            NSApplication.shared.terminate(nil)
-        }
-    }
-}
-
+// LaunchServices supplies the active app context; async main services WebKit callbacks without a second AppKit run loop.
 @main
 private struct AppearanceEvidenceApp {
     @MainActor
-    static func main() {
-        let application = NSApplication.shared
-        let delegate = AppearanceEvidenceHost()
-        application.delegate = delegate
-        application.run()
-        if delegate.exitStatus != 0 {
-            exit(delegate.exitStatus)
+    static func main() async {
+        let evidenceRoot = AppearanceEvidence.discoverRoot()
+        let previousArguments = Array(CommandLine.arguments.dropFirst())
+        do {
+            guard previousArguments.count == 2,
+                  let processIdentifier = Int32(previousArguments[0]),
+                  let previousApplication = NSRunningApplication(processIdentifier: processIdentifier),
+                  previousApplication.bundleIdentifier == previousArguments[1]
+            else {
+                throw EvidenceError.message("The appearance host did not receive a valid previous-app identity")
+            }
+            let evidence = try AppearanceEvidence(root: evidenceRoot, previousApplication: previousApplication)
+            try await evidence.run()
+        } catch {
+            AppearanceEvidence.writeFailure(error, root: evidenceRoot)
+            fputs("Appearance evidence failed: \(error)\n", stderr)
+            exit(1)
         }
     }
 }
