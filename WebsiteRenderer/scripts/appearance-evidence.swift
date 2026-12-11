@@ -344,20 +344,18 @@ private struct AppearanceEvidence {
         var images: [String: PixelImage] = [:]
         var regionsByScenario: [String: [String: Region]] = [:]
         var records: [String: Any] = [:]
+        var focusHost: EvidenceFocusWindow?
+        defer { focusHost?.close() }
 
         for scenario in Self.scenarios {
-            let focusHost: EvidenceFocusWindow?
             if scenario.name == "appearance" {
                 guard #available(macOS 14.0, *) else {
                     throw EvidenceError.message("The maintained focus fixture requires macOS 14 or later")
                 }
                 focusHost = EvidenceFocusWindow()
-            } else {
-                focusHost = nil
             }
-            defer { focusHost?.close() }
             let page = try EvidencePage(
-                window: focusHost?.window,
+                window: scenario.name == "appearance" ? focusHost?.window : nil,
                 rendererDirectory: rendererDirectory,
                 resolverURL: resolverURL,
                 nativeDark: scenario.nativeDark
@@ -378,6 +376,9 @@ private struct AppearanceEvidence {
                 "distinctColors": Dictionary(uniqueKeysWithValues: regions.map { ($0.key, image.colorCount(in: $0.value)) }),
                 "snapshotPixels": ["width": image.width, "height": image.height],
             ]
+            if scenario.name == "appearance" {
+                focusHost?.window.orderOut(nil)
+            }
         }
 
         let comparisons = try compare(images, regionsByScenario: regionsByScenario)
@@ -407,6 +408,8 @@ private struct AppearanceEvidence {
         ]
         let data = try JSONSerialization.data(withJSONObject: sidecar, options: [.prettyPrinted, .sortedKeys])
         try data.write(to: outputDirectory.appendingPathComponent("sidecar.json"), options: .atomic)
+        focusHost?.close()
+        focusHost = nil
         let log = [
             "result=PASS",
             "candidate=\(candidate)",
