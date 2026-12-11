@@ -126,7 +126,7 @@ private final class EvidenceRequest<Value> {
 }
 
 @MainActor
-/// Creates a short-lived offscreen host so WebKit can evaluate the real `:focus` state.
+/// Creates a short-lived, near-transparent host so WebKit can evaluate the real `:focus` state.
 private final class EvidenceFocusWindow {
     private static let width = 960
     private static let height = 800
@@ -155,19 +155,8 @@ private final class EvidenceFocusWindow {
         }
         activationPolicyChanged = true
 
-        let screens = NSScreen.screens
-        let leftmostScreen = screens.map(\.frame.minX).min() ?? 0
-        let lowestScreen = screens.map(\.frame.minY).min() ?? 0
-        let windowMargin: CGFloat = 64
-        let offscreenOrigin = CGPoint(
-            x: leftmostScreen - CGFloat(Self.width) - windowMargin,
-            y: lowestScreen - CGFloat(Self.height) - windowMargin
-        )
         let window = NSWindow(
-            contentRect: CGRect(
-                origin: offscreenOrigin,
-                size: CGSize(width: CGFloat(Self.width), height: CGFloat(Self.height))
-            ),
+            contentRect: CGRect(x: 0, y: 0, width: CGFloat(Self.width), height: CGFloat(Self.height)),
             styleMask: [.titled],
             backing: .buffered,
             defer: false
@@ -179,13 +168,7 @@ private final class EvidenceFocusWindow {
         window.backgroundColor = NSColor.clear
         window.alphaValue = 0.01
         window.ignoresMouseEvents = true
-        guard screens.allSatisfy({ !window.frame.intersects($0.frame) }) else {
-            window.close()
-            _ = application.setActivationPolicy(previousActivationPolicy)
-            previousApplication?.activate(options: [])
-            throw EvidenceError.message("Could not keep the focus fixture window outside attached displays")
-        }
-
+        // A native key window is required for WebKit to report the real :focus state.
         window.makeKeyAndOrderFront(nil)
         application.activate()
         window.makeKey()
