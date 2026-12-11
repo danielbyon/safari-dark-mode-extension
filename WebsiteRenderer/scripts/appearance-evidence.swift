@@ -615,9 +615,46 @@ private struct AppearanceEvidence {
                 const video = document.querySelector('#sample-video');
                 if (video.currentSrc !== videoSource) return false;
                 video.pause();
+                // WebKit resets a media resource asynchronously after `load()`.
+                const releaseState = () => ({
+                    currentSource: video.currentSrc,
+                    networkState: video.networkState,
+                    readyState: video.readyState,
+                    paused: video.paused,
+                });
+                const isReleased = () => {
+                    const state = releaseState();
+                    return state.currentSource === '' &&
+                        state.networkState === HTMLMediaElement.NETWORK_EMPTY &&
+                        state.readyState === HTMLMediaElement.HAVE_NOTHING && state.paused;
+                };
+                let cancelEmptiedWait = () => {};
+                const emptied = new Promise((resolve, reject) => {
+                    let timeout;
+                    const cleanup = () => {
+                        clearTimeout(timeout);
+                        video.removeEventListener('emptied', finish);
+                    };
+                    const finish = () => {
+                        cleanup();
+                        resolve();
+                    };
+                    cancelEmptiedWait = cleanup;
+                    video.addEventListener('emptied', finish, {once: true});
+                    timeout = setTimeout(() => {
+                        cleanup();
+                        reject(new Error(`Timed out waiting for the fixture video to release: ${JSON.stringify(releaseState())}`));
+                    }, 8000);
+                });
                 video.removeAttribute('src');
                 video.load();
-                return video.currentSrc === '' && video.networkState === HTMLMediaElement.NETWORK_EMPTY;
+                if (!isReleased()) await emptied;
+                else cancelEmptiedWait();
+                if (!isReleased()) {
+                    const releasedState = releaseState();
+                    throw new Error(`Fixture video remained active after the emptied event: ${JSON.stringify(releasedState)}`);
+                }
+                return true;
                 """,
                 purpose: "releasing the decoded fixture video",
                 arguments: ["videoSource": videoSourceURL.absoluteString]
