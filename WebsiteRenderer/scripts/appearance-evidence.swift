@@ -1093,6 +1093,7 @@ private struct AppearanceEvidence {
                 controlBoundary: {
                     style: inputStyle.borderTopStyle,
                     width: inputStyle.borderTopWidth,
+                    // The captured pixels below decide contrast acceptance; this DOM ratio is diagnostic.
                     contrast: contrast(inputStyle.borderTopColor, inputStyle.backgroundColor),
                 },
                 semantics: {
@@ -1178,7 +1179,6 @@ private struct AppearanceEvidence {
                   let controlBoundary = values["controlBoundary"] as? [String: Any],
                   controlBoundary["style"] as? String == "solid",
                   controlBoundary["width"] as? String == "2px",
-                  (controlBoundary["contrast"] as? Double ?? 0) >= 3,
                   let semantics = values["semantics"] as? [String: Bool],
                   semantics.values.allSatisfy({ $0 })
             else {
