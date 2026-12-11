@@ -632,7 +632,7 @@ private struct AppearanceEvidence {
                 backgrounds: backgroundSources.length === 2,
                 videoPoster: Boolean(document.querySelector('#sample-video').poster),
                 canvas: chart.width === 260 && chart.height === 96,
-                nativeDark: window.matchMedia('(prefers-color-scheme: dark)').matches === expectedNativeDark,
+                nativeAppearanceMatchesScenario: window.matchMedia('(prefers-color-scheme: dark)').matches === expectedNativeDark,
             };
             if (Object.values(fixtureReady).some((ready) => !ready)) throw new Error('Fixture rendering was not ready');
             globalThis.__issue15FixtureReady = fixtureReady;
@@ -644,7 +644,7 @@ private struct AppearanceEvidence {
         guard let json = value as? String,
               let data = json.data(using: .utf8),
               let readiness = try JSONSerialization.jsonObject(with: data) as? [String: Bool],
-              readiness["nativeDark"] == scenario.nativeDark,
+              readiness["nativeAppearanceMatchesScenario"] == true,
               readiness.values.allSatisfy({ $0 })
         else {
             throw EvidenceError.message("The rendered fixture assets were not ready before capture")
