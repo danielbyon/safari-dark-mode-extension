@@ -87,6 +87,9 @@ private struct Scenario {
     let nativeDark: Bool
     var appearanceMode: String = "palette"
     var themeID: String = "ocean"
+    var background: String = "#102030"
+    var text: String = "#e0f4ff"
+    var link: String = "#62d2ed"
 
     var recoveryKind: String? {
         switch name {
@@ -284,7 +287,7 @@ private struct AppearanceEvidence {
     private static let scenarios = [
         Scenario(name: "baseline", condition: "extension off", applies: false, current: false, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false),
         Scenario(name: "appearance", condition: "saved appearance active", applies: true, current: true, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false),
-        Scenario(name: "adaptive-appearance", condition: "built-in adaptive appearance", applies: true, current: true, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false, appearanceMode: "adaptive", themeID: "graphite"),
+        Scenario(name: "adaptive-appearance", condition: "built-in adaptive appearance", applies: true, current: true, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false, appearanceMode: "adaptive", themeID: "graphite", background: "#202124", text: "#e8eaed", link: "#90bfff"),
         Scenario(name: "recovery-custom", condition: "host color owners removed; custom theme and remaining page link render", applies: true, current: true, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false),
         Scenario(name: "recovery-built-in", condition: "host color owners removed; built-in theme and remaining page link render", applies: true, current: true, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false),
         Scenario(name: "image-dimming-on", condition: "content-image dimming at 75 percent", applies: true, current: true, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 75, nativeDark: false),
@@ -449,9 +452,9 @@ private struct AppearanceEvidence {
         let appearance: [String: Any] = [
             "mode": scenario.appearanceMode,
             "theme": scenario.themeID,
-            "background": "#102030",
-            "text": "#e0f4ff",
-            "link": "#62d2ed",
+            "background": scenario.background,
+            "text": scenario.text,
+            "link": scenario.link,
             "brightness": 120,
             "contrast": 110,
             "saturation": 140,
@@ -709,8 +712,15 @@ private struct AppearanceEvidence {
         }
         if scenario.applies && scenario.current {
             let appliedAppearance = values["appliedAppearance"] as? [String: Any] ?? appearance
-            guard values["themeBackground"] as? String == appliedAppearance["background"] as? String,
-                  values["themeText"] as? String == appliedAppearance["text"] as? String,
+            let schemeColorsMatch: Bool
+            if appliedAppearance["mode"] as? String == "adaptive" {
+                schemeColorsMatch = values["themeBackground"] as? String == nil &&
+                    values["themeText"] as? String == nil
+            } else {
+                schemeColorsMatch = values["themeBackground"] as? String == (appliedAppearance["background"] as? String) &&
+                    values["themeText"] as? String == (appliedAppearance["text"] as? String)
+            }
+            guard schemeColorsMatch,
                   values["themeSaturation"] as? Double == appliedAppearance["saturation"] as? Double,
                   (values["textContrast"] as? Double ?? 0) > 4.5,
                   (values["linkContrast"] as? Double ?? 0) > 4.5,
