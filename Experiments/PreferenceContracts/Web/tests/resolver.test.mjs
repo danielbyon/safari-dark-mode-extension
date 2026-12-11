@@ -60,6 +60,35 @@ test("each matching section contributes its own fields after selecting the theme
     assert.deepEqual(value, atPage(snapshot(...records.reverse())));
 });
 
+test("matching scope discovery returns the domain and every canonical nested section prefix", () => {
+    assert.deepEqual(evaluate({op: "matching-scopes", url}), [
+        domain, host,
+        {...docs, path: "/"}, docs, {...docs, path: "/docs/"},
+        guides, {...guides, path: "/docs/guides/"},
+        {...page, kind: "section"}, page,
+    ]);
+});
+
+test("render candidates use the effective owner before the selected theme and omit broader owners", () => {
+    const custom = theme("custom");
+    const value = evaluate({op: "render", url, saved: snapshot(
+        record(host, {background: "blue", brightness: 80, theme: "custom"}),
+        record(page, {background: "currentColor", brightness: 250}),
+        record(custom, {background: "papayawhip", brightness: 112}),
+    )});
+
+    assert.deepEqual(value.colorCandidates.background, [
+        {value: "currentColor", source: page},
+        {value: "papayawhip", source: custom},
+        {value: "#202124", source: theme("graphite")},
+    ]);
+    assert.deepEqual(value.numericCandidates.brightness, [
+        {value: 250, source: page},
+        {value: 112, source: custom},
+        {value: 100, source: theme("graphite")},
+    ]);
+});
+
 test("preview retargets the same edits, uses the latest snapshot, and discards without saving", () => {
     const earlier = snapshot(record(host, { link: "blue" }), record(page, { link: "green" }));
     const changed = { revision: 4, records: [...earlier.records, record(domain, { warmth: 30 })] };

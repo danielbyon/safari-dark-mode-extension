@@ -305,7 +305,7 @@ struct SyncDocument: Equatable, Sendable {
             SyncRecordIdentity(scope: scopeIdentity, incarnation: incarnation),
             operationID: mutation.operationID,
             version: EditVersion(
-                timestamp: Int64(mutation.baseRevision),
+                timestamp: Int64(mutation.catalogVersion),
                 replicaID: mutation.operationID,
                 operationID: mutation.operationID
             ),
@@ -320,6 +320,7 @@ struct SyncDocument: Equatable, Sendable {
     ) throws -> (scope: PreferenceScope, incarnation: String) {
         guard UUID(uuidString: mutation.operationID) != nil,
               (0 ... 9_007_199_254_740_991).contains(mutation.baseRevision),
+              (0 ... 9_007_199_254_740_991).contains(mutation.catalogVersion),
               let scope = try? PreferenceScope(kind: .theme, themeID: mutation.themeID),
               mutation.themeID != "graphite", mutation.themeID != "ocean",
               let requestedName = mutation.requestedName,
@@ -333,7 +334,7 @@ struct SyncDocument: Equatable, Sendable {
         }
 
         if mutation.isDeleted {
-            guard let replacement = mutation.replacement, mutation.appearance.isEmpty else {
+            guard let replacement = mutation.replacement, mutation.appearance.isEmpty, !mutation.isCreation else {
                 throw PreferenceSyncStudyError.invalidOperation
             }
 
@@ -432,8 +433,8 @@ struct SyncDocument: Equatable, Sendable {
         _ candidate: PreferenceSyncStudyCatalogMutation,
         over current: PreferenceSyncStudyCatalogMutation
     ) -> Bool {
-        if candidate.baseRevision != current.baseRevision {
-            return candidate.baseRevision > current.baseRevision
+        if candidate.catalogVersion != current.catalogVersion {
+            return candidate.catalogVersion > current.catalogVersion
         }
         return Array(candidate.operationID.utf8).lexicographicallyPrecedes(Array(current.operationID.utf8)) == false
     }
@@ -471,8 +472,8 @@ struct SyncDocument: Equatable, Sendable {
         var result = Self(configurationID: configurationID, verifiedDomains: receiver.verifiedDomains)
         let catalogOperations = Array(receiver.catalogOperationsByID.values) + Array(catalogOperationsByID.values)
         for mutation in catalogOperations.sorted(by: {
-            if $0.baseRevision != $1.baseRevision {
-                return $0.baseRevision < $1.baseRevision
+            if $0.catalogVersion != $1.catalogVersion {
+                return $0.catalogVersion < $1.catalogVersion
             }
             return Array($0.operationID.utf8).lexicographicallyPrecedes(Array($1.operationID.utf8))
         }) {

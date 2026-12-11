@@ -28,6 +28,32 @@ final class SampleAppearanceTests: XCTestCase {
         XCTAssertEqual(appearance.string("link"), "#102030")
     }
 
+    func testSettledDraftKeepsMeasuredContrastAndRendererFallbackWarnings() throws {
+        let scope = PreferenceScope.global
+        let graphite = try PreferenceScope(kind: .theme, themeID: "graphite")
+        let appearance = SampleAppearance(
+            fields: ["background": .string("currentColor"), "text": .string("white")],
+            sources: [:],
+            colorSources: ["background": graphite, "text": .global],
+            unsupportedColorFields: ["background"],
+            contrastRatios: ["text": 3.2],
+            renderedFields: ["background": .string("#202124")]
+        )
+        let draft = PreferenceEditor.Draft(
+            target: PreferenceTarget(scope: scope, expected: nil),
+            baseRevision: 4,
+            fields: [.background: .string("currentColor")]
+        )
+
+        let completed = appearance.applyingDraft(draft)
+
+        XCTAssertEqual(completed.contrastRatios, ["text": 3.2])
+        XCTAssertEqual(completed.lowContrastFields, ["text"])
+        XCTAssertTrue(completed.unsupportedColorFields.contains("background"))
+        XCTAssertEqual(completed.renderedString("background"), "#202124")
+        XCTAssertEqual(completed.colorSources["background"], scope)
+    }
+
     func testRenderedContrastReportIdentifiesLowFieldsAndTheirColorScopes() {
         let appearance = SampleAppearance(
             fields: [:],

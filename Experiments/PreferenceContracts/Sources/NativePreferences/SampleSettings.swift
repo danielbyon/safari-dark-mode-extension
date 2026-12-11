@@ -139,9 +139,12 @@ struct SampleAppearance: Equatable {
             if case .null = value {
                 continue
             }
+            let valueChanged = updatedFields[field] != value
             updatedFields[field] = value
             updatedSources[field] = draft.target.scope
-            updatedRenderedFields.removeValue(forKey: field)
+            if valueChanged {
+                updatedRenderedFields.removeValue(forKey: field)
+            }
             if let scale = AppearanceSliderScale.scale(for: field),
                case let .number(number) = value {
                 if scale.range.contains(number) {
@@ -152,7 +155,9 @@ struct SampleAppearance: Equatable {
             }
             if ["background", "text", "link"].contains(field) {
                 updatedColorSources[field] = draft.target.scope
-                updatedUnsupportedColors.remove(field)
+                if valueChanged {
+                    updatedUnsupportedColors.remove(field)
+                }
             }
         }
         return Self(
@@ -161,6 +166,7 @@ struct SampleAppearance: Equatable {
             colorSources: updatedColorSources,
             unsupportedColorFields: updatedUnsupportedColors,
             unsupportedTransformFields: updatedUnsupportedTransforms,
+            contrastRatios: contrastRatios,
             renderedFields: updatedRenderedFields
         )
     }
@@ -199,6 +205,18 @@ struct SampleSettings: Equatable, Sendable {
     let rows: [PreferenceSnapshot]
     let catalog: ThemeCatalogSnapshot
 
+    private static let graphiteFields: [String: PreferenceValue] = [
+        "mode": .string("adaptive"),
+        "background": .string("#202124"),
+        "text": .string("#e8eaed"),
+        "link": .string("#90bfff"),
+        "brightness": .number(100),
+        "contrast": .number(100),
+        "saturation": .number(100),
+        "warmth": .number(0),
+        "imageDimming": .number(0),
+    ]
+
     init(revision: Int, rows: [PreferenceSnapshot], catalog: ThemeCatalogSnapshot? = nil) {
         self.revision = revision
         self.rows = rows
@@ -206,13 +224,13 @@ struct SampleSettings: Equatable, Sendable {
     }
 
     static func read(database: URL, scopes: [PreferenceScope]) throws -> Self {
-        let store = try PreferenceStore.open(at: database)
+        let store = try PreferenceStore.open(at: database, verifiedDomains: verifiedDomains(in: scopes))
         for _ in 0 ..< 2 {
             let catalogSnapshot = try store.readThemeCatalog()
             var requestedScopes = scopes
             for theme in catalogSnapshot.themes where !theme.isDeleted {
                 let scope = try PreferenceScope(kind: .theme, themeID: theme.themeID)
-                if !requestedScopes.contains(scope) {
+                if !requestedScopes.contains(where: { sameScope($0, scope) }) {
                     requestedScopes.append(scope)
                 }
             }
@@ -225,7 +243,47 @@ struct SampleSettings: Equatable, Sendable {
     }
 
     func target(_ scope: PreferenceScope) -> PreferenceTarget? {
-        rows.first { $0.scope == scope }.map { PreferenceTarget(scope: scope, expected: $0.incarnation) }
+        rows.first { Self.sameScope($0.scope, scope) }
+            .map { PreferenceTarget(scope: scope, expected: $0.incarnation) }
+    }
+
+    func editorAppearance(forThemeID themeID: String) -> SampleAppearance? {
+        guard let row = rows.first(where: {
+            $0.scope.kind == .theme && PreferenceScope.themeIDsMatch($0.scope.themeID ?? "", themeID)
+        }), row.incarnation != nil,
+        let themeScope = try? PreferenceScope(kind: .theme, themeID: themeID),
+        let graphiteScope = try? PreferenceScope(kind: .theme, themeID: "graphite")
+        else {
+            return nil
+        }
+
+        var fields = Self.graphiteFields
+        fields["theme"] = .string(themeID)
+        var sources = Dictionary(uniqueKeysWithValues: Self.graphiteFields.keys.map { ($0, graphiteScope) })
+        for (field, value) in row.fields where Self.graphiteFields[field] != nil {
+            fields[field] = value
+            sources[field] = themeScope
+        }
+        return SampleAppearance(
+            fields: fields,
+            sources: sources,
+            colorSources: Dictionary(uniqueKeysWithValues: ["background", "text", "link"].map {
+                ($0, sources[$0] ?? graphiteScope)
+            }),
+            unsupportedColorFields: []
+        )
+    }
+
+    private static func verifiedDomains(in scopes: [PreferenceScope]) -> Set<PreferenceScope> {
+        Set(scopes.filter { $0.kind == .domain })
+    }
+
+    private static func sameScope(_ lhs: PreferenceScope, _ rhs: PreferenceScope) -> Bool {
+        if lhs.kind == .theme || rhs.kind == .theme {
+            return lhs.kind == .theme && rhs.kind == .theme &&
+                PreferenceScope.themeIDsMatch(lhs.themeID ?? "", rhs.themeID ?? "")
+        }
+        return lhs == rhs
     }
 }
 
@@ -235,7 +293,10 @@ struct SampleWrite: Sendable {
 
     /// A replay can return an old receipt. A separate read supplies current values for the preview.
     static func apply(_ operation: PreferenceOperation, database: URL, scopes: [PreferenceScope]) throws -> Self {
-        let store = try PreferenceStore.open(at: database)
+        let store = try PreferenceStore.open(
+            at: database,
+            verifiedDomains: Set(scopes.filter { $0.kind == .domain })
+        )
         let committed = try store.apply(operation)
         return try Self(receipt: committed, settings: SampleSettings.read(database: database, scopes: scopes))
     }
@@ -250,7 +311,10 @@ struct SampleCatalogWrite: Equatable, Sendable {
         database: URL,
         scopes: [PreferenceScope]
     ) throws -> Self {
-        let store = try PreferenceStore.open(at: database)
+        let store = try PreferenceStore.open(
+            at: database,
+            verifiedDomains: Set(scopes.filter { $0.kind == .domain })
+        )
         let appliedReceipt = try store.applyThemeCatalog(operation)
         let updatedSettings = try SampleSettings.read(database: database, scopes: scopes)
         return Self(receipt: appliedReceipt, settings: updatedSettings)
@@ -261,6 +325,11 @@ extension OfflineSample {
     /// The shared resolver owns URL identity, including IDNA, encoded paths and suffix boundaries.
     func identity(kind: String, address: String) async throws -> PreferenceScope {
         try await decoded(["op": "identity", "kind": kind, "url": address], as: PreferenceScope.self)
+    }
+
+    /// Asks the shared resolver to derive the canonical scopes that may apply to this address.
+    func matchingScopes(address: String) async throws -> [PreferenceScope] {
+        try await decoded(["op": "matching-scopes", "url": address], as: [PreferenceScope].self)
     }
 
     /// Resolves one coherent snapshot, then asks WebKit which CSS colors it accepts for rendering.
@@ -276,7 +345,11 @@ extension OfflineSample {
         struct Saved: Encodable {
             var revision: Int
             var records: [Record]
-            var replacements: [String: String?]
+            var replacements: [Replacement]
+        }
+        struct Replacement: Encodable {
+            var retiredID: String
+            var replacement: PreferenceValue
         }
         struct Patch: Encodable {
             var scope: PreferenceScope
@@ -306,13 +379,13 @@ extension OfflineSample {
         }
 
         let records = saved.rows.filter { $0.incarnation != nil }.map { Record(scope: $0.scope, fields: $0.fields) }
-        var replacements: [String: String?] = [:]
+        var replacements: [Replacement] = []
         for theme in saved.catalog.themes where theme.isDeleted {
             switch theme.replacement {
             case let .replace(with: themeID)?:
-                replacements[theme.themeID] = themeID
+                replacements.append(Replacement(retiredID: theme.themeID, replacement: .string(themeID)))
             case .some(.inherit):
-                replacements.updateValue(nil, forKey: theme.themeID)
+                replacements.append(Replacement(retiredID: theme.themeID, replacement: .null))
             case nil:
                 break
             }

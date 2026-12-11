@@ -103,7 +103,7 @@ final class SchemaEvolutionTests: XCTestCase {
         XCTAssertEqual(try store.read(theme).incarnation, "theme-incarnation")
         XCTAssertEqual(try store.read(theme).fields, ["background": .string("#123456"), "link": .string("blue")])
         XCTAssertEqual(try store.read(.global).fields, ["theme": .string("legacy-forest")])
-        XCTAssertEqual(try legacy.integer("PRAGMA user_version"), 3)
+        XCTAssertEqual(try legacy.integer("PRAGMA user_version"), 4)
         XCTAssertEqual(try legacy.integer("SELECT revision FROM store_revision WHERE id=1"), 8)
         XCTAssertEqual(try legacy.integer("SELECT count(*) FROM theme_catalog"), 1)
         XCTAssertEqual(try legacy.text("SELECT theme_id FROM theme_catalog"), "legacy-forest")
@@ -111,6 +111,35 @@ final class SchemaEvolutionTests: XCTestCase {
         XCTAssertEqual(try legacy.integer("SELECT count(*) FROM receipts"), 1)
         XCTAssertEqual(try legacy.integer("SELECT sequence FROM study_sync_outbox"), 4)
         XCTAssertEqual(try legacy.text("SELECT payload FROM study_sync_outbox"), "{\"preserve\":\"payload\"}")
+    }
+
+    func testCatalogOrderingMigrationBackfillsTheHighestStoredCatalogVersion() throws {
+        let fixture = try StoreFixture()
+        let store = try PreferenceStore.open(at: fixture.url)
+        let themeID = "catalog-ordering-migration"
+        _ = try store.applyThemeCatalog(ThemeCatalogOperation(
+            operationID: "50000000-0000-4000-8000-000000000001",
+            baseRevision: 0,
+            themeID: themeID,
+            action: .create(name: "Migration", appearance: ["link": .string("blue")])
+        ))
+        _ = try store.applyThemeCatalog(ThemeCatalogOperation(
+            operationID: "50000000-0000-4000-8000-000000000002",
+            baseRevision: 1,
+            themeID: themeID,
+            action: .rename(name: "Renamed")
+        ))
+        let legacy = try HistoricalDatabase(fixture.url)
+        try legacy.execute("ALTER TABLE theme_catalog DROP COLUMN catalog_version; PRAGMA user_version = 3;")
+
+        let migrated = try PreferenceStore.open(at: fixture.url)
+        let scope = try PreferenceScope(kind: .theme, themeID: themeID)
+        XCTAssertEqual(try migrated.read(scope).fields, ["link": .string("blue")])
+        XCTAssertEqual(try migrated.readThemeCatalog().themes.first?.requestedName, "Renamed")
+        XCTAssertEqual(try legacy.integer("PRAGMA user_version"), 4)
+        XCTAssertEqual(try legacy.integer("SELECT catalog_version FROM theme_catalog"), 2)
+        XCTAssertEqual(try legacy.integer("SELECT name_version FROM theme_catalog"), 2)
+        XCTAssertEqual(try legacy.integer("SELECT lifecycle_version FROM theme_catalog"), 1)
     }
 
     func testMalformedVersionOneStorePreservesOriginalSchemaAndBytes() throws {
@@ -175,7 +204,7 @@ final class SchemaEvolutionTests: XCTestCase {
         let edit = operation(["brightness": .number(85)], base: 4)
         let receipt = try store.apply(edit)
         XCTAssertEqual(receipt.fields, ["link": .string("green"), "brightness": .number(85)])
-        XCTAssertEqual(try legacy.integer("PRAGMA user_version"), 3)
+        XCTAssertEqual(try legacy.integer("PRAGMA user_version"), 4)
         let reopened = try PreferenceStore.open(at: fixture.url)
         XCTAssertEqual(try reopened.apply(edit), receipt)
         try assertLatestRead(reopened.read(.global), matches: receipt)

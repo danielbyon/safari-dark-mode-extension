@@ -5,11 +5,16 @@ const CONTENT_IMAGE_SELECTOR = [
     '[role="img"][aria-label]:not([aria-label=""]):not([aria-hidden="true"]):not(canvas):not(svg):not(:has(canvas)):not(:has(svg)):not(nav [role="img"]):not([role="navigation"] [role="img"]):not(button [role="img"]):not([role="button"] [role="img"])',
     '[role="img"][aria-labelledby]:not([aria-labelledby=""]):not([aria-hidden="true"]):not(canvas):not(svg):not(:has(canvas)):not(:has(svg)):not(nav [role="img"]):not([role="navigation"] [role="img"]):not(button [role="img"]):not([role="button"] [role="img"])',
 ].join(",\n");
+const TEXT_LINK_SELECTOR = "a:link:not(:has(img, svg, canvas, [role='img'])), a:visited:not(:has(img, svg, canvas, [role='img']))";
 
 function isColor(value) {
     if (typeof value !== "string") return false;
+    const candidate = value.trim();
+    if (/^(currentcolor|inherit|initial|unset|revert|revert-layer)$/i.test(candidate) || /var\s*\(/i.test(candidate)) {
+        return false;
+    }
     if (/^#[\da-f]{3}(?:[\da-f]{3})?$/i.test(value)) return true;
-    return typeof globalThis.CSS?.supports === "function" && globalThis.CSS.supports("color", value);
+    return typeof globalThis.CSS?.supports === "function" && globalThis.CSS.supports("color", candidate);
 }
 
 function isFiniteNumber(value) {
@@ -59,7 +64,13 @@ function createAppearanceConfiguration(appearance, compatibilityFix) {
     const compatibility = compatibilityStyles(compatibilityFix);
     const rules = [];
 
-    rules.push(`a:link, a:visited { color: ${appearance.link} !important; }`);
+    const linkTransforms = [
+        `brightness(${appearance.brightness / 100})`,
+        `contrast(${appearance.contrast / 100})`,
+        `saturate(${appearance.saturation / 100})`,
+        `sepia(${appearance.warmth / 100})`,
+    ].join(" ");
+    rules.push(`${TEXT_LINK_SELECTOR} { color: ${appearance.link} !important; filter: ${linkTransforms} !important; }`);
 
     if (appearance.imageDimming !== 0) {
         const brightness = 1 - appearance.imageDimming / 100;
@@ -67,8 +78,7 @@ function createAppearanceConfiguration(appearance, compatibilityFix) {
     }
     if (compatibility.css.length > 0) rules.push(compatibility.css);
 
-    // Adaptive mode leaves scheme colors unset so the renderer can adapt them to page content.
-    // Palette mode supplies the selected background and text colors.
+    // The renderer adapts page content first; explicit background and text roles then anchor both modes.
     const configuration = {
         strategy: appearance.mode,
         theme: {
@@ -77,12 +87,8 @@ function createAppearanceConfiguration(appearance, compatibilityFix) {
             contrast: appearance.contrast,
             saturation: appearance.saturation,
             sepia: appearance.warmth,
-            ...(appearance.mode === "palette"
-                ? {
-                      darkSchemeBackgroundColor: appearance.background,
-                      darkSchemeTextColor: appearance.text,
-                  }
-                : {}),
+            darkSchemeBackgroundColor: appearance.background,
+            darkSchemeTextColor: appearance.text,
         },
         fixes: {css: rules.join("\n")},
     };

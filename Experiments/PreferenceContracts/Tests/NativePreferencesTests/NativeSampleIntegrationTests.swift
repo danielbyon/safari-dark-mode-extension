@@ -8,10 +8,13 @@ import XCTest
 
 @MainActor
 final class NativeSampleIntegrationTests: XCTestCase {
-    private func openSample(_ database: SampleDatabase) async throws -> PreferenceSampleView {
+    private func openSample(
+        _ database: SampleDatabase,
+        address: String = "https://www.example.com/docs"
+    ) async throws -> PreferenceSampleView {
         try await withDependencies { $0.uuid = .incrementing } operation: {
             try await PreferenceSampleView.open(
-                address: "https://www.example.com/docs",
+                address: address,
                 database: database.url,
                 resolverBytes: ResolverFixtures.bundle(),
                 rendererScripts: RendererFixtures.scripts(),
@@ -52,6 +55,131 @@ final class NativeSampleIntegrationTests: XCTestCase {
 
         XCTAssertTrue(view.sample.webView.isDescendant(of: host))
         XCTAssertEqual(try database.settings(), savedBeforePreview)
+    }
+
+    func testNativeHostReadsNestedScopesAndRemovingOneRevealsTheNextOwner() async throws {
+        _ = NSApplication.shared
+        let db = try SampleDatabase()
+        let address = "https://www.example.com/docs/guides/intro"
+        let identity = try OfflineSample(resolverBytes: ResolverFixtures.bundle())
+        let domain = try await identity.identity(kind: "domain", address: address)
+        let docs = try PreferenceScope(kind: .section, host: "www.example.com", path: "/docs")
+        let guides = try PreferenceScope(kind: .section, host: "www.example.com", path: "/docs/guides")
+        _ = try db.commit(domain, ["background": .string("#202830")], verifiedDomains: [domain])
+        _ = try db.commit(db.host, ["link": .string("green")])
+        _ = try db.commit(docs, ["link": .string("teal")])
+        _ = try db.commit(guides, ["text": .string("ivory")])
+
+        let view = try await openSample(db, address: address)
+        let before = try await view.render()
+        XCTAssertEqual(before.source("background"), domain)
+        XCTAssertEqual(before.source("link"), docs)
+        XCTAssertEqual(before.source("text"), guides)
+        XCTAssertNotNil(view.store.saved.target(domain))
+        XCTAssertNotNil(view.store.saved.target(docs))
+        XCTAssertNotNil(view.store.saved.target(guides))
+
+        view.store.send(.scopeSelected(docs))
+        view.store.send(.fieldEdited(.link, .null))
+        let after = try await view.render()
+        XCTAssertEqual(after.string("link"), "green")
+        XCTAssertEqual(after.source("link"), db.host)
+        XCTAssertEqual(
+            try PreferenceStore.open(at: db.url, verifiedDomains: [domain]).read(domain).fields,
+            ["background": .string("#202830")]
+        )
+        XCTAssertEqual(try PreferenceStore.open(at: db.url).read(guides).fields, ["text": .string("ivory")])
+        XCTAssertEqual(try db.settings().revision, 4)
+    }
+
+    func testSelectingThemeBeforeEditingKeepsControlsAndCatalogTargetOnThatTheme() async throws {
+        _ = NSApplication.shared
+        let db = try SampleDatabase()
+        let firstID = "page-theme-a"
+        let secondID = "page-theme-b"
+        _ = try db.catalogWrite(ThemeCatalogOperation(
+            operationID: UUID().uuidString,
+            baseRevision: 0,
+            themeID: firstID,
+            action: .create(name: "Page A", appearance: ["link": .string("red")])
+        ))
+        let second = try db.catalogWrite(ThemeCatalogOperation(
+            operationID: UUID().uuidString,
+            baseRevision: 1,
+            themeID: secondID,
+            action: .create(name: "Page B", appearance: ["link": .string("purple")])
+        ))
+        _ = try db.commit(db.page, ["theme": .string(firstID)])
+        let view = try await openSample(db)
+        let pageAppearance = try await view.render()
+        let selectedScope = try PreferenceScope(kind: .theme, themeID: secondID)
+
+        view.store.send(.scopeSelected(selectedScope))
+
+        let editorTheme = try XCTUnwrap(view.store.saved.editorAppearance(forThemeID: secondID))
+        let controls = try XCTUnwrap(PreferenceSampleView.controlAppearance(
+            selection: view.store.selected,
+            currentPreview: nil,
+            previousPreview: pageAppearance,
+            selectedThemeAppearance: editorTheme,
+            hasDraft: false
+        ))
+        XCTAssertEqual(controls.string("link"), "purple")
+        XCTAssertEqual(controls.source("link"), selectedScope)
+        XCTAssertEqual(
+            PreferenceSampleView.selectedThemeID(selection: view.store.selected, resolvedAppearance: controls),
+            secondID
+        )
+        XCTAssertEqual(view.store.saved.revision, second.settings.revision + 1)
+    }
+
+    func testReplacementEncodingPreservesCanonicalEquivalentRetiredIDs() async throws {
+        _ = NSApplication.shared
+        let db = try SampleDatabase()
+        let composedID = "\u{00E9}"
+        let decomposedID = "e\u{0301}"
+        _ = try db.catalogWrite(ThemeCatalogOperation(
+            operationID: UUID().uuidString,
+            baseRevision: 0,
+            themeID: composedID,
+            action: .create(name: "Composed", appearance: [:])
+        ))
+        let second = try db.catalogWrite(ThemeCatalogOperation(
+            operationID: UUID().uuidString,
+            baseRevision: 1,
+            themeID: decomposedID,
+            action: .create(name: "Decomposed", appearance: [:])
+        ))
+        _ = try db.commit(db.host, ["theme": .string(composedID)])
+        _ = try db.commit(db.page, ["theme": .string(decomposedID)])
+        _ = try db.catalogWrite(ThemeCatalogOperation(
+            operationID: UUID().uuidString,
+            baseRevision: second.settings.revision + 2,
+            themeID: composedID,
+            action: .delete(replacement: .replace(with: "graphite"))
+        ))
+        _ = try db.catalogWrite(ThemeCatalogOperation(
+            operationID: UUID().uuidString,
+            baseRevision: second.settings.revision + 3,
+            themeID: decomposedID,
+            action: .delete(replacement: .replace(with: "ocean"))
+        ))
+        let saved = try db.settings()
+        let sample = try OfflineSample(resolverBytes: ResolverFixtures.bundle())
+
+        let hostResult = try await sample.appearance(
+            address: "https://www.example.com/other",
+            saved: saved,
+            draft: nil
+        )
+        let pageResult = try await sample.appearance(
+            address: "https://www.example.com/docs",
+            saved: saved,
+            draft: nil
+        )
+
+        XCTAssertEqual(hostResult.string("theme"), "graphite")
+        XCTAssertEqual(pageResult.string("theme"), "ocean")
     }
 
     func testCanonicalIdentitiesSurviveSQLiteReopenAndMatchInWebKit() async throws {
@@ -247,6 +375,23 @@ final class NativeSampleIntegrationTests: XCTestCase {
             contentWorld: .page
         )
         XCTAssertEqual(rendered as? String, "rgb(32, 33, 36)")
+    }
+
+    func testContextualColorCandidateFallsBackWhileNamedCSSColorsRemainUsable() async throws {
+        _ = NSApplication.shared
+        let sample = try OfflineSample(resolverBytes: ResolverFixtures.bundle())
+        let acceptedIndex = try await sample.firstAcceptedCSSColor(in: ["currentColor", "var(--missing)", "papayawhip"])
+        XCTAssertEqual(acceptedIndex, 2)
+
+        let db = try SampleDatabase()
+        _ = try db.commit(db.host, ["background": .string("currentColor"), "mode": .string("palette")])
+        let view = try await openSample(db)
+        let appearance = try await view.render()
+
+        XCTAssertEqual(appearance.string("background"), "currentColor")
+        XCTAssertEqual(appearance.renderedString("background"), "#202124")
+        XCTAssertTrue(appearance.unsupportedColorFields.contains("background"))
+        XCTAssertEqual(try PreferenceStore.open(at: db.url).read(db.host).fields["background"], .string("currentColor"))
     }
 
     func testLegacyOutOfRangeAdjustmentUsesRenderFallbackWithoutChangingTheSavedValue() async throws {

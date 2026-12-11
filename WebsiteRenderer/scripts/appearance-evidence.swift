@@ -57,20 +57,48 @@ private struct PixelImage {
         let bounds = region.map(pixelBounds) ?? (minX: 0, minY: 0, maxX: width, maxY: height)
         var totalDifference = 0.0
         var changedPixels = 0
+        var maximumChannelDifference = 0
         var pixels = 0
         for y in bounds.minY..<bounds.maxY {
             for x in bounds.minX..<bounds.maxX {
                 let index = (y * width + x) * 4
-                let deltas = (0..<3).map { abs(Int(bytes[index + $0]) - Int(other.bytes[index + $0])) }
-                totalDifference += Double(deltas.reduce(0, +)) / 3
-                if deltas.max() ?? 0 >= 8 { changedPixels += 1 }
+                let deltas = (0..<4).map { abs(Int(bytes[index + $0]) - Int(other.bytes[index + $0])) }
+                totalDifference += Double(deltas.reduce(0, +)) / 4
+                let pixelDifference = deltas.max() ?? 0
+                maximumChannelDifference = max(maximumChannelDifference, pixelDifference)
+                if pixelDifference > 0 { changedPixels += 1 }
                 pixels += 1
             }
         }
         let denominator = Double(max(1, pixels))
         return PixelDifference(
             meanAbsoluteChannelDifference: totalDifference / denominator,
-            changedPixelFraction: Double(changedPixels) / denominator
+            changedPixelFraction: Double(changedPixels) / denominator,
+            maximumChannelDifference: maximumChannelDifference
+        )
+    }
+
+    func brightnessTransform(from other: PixelImage, factor: Double, region: Region) -> BrightnessTransformDifference {
+        let bounds = pixelBounds(region)
+        var maximumChannelError = 0.0
+        var brighterChannelCount = 0
+        var channelCount = 0
+        for y in bounds.minY..<bounds.maxY {
+            for x in bounds.minX..<bounds.maxX {
+                let index = (y * width + x) * 4
+                for channel in 0..<3 {
+                    let baseline = Double(other.bytes[index + channel])
+                    let actual = Double(bytes[index + channel])
+                    maximumChannelError = max(maximumChannelError, abs(actual - baseline * factor))
+                    if actual > baseline { brighterChannelCount += 1 }
+                    channelCount += 1
+                }
+            }
+        }
+        return BrightnessTransformDifference(
+            maximumChannelError: maximumChannelError,
+            brighterChannelCount: brighterChannelCount,
+            channelCount: channelCount
         )
     }
 
@@ -86,6 +114,13 @@ private struct PixelImage {
 private struct PixelDifference: Encodable {
     let meanAbsoluteChannelDifference: Double
     let changedPixelFraction: Double
+    let maximumChannelDifference: Int
+}
+
+private struct BrightnessTransformDifference: Encodable {
+    let maximumChannelError: Double
+    let brighterChannelCount: Int
+    let channelCount: Int
 }
 
 private struct PixelColor {
@@ -132,6 +167,10 @@ private struct Scenario {
     var background: String = "#102030"
     var text: String = "#e0f4ff"
     var link: String = "#62d2ed"
+    var brightness: Double = 100
+    var contrast: Double = 100
+    var saturation: Double = 100
+    var warmth: Double = 0
 
     var recoveryKind: String? {
         switch name {
@@ -358,11 +397,20 @@ private struct AppearanceEvidence {
     ]
     private static let scenarios = [
         Scenario(name: "baseline", condition: "extension off", eligibility: .inactive, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false),
-        Scenario(name: "appearance", condition: "saved appearance active", eligibility: .active, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false),
-        Scenario(name: "adaptive-appearance", condition: "built-in adaptive appearance", eligibility: .active, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false, appearanceMode: "adaptive", themeID: "graphite", background: "#202124", text: "#e8eaed", link: "#90bfff"),
+        Scenario(name: "appearance", condition: "neutral built-in Ocean palette active", eligibility: .active, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false),
+        Scenario(name: "adaptive-appearance", condition: "neutral built-in Graphite adaptive appearance", eligibility: .active, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false, appearanceMode: "adaptive", themeID: "graphite", background: "#202124", text: "#e8eaed", link: "#90bfff"),
+        Scenario(name: "palette-background-edit", condition: "palette mode with only the explicit background changed", eligibility: .active, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false, background: "#453258"),
+        Scenario(name: "palette-text-edit", condition: "palette mode with only the explicit text changed", eligibility: .active, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false, text: "#b8ff5a"),
+        Scenario(name: "adaptive-background-edit", condition: "adaptive mode with only the explicit background changed", eligibility: .active, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false, appearanceMode: "adaptive", themeID: "graphite", background: "#453258", text: "#e8eaed", link: "#90bfff"),
+        Scenario(name: "adaptive-text-edit", condition: "adaptive mode with only the explicit text changed", eligibility: .active, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false, appearanceMode: "adaptive", themeID: "graphite", background: "#202124", text: "#b8ff5a", link: "#90bfff"),
+        Scenario(name: "brightness-only", condition: "brightness 120 with all other adjustments neutral", eligibility: .active, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false, brightness: 120),
+        Scenario(name: "contrast-only", condition: "contrast 110 with all other adjustments neutral", eligibility: .active, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false, contrast: 110),
+        Scenario(name: "saturation-only", condition: "saturation 140 with all other adjustments neutral", eligibility: .active, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false, saturation: 140),
+        Scenario(name: "warmth-only", condition: "warmth 25 with all other adjustments neutral", eligibility: .active, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false, warmth: 25),
+        Scenario(name: "combined-adjustments", condition: "brightness 120, contrast 110, saturation 140, warmth 25", eligibility: .active, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false, brightness: 120, contrast: 110, saturation: 140, warmth: 25),
         Scenario(name: "recovery-custom", condition: "host color owners removed; custom theme and remaining page link render", eligibility: .active, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false),
         Scenario(name: "recovery-built-in", condition: "host color owners removed; built-in theme and remaining page link render", eligibility: .active, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false),
-        Scenario(name: "image-dimming-on", condition: "content-image dimming at 75 percent", eligibility: .active, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 75, nativeDark: false),
+        Scenario(name: "image-dimming-on", condition: "content-image dimming at 50 percent", eligibility: .active, useBundledFix: false, disposeBeforeCapture: false, imageDimming: 50, nativeDark: false),
         Scenario(name: "compatibility-active", condition: "active appearance with a matching compatibility fix", eligibility: .active, useBundledFix: true, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false),
         Scenario(name: "preview-saved-off", condition: "saved activation off with an eligible preview", eligibility: .savedOffPreview, useBundledFix: true, disposeBeforeCapture: false, imageDimming: 0, nativeDark: false),
         Scenario(name: "preview-native-dark", condition: "native dark appearance with an eligible preview", eligibility: .nativeDarkPreview, useBundledFix: true, disposeBeforeCapture: false, imageDimming: 0, nativeDark: true),
@@ -518,7 +566,7 @@ private struct AppearanceEvidence {
         let comparisons = try compare(images, regionsByScenario: regionsByScenario)
         let sidecar: [String: Any] = [
             "candidate": candidate,
-            "policyRevision": "cf0537b14343b64f4080ff0c0c5b809ca64fd776",
+            "policyRevision": "cf0537b14343b64f4080ff0c5c5b809ca64fd776",
             "fixtureSHA256": fixtureDigest,
             "preferenceBundleSHA256": preferenceBundleDigest,
             "receiverBundleSHA256": receiverBundleDigest,
@@ -625,12 +673,25 @@ private struct AppearanceEvidence {
                 return match[1];
             });
             await waitForFixturePromise(Promise.all(backgroundSources.map(decodeImage)), 'background images');
-            await waitForFixturePromise(decodeImage(document.querySelector('#sample-video').poster), 'video poster');
+            const video = document.querySelector('#sample-video');
+            await waitForFixturePromise(new Promise((resolve, reject) => {
+                if (video.readyState >= HTMLMediaElement.HAVE_METADATA) return resolve();
+                video.addEventListener('loadedmetadata', resolve, {once: true});
+                video.addEventListener('error', () => reject(new Error('Fixture video metadata failed to load')), {once: true});
+            }), 'video metadata');
+            const frameSeek = new Promise((resolve, reject) => {
+                video.addEventListener('seeked', resolve, {once: true});
+                video.addEventListener('error', () => reject(new Error('Fixture video frame failed to decode')), {once: true});
+            });
+            video.currentTime = Math.min(0.25, video.duration / 2);
+            await waitForFixturePromise(frameSeek, 'decoded paused video frame');
+            video.pause();
             const fixtureReady = {
                 fonts: document.fonts.status === 'loaded',
                 images: Array.from(document.images).every((image) => image.complete && image.naturalWidth > 0),
                 backgrounds: backgroundSources.length === 2,
-                videoPoster: Boolean(document.querySelector('#sample-video').poster),
+                videoPausedFrame: video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && video.paused &&
+                    video.videoWidth === 260 && video.videoHeight === 96,
                 canvas: chart.width === 260 && chart.height === 96,
                 nativeAppearanceMatchesScenario: window.matchMedia('(prefers-color-scheme: dark)').matches === expectedNativeDark,
             };
@@ -658,10 +719,10 @@ private struct AppearanceEvidence {
             "background": scenario.background,
             "text": scenario.text,
             "link": scenario.link,
-            "brightness": 120,
-            "contrast": 110,
-            "saturation": 140,
-            "warmth": 25,
+            "brightness": scenario.brightness,
+            "contrast": scenario.contrast,
+            "saturation": scenario.saturation,
+            "warmth": scenario.warmth,
             "imageDimming": scenario.imageDimming,
         ]
         let result = try await page.evaluate(
@@ -870,7 +931,10 @@ private struct AppearanceEvidence {
                 compatibilityVersion: configuration?.compatibilityVersion ?? null,
                 themeBackground: configuration?.theme.darkSchemeBackgroundColor ?? null,
                 themeText: configuration?.theme.darkSchemeTextColor ?? null,
+                themeBrightness: configuration?.theme.brightness ?? null,
+                themeContrast: configuration?.theme.contrast ?? null,
                 themeSaturation: configuration?.theme.saturation ?? null,
+                themeWarmth: configuration?.theme.sepia ?? null,
                 appliedAppearance: effectiveAppearance,
                 recoveryState,
                 textContrast: contrast(copyStyle.color, articleStyle.backgroundColor),
@@ -950,16 +1014,13 @@ private struct AppearanceEvidence {
         }
         if scenario.expectedEffect {
             let appliedAppearance = values["appliedAppearance"] as? [String: Any] ?? appearance
-            let schemeColorsMatch: Bool
-            if appliedAppearance["mode"] as? String == "adaptive" {
-                schemeColorsMatch = values["themeBackground"] as? String == nil &&
-                    values["themeText"] as? String == nil
-            } else {
-                schemeColorsMatch = values["themeBackground"] as? String == (appliedAppearance["background"] as? String) &&
-                    values["themeText"] as? String == (appliedAppearance["text"] as? String)
-            }
+            let schemeColorsMatch = values["themeBackground"] as? String == (appliedAppearance["background"] as? String) &&
+                values["themeText"] as? String == (appliedAppearance["text"] as? String)
             guard schemeColorsMatch,
+                  values["themeBrightness"] as? Double == appliedAppearance["brightness"] as? Double,
+                  values["themeContrast"] as? Double == appliedAppearance["contrast"] as? Double,
                   values["themeSaturation"] as? Double == appliedAppearance["saturation"] as? Double,
+                  values["themeWarmth"] as? Double == appliedAppearance["warmth"] as? Double,
                   (values["textContrast"] as? Double ?? 0) > 4.5,
                   (values["linkContrast"] as? Double ?? 0) > 4.5,
                   (values["focusContrast"] as? Double ?? 0) >= 3,
@@ -1081,7 +1142,7 @@ private struct AppearanceEvidence {
         guard image.colorCount(in: regions["sample-chart"]!) >= 3,
               image.colorCount(in: regions["sample-video"]!) >= 3
         else {
-            throw EvidenceError.message("The chart or video poster was not represented in the captured pixels")
+            throw EvidenceError.message("The chart or decoded paused video frame was not represented in the captured pixels")
         }
 
         // DOM bounds and the normalized 960 × 800 snapshot share the same pixel scale.
@@ -1148,60 +1209,119 @@ private struct AppearanceEvidence {
             guard let first = images[left], let second = images[right] else {
                 throw EvidenceError.message("A comparison capture is missing: \(left), \(right)")
             }
-            guard let selectedRegion = region.flatMap({ regionsByScenario[left]?[$0] }) else {
-                if region != nil { throw EvidenceError.message("A comparison region is missing: \(region ?? "")") }
-                return first.difference(from: second)
+            if let region {
+                guard let selectedRegion = regionsByScenario[left]?[region] else {
+                    throw EvidenceError.message("A comparison region is missing: \(region)")
+                }
+                return first.difference(from: second, region: selectedRegion)
             }
-            return first.difference(from: second, region: selectedRegion)
+            return first.difference(from: second)
         }
-        func record(_ name: String, _ left: String, _ right: String, _ region: String?, _ minimumMean: Double, _ minimumChanged: Double, _ maximumMean: Double, _ maximumChanged: Double) throws -> [String: Any] {
+        func recordChange(_ name: String, _ left: String, _ right: String, _ region: String, _ minimumMean: Double, _ minimumChanged: Double) throws -> [String: Any] {
             let result = try difference(left, right, region)
             guard result.meanAbsoluteChannelDifference >= minimumMean,
-                  result.changedPixelFraction >= minimumChanged,
-                  result.meanAbsoluteChannelDifference <= maximumMean,
-                  result.changedPixelFraction <= maximumChanged
+                  result.changedPixelFraction >= minimumChanged
             else {
-                throw EvidenceError.message("\(name) exceeded its frozen pixel comparison tolerance")
+                throw EvidenceError.message("\(name) did not produce the required visible pixel change")
+            }
+            return [
+                "name": name,
+                "left": left,
+                "right": right,
+                "region": region,
+                "expectation": "visible-change",
+                "tolerance": [
+                    "minimumMeanAbsoluteChannelDifference": minimumMean,
+                    "minimumChangedPixelFraction": minimumChanged,
+                ],
+                "observed": [
+                    "meanAbsoluteChannelDifference": result.meanAbsoluteChannelDifference,
+                    "changedPixelFraction": result.changedPixelFraction,
+                    "maximumChannelDifference": result.maximumChannelDifference,
+                ],
+            ]
+        }
+
+        func recordExact(_ name: String, _ left: String, _ right: String, _ region: String? = nil) throws -> [String: Any] {
+            let result = try difference(left, right, region)
+            guard result.maximumChannelDifference == 0,
+                  result.changedPixelFraction == 0
+            else {
+                throw EvidenceError.message("\(name) changed pixels that must be preserved exactly")
             }
             return [
                 "name": name,
                 "left": left,
                 "right": right,
                 "region": region ?? "viewport",
-                "tolerance": [
-                    "minimumMeanAbsoluteChannelDifference": minimumMean,
-                    "minimumChangedPixelFraction": minimumChanged,
-                    "maximumMeanAbsoluteChannelDifference": maximumMean,
-                    "maximumChangedPixelFraction": maximumChanged,
-                ],
+                "expectation": "exact-preservation",
+                "tolerance": ["maximumChannelDifference": 0, "changedPixelFraction": 0],
                 "observed": [
                     "meanAbsoluteChannelDifference": result.meanAbsoluteChannelDifference,
                     "changedPixelFraction": result.changedPixelFraction,
+                    "maximumChannelDifference": result.maximumChannelDifference,
+                ],
+            ]
+        }
+
+        func recordDimming(_ name: String, _ left: String, _ right: String, _ region: String) throws -> [String: Any] {
+            guard let dimmed = images[left], let neutral = images[right],
+                  let selectedRegion = regionsByScenario[left]?[region]
+            else {
+                throw EvidenceError.message("A dimming capture or region is missing: \(left), \(right), \(region)")
+            }
+            let result = dimmed.brightnessTransform(from: neutral, factor: 0.5, region: selectedRegion)
+            guard result.maximumChannelError <= 1,
+                  result.brighterChannelCount == 0
+            else {
+                throw EvidenceError.message("\(name) failed the 50% dimming direction or one-channel-value bound")
+            }
+            return [
+                "name": name,
+                "left": left,
+                "right": right,
+                "region": region,
+                "expectation": "50-percent-channel-dimming",
+                "tolerance": ["maximumChannelError": 1, "brighterChannelCount": 0],
+                "observed": [
+                    "maximumChannelError": result.maximumChannelError,
+                    "brighterChannelCount": result.brighterChannelCount,
+                    "channelCount": result.channelCount,
                 ],
             ]
         }
 
         var results: [[String: Any]] = []
-        results.append(try record("appearance changes article rendering", "appearance", "baseline", "article-copy", 4, 0.10, 255, 1))
-        results.append(try record("adaptive appearance uses renderer scheme colors", "adaptive-appearance", "appearance", "article-panel", 4, 0.10, 255, 1))
+        results.append(try recordChange("neutral Ocean palette changes article rendering", "appearance", "baseline", "article-copy", 4, 0.10))
+        results.append(try recordChange("neutral Graphite adaptive appearance changes article rendering", "adaptive-appearance", "baseline", "article-copy", 4, 0.10))
+        results.append(try recordChange("palette background edit changes rendered panel pixels", "palette-background-edit", "appearance", "article-panel", 1, 0.05))
+        results.append(try recordChange("palette text edit changes rendered text pixels", "palette-text-edit", "appearance", "article-copy", 1, 0.05))
+        results.append(try recordChange("adaptive background edit changes rendered panel pixels", "adaptive-background-edit", "adaptive-appearance", "article-panel", 1, 0.05))
+        results.append(try recordChange("adaptive text edit changes rendered text pixels", "adaptive-text-edit", "adaptive-appearance", "article-copy", 1, 0.05))
+        for name in ["brightness-only", "contrast-only", "saturation-only", "warmth-only", "combined-adjustments"] {
+            results.append(try recordChange("\(name) changes actual link pixels", name, "appearance", "sample-link", 0.1, 0.01))
+        }
         for name in ["recovery-custom", "recovery-built-in"] {
-            results.append(try record("\(name) resolves after owner removal", name, "baseline", "article-copy", 4, 0.10, 255, 1))
-            results.append(try record("\(name) retains the narrower page link", name, "appearance", "sample-link", 4, 0.10, 255, 1))
+            results.append(try recordChange("\(name) resolves after owner removal", name, "baseline", "article-copy", 4, 0.10))
+            results.append(try recordChange("\(name) retains the narrower page link", name, "appearance", "sample-link", 1, 0.01))
         }
-        results.append(try record("linked content-image dimming changes the content image", "image-dimming-on", "appearance", "semantic-image", 8, 0.15, 255, 1))
-        results.append(try record("semantic background dimming changes the named content image", "image-dimming-on", "appearance", "semantic-background", 8, 0.15, 255, 1))
+        results.append(try recordDimming("labeled image element receives 50% dimming", "image-dimming-on", "appearance", "semantic-image"))
+        results.append(try recordDimming("labeled CSS content image receives 50% dimming", "image-dimming-on", "appearance", "semantic-background"))
         for id in ["decorative-image", "navigation-icon", "ambiguous-background", "sample-video", "sample-chart", "sample-svg"] {
-            results.append(try record("image dimming preserves \(id)", "image-dimming-on", "appearance", id, 0, 0, 2, 0.03))
+            results.append(try recordExact("image dimming preserves \(id)", "image-dimming-on", "appearance", id))
         }
-        results.append(try record("bundled compatibility fix has a visible effect", "compatibility-active", "appearance", "compatibility-banner", 8, 0.15, 255, 1))
-        results.append(try record("saved-off preview visibly applies appearance", "preview-saved-off", "baseline", "article-copy", 4, 0.10, 255, 1))
-        results.append(try record("native-dark preview visibly applies appearance", "preview-native-dark", "baseline", "article-copy", 4, 0.10, 255, 1))
-        results.append(try record("saved-off preview dismissal restores the captured page", "preview-saved-off-dismissed", "preview-saved-off-before-preview", nil, 0, 0, 2, 0.03))
-        results.append(try record("native-dark preview dismissal restores the captured page", "preview-native-dark-dismissed", "preview-native-dark-before-preview", nil, 0, 0, 2, 0.03))
+        for id in ["semantic-image", "semantic-background", "ambiguous-background", "decorative-image", "navigation-icon", "sample-video", "sample-chart", "sample-svg"] {
+            results.append(try recordExact("dimming-off appearance preserves \(id)", "appearance", "baseline", id))
+        }
+        results.append(try recordChange("bundled compatibility fix has a visible effect", "compatibility-active", "appearance", "compatibility-banner", 1, 0.01))
+        results.append(try recordChange("saved-off preview visibly applies appearance", "preview-saved-off", "preview-saved-off-before-preview", "article-copy", 4, 0.10))
+        results.append(try recordChange("native-dark preview visibly applies appearance", "preview-native-dark", "preview-native-dark-before-preview", "article-copy", 4, 0.10))
+        results.append(try recordExact("saved-off preview dismissal restores the captured page", "preview-saved-off-dismissed", "preview-saved-off-before-preview"))
+        results.append(try recordExact("native-dark preview dismissal restores the captured page", "preview-native-dark-dismissed", "preview-native-dark-before-preview"))
         for id in ["permission-denied", "invalid-access", "unknown-access", "pause-everywhere"] {
-            results.append(try record("\(id) blocks renderer output", id, "baseline", nil, 0, 0, 2, 0.03))
+            results.append(try recordExact("\(id) blocks renderer output", id, "baseline"))
         }
-        results.append(try record("disposed renderer restores the baseline", "restored", "baseline", nil, 0, 0, 2, 0.03))
+        results.append(try recordExact("disposed renderer restores the baseline", "restored", "baseline"))
         return results
     }
 

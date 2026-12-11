@@ -270,9 +270,11 @@ final class OfflineSample: NSObject, ObservableObject, WKNavigationDelegate {
             """
             const probe = document.createElement('span').style;
             for (let index = 0; index < candidates.length; index++) {
-                if (!CSS.supports('color', candidates[index])) continue;
+                const value = candidates[index].trim();
+                if (/^(currentcolor|inherit|initial|unset|revert|revert-layer)$/i.test(value) || /var\\s*\\(/i.test(value)) continue;
+                if (!CSS.supports('color', value)) continue;
                 probe.color = '';
-                probe.color = candidates[index];
+                probe.color = value;
                 if (probe.color !== '') return String(index);
             }
             return '';

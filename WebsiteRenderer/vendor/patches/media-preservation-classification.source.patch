@@ -1,0 +1,19 @@
+diff --git a/src/inject/dynamic-theme/modify-css.ts b/src/inject/dynamic-theme/modify-css.ts
+index c36164f..b8d1f68 100644
+--- a/src/inject/dynamic-theme/modify-css.ts
++++ b/src/inject/dynamic-theme/modify-css.ts
+@@ -513,6 +513,14 @@
+                 const authorized = !remote || await authorizeResource(request, resourceOperation);
+                 if (!resourceOperation.isCurrent() || !authorized) {
+                     if (remote) resourceFailure.denied = true;
+                     return null;
+                 }
++                if (theme.mode === 1) {
++                    if (remote) {
++                        if (imageDetails?.safeURL) return 'url("' + imageDetails.safeURL + '")';
++                        resourceFailure.denied = true;
++                        return null;
++                    }
++                    return urlValue;
++                }
+                 if (imageDetails) {

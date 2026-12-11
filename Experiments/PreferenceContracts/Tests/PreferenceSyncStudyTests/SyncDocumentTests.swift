@@ -43,6 +43,34 @@ final class SyncDocumentTests: XCTestCase {
         ])
     }
 
+    func testCatalogLifecycleOrderingUsesLogicalVersionAcrossLocalRevisionSpaces() throws {
+        let create = catalogMutation(
+            operationID: "10000000-0000-4000-8000-000000000121",
+            themeID: "revision-independent",
+            name: "Forest",
+            baseRevision: 100,
+            catalogVersion: 1
+        )
+        let rename = catalogMutation(
+            operationID: "10000000-0000-4000-8000-000000000122",
+            themeID: "revision-independent",
+            name: "Pine",
+            baseRevision: 1,
+            catalogVersion: 2
+        )
+        var createFirst = SyncDocument(configurationID: "cloud-main")
+        try createFirst.applyCatalogMutation(create)
+        try createFirst.applyCatalogMutation(rename)
+        var renameFirst = SyncDocument(configurationID: "cloud-main")
+        try renameFirst.applyCatalogMutation(rename)
+        try renameFirst.applyCatalogMutation(create)
+
+        XCTAssertEqual(createFirst.effectiveCatalogEntries(), renameFirst.effectiveCatalogEntries())
+        XCTAssertEqual(createFirst.effectiveCatalogEntries().first?.requestedName, "Pine")
+        XCTAssertEqual(rename.baseRevision, 1)
+        XCTAssertEqual(rename.catalogVersion, 2)
+    }
+
     func testDistinctOfflineCollisionGroupsWithTruncatedCopyNamesConvergeAcrossDeliveryOrders() throws {
         let firstName = String(repeating: "A", count: 64)
         let secondName = String(repeating: "a", count: 59) + "b" + String(repeating: "c", count: 4)
@@ -245,17 +273,20 @@ final class SyncDocumentTests: XCTestCase {
     private func catalogMutation(
         operationID: String,
         themeID: String,
-        name: String
+        name: String,
+        baseRevision: Int = 0,
+        catalogVersion: Int? = nil
     ) -> PreferenceSyncStudyCatalogMutation {
         PreferenceSyncStudyCatalogMutation(
             operationID: operationID,
-            baseRevision: 0,
+            baseRevision: baseRevision,
             themeID: themeID,
             incarnation: "inc-\(themeID)",
             requestedName: name,
             appearance: [:],
             isDeleted: false,
-            replacement: nil
+            replacement: nil,
+            catalogVersion: catalogVersion
         )
     }
 

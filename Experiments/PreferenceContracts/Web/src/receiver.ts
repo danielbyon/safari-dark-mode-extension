@@ -118,9 +118,13 @@ function isResolvedRenderCandidates(value: Record<string, unknown>): boolean {
 
 function isRenderableColor(value: string): boolean {
     try {
+        const candidate = value.trim();
+        if (/^(currentcolor|inherit|initial|unset|revert|revert-layer)$/i.test(candidate) || /var\s*\(/i.test(candidate)) {
+            return false;
+        }
         const css = globalThis.CSS;
-        if (typeof css?.supports === "function") return css.supports("color", value);
-        return /^#[\da-f]{3}(?:[\da-f]{3})?$/i.test(value);
+        if (typeof css?.supports === "function") return css.supports("color", candidate);
+        return /^#[\da-f]{3}(?:[\da-f]{3})?$/i.test(candidate);
     } catch {
         return false;
     }

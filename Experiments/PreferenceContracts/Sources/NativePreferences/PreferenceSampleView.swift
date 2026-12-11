@@ -37,9 +37,11 @@ public struct PreferenceSampleView: View {
             rendererScripts: rendererScripts,
             inlineStyleBridgeBytes: inlineStyleBridgeBytes
         )
-        let host = try await article.identity(kind: "host", address: address)
-        let page = try await article.identity(kind: "page", address: address)
-        let previewScopes = [PreferenceScope.global, .device, host, page]
+        let previewScopes = try [PreferenceScope.global, .device] + (await article.matchingScopes(address: address))
+        guard let host = previewScopes.first(where: { $0.kind == .host }) else {
+            throw SampleContractError.invalidAppearance
+        }
+
         let readSettings: @Sendable () async throws -> SampleSettings = {
             try await Task.detached { try SampleSettings.read(database: database, scopes: previewScopes) }.value
         }
@@ -64,7 +66,18 @@ public struct PreferenceSampleView: View {
                 ? PreviewInput(saved: store.saved, draft: store.draft, attempt: attempt)
                 : nil
             let current = preview?.input == input ? preview : nil
-            let appearance = (current?.appearance ?? preview?.appearance)?.applyingDraft(store.draft)
+            let resolvedAppearance = current?.appearance ?? preview?.appearance
+            let selectedThemeEditor = selection.themeID.flatMap { themeID in
+                selection.kind == .theme ? store.saved.editorAppearance(forThemeID: themeID) : nil
+            }
+            let controlBase = Self.controlAppearance(
+                selection: selection,
+                currentPreview: current?.appearance,
+                previousPreview: resolvedAppearance,
+                selectedThemeAppearance: selectedThemeEditor,
+                hasDraft: store.draft != nil
+            )
+            let appearance = current == nil ? controlBase?.applyingDraft(store.draft) : controlBase
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
@@ -91,8 +104,8 @@ public struct PreferenceSampleView: View {
                                 .id(ObjectIdentifier(sample.webView))
                                 .frame(minHeight: 185)
                                 .accessibilityLabel("Appearance preview")
-                            if current != nil {
-                                previewStatus(appearance)
+                            if let settled = current?.appearance {
+                                previewStatus(settled)
                             } else if sample.readiness == .unavailable {
                                 Button("Sample unavailable. Retry preview") { attempt += 1 }
                             } else {
@@ -161,7 +174,20 @@ public struct PreferenceSampleView: View {
     }
 
     private var editableScopes: [PreferenceScope] {
-        let savedScopes = scopes.filter { $0.kind == .global || $0.kind == .host || $0.kind == .page }
+        let savedScopes = scopes.filter { scope in
+            switch scope.kind {
+            case .global,
+                 .host,
+                 .page:
+                true
+            case .domain,
+                 .section:
+                store.saved.target(scope)?.expected != nil
+            case .device,
+                 .theme:
+                false
+            }
+        }
         let themeScopes = store.saved.catalog.themes.filter { !$0.isDeleted }.compactMap {
             try? PreferenceScope(kind: .theme, themeID: $0.themeID)
         }
@@ -348,13 +374,14 @@ public struct PreferenceSampleView: View {
     }
 
     private func catalogControls(_ appearance: SampleAppearance?, catalogName: String) -> some View {
-        let selectedTheme = appearance?.string("theme", fallback: "graphite") ?? "graphite"
+        let selectedTheme = Self.selectedThemeID(selection: store.selected, resolvedAppearance: appearance)
         let selectedCustomTheme = activeThemes.first { PreferenceScope.themeIDsMatch($0.themeID, selectedTheme) }
+        let displayedName = catalogName.isEmpty ? selectedCustomTheme?.requestedName ?? "" : catalogName
 
         return GroupBox("Custom themes") {
             VStack(alignment: .leading, spacing: 10) {
                 TextField("Theme name", text: Binding(
-                    get: { catalogName },
+                    get: { displayedName },
                     set: { store.send(.catalogNameEdited($0)) }
                 ))
                 .textFieldStyle(.roundedBorder)
@@ -719,6 +746,34 @@ public struct PreferenceSampleView: View {
         }
 
         return PreferenceScope.themeIDsMatch(previous.themeID, targetThemeID) ? previous.themeID : nil
+    }
+
+    static func selectedThemeID(
+        selection: PreferenceScope,
+        resolvedAppearance: SampleAppearance?
+    ) -> String {
+        if selection.kind == .theme, let themeID = selection.themeID {
+            return themeID
+        }
+        return resolvedAppearance?.string("theme", fallback: "graphite") ?? "graphite"
+    }
+
+    /// Keeps a page's resolved appearance separate from the theme selected for editing.
+    static func controlAppearance(
+        selection: PreferenceScope,
+        currentPreview: SampleAppearance?,
+        previousPreview: SampleAppearance?,
+        selectedThemeAppearance: SampleAppearance?,
+        hasDraft: Bool
+    ) -> SampleAppearance? {
+        guard selection.kind == .theme else {
+            return currentPreview ?? previousPreview
+        }
+
+        if hasDraft {
+            return currentPreview ?? selectedThemeAppearance ?? previousPreview
+        }
+        return selectedThemeAppearance ?? currentPreview ?? previousPreview
     }
 
     private struct ThemeOption: Identifiable {

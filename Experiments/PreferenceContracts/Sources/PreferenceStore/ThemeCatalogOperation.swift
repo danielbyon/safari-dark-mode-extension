@@ -272,6 +272,8 @@ public struct ThemeCatalogSnapshot: Equatable, Sendable, Codable {
 package struct PreferenceSyncStudyCatalogMutation: Equatable, Sendable, Codable {
     package let operationID: String
     package let baseRevision: Int
+    package let catalogVersion: Int
+    package let isCreation: Bool
     package let themeID: String
     package let incarnation: String?
     package let requestedName: String?
@@ -287,16 +289,47 @@ package struct PreferenceSyncStudyCatalogMutation: Equatable, Sendable, Codable 
         requestedName: String?,
         appearance: [String: PreferenceValue],
         isDeleted: Bool,
-        replacement: ThemeCatalogReplacement?
+        replacement: ThemeCatalogReplacement?,
+        catalogVersion: Int? = nil,
+        isCreation: Bool = false
     ) {
         self.operationID = operationID
         self.baseRevision = baseRevision
+        self.catalogVersion = catalogVersion ?? baseRevision
+        self.isCreation = isCreation
         self.themeID = themeID
         self.incarnation = incarnation
         self.requestedName = requestedName
         self.appearance = appearance
         self.isDeleted = isDeleted
         self.replacement = replacement
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case operationID
+        case baseRevision
+        case catalogVersion
+        case isCreation
+        case themeID
+        case incarnation
+        case requestedName
+        case appearance
+        case isDeleted
+        case replacement
+    }
+
+    package init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        operationID = try container.decode(String.self, forKey: .operationID)
+        baseRevision = try container.decode(Int.self, forKey: .baseRevision)
+        catalogVersion = try container.decodeIfPresent(Int.self, forKey: .catalogVersion) ?? baseRevision
+        isCreation = try container.decodeIfPresent(Bool.self, forKey: .isCreation) ?? false
+        themeID = try container.decode(String.self, forKey: .themeID)
+        incarnation = try container.decodeIfPresent(String.self, forKey: .incarnation)
+        requestedName = try container.decodeIfPresent(String.self, forKey: .requestedName)
+        appearance = try container.decode([String: PreferenceValue].self, forKey: .appearance)
+        isDeleted = try container.decode(Bool.self, forKey: .isDeleted)
+        replacement = try container.decodeIfPresent(ThemeCatalogReplacement.self, forKey: .replacement)
     }
 }
 

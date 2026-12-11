@@ -16,7 +16,7 @@ const appearance = {
     imageDimming: 75,
 };
 
-test("maps the resolved appearance into maintained renderer settings and bundled fixes", (t) => {
+test("maps explicit appearance roles and ordered transforms into maintained renderer fixes", (t) => {
     const window = new JSDOM("<!doctype html><html><head></head><body></body></html>", {
         pretendToBeVisual: true,
         runScripts: "outside-only",
@@ -40,8 +40,8 @@ test("maps the resolved appearance into maintained renderer settings and bundled
     assert.equal(configuration.theme.sepia, 60);
     assert.equal(configuration.theme.darkSchemeBackgroundColor, "#102030");
     assert.equal(configuration.theme.darkSchemeTextColor, "#e0f4ff");
-    assert.doesNotMatch(configuration.fixes.css, /saturate\(180%\)/);
     assert.match(configuration.fixes.css, /#62d2ed/);
+    assert.match(configuration.fixes.css, /brightness\(2\) contrast\(0\) saturate\(1\.8\) sepia\(0\.6\)/);
     assert.match(configuration.fixes.css, /compatibility-banner/);
     assert.equal(configuration.compatibilityVersion, "fixture-v1");
     assert.doesNotMatch(configuration.fixes.css, /sepia\(60%\)/);
@@ -57,16 +57,30 @@ test("accepts CSS color syntax supported by the page renderer", (t) => {
     const originalCSS = Object.getOwnPropertyDescriptor(globalThis, "CSS");
     Object.defineProperty(globalThis, "CSS", {
         configurable: true,
-        value: {supports: (property, value) => property === "color" && value === "purple"},
+        value: {
+            supports: (property, value) => property === "color" &&
+                ["purple", "papayawhip", "currentColor", "var(--accent)", "inherit"].includes(value),
+        },
     });
     t.after(() => {
         if (originalCSS) Object.defineProperty(globalThis, "CSS", originalCSS);
         else delete globalThis.CSS;
     });
     const runtime = loadRuntime(window);
-    const configuration = runtime.createAppearanceConfiguration({...appearance, link: "purple"});
+    const configuration = runtime.createAppearanceConfiguration({
+        ...appearance,
+        background: "papayawhip",
+        link: "purple",
+    });
 
+    assert.equal(configuration.theme.darkSchemeBackgroundColor, "papayawhip");
     assert.match(configuration.fixes.css, /color: purple/);
+    for (const value of ["currentColor", "var(--accent)", "inherit"]) {
+        assert.throws(
+            () => runtime.createAppearanceConfiguration({...appearance, background: value}),
+            /background color is invalid/,
+        );
+    }
 });
 
 test("rejects adjustment values outside the resolver's render-supported ranges", (t) => {
@@ -135,7 +149,7 @@ test("dims content images while preserving charts, decorative media, and control
     assert.equal(computedFilter("chart-wrapper"), "none");
 });
 
-test("adaptive appearance uses renderer scheme colors while palette mode pins selected colors", (t) => {
+test("adaptive and palette modes both preserve explicit background and text roles", (t) => {
     const window = new JSDOM("<!doctype html><html><head></head><body></body></html>", {
         pretendToBeVisual: true,
         runScripts: "outside-only",
@@ -147,8 +161,8 @@ test("adaptive appearance uses renderer scheme colors while palette mode pins se
     const palette = runtime.createAppearanceConfiguration(appearance);
     assert.equal(adaptive.strategy, "adaptive");
     assert.equal(adaptive.theme.mode, 1);
-    assert.equal("darkSchemeBackgroundColor" in adaptive.theme, false);
-    assert.equal("darkSchemeTextColor" in adaptive.theme, false);
+    assert.equal(adaptive.theme.darkSchemeBackgroundColor, appearance.background);
+    assert.equal(adaptive.theme.darkSchemeTextColor, appearance.text);
     assert.equal(palette.theme.darkSchemeBackgroundColor, appearance.background);
     assert.equal(palette.theme.darkSchemeTextColor, appearance.text);
 });

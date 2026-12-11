@@ -1,4 +1,4 @@
-import { addressOf, identity, isRecord, isThemeID, matches, migrate, PreferenceError, type Scope, storedScope } from "./identity.ts";
+import { addressOf, currentPSL, identity, isRecord, isThemeID, matches, migrate, PreferenceError, type Scope, storedScope } from "./identity.ts";
 
 type Activation = "on" | "off" | "follow-system" | "schedule";
 type AppearanceValues = {
@@ -129,10 +129,21 @@ function readSaved(value: unknown, source: SnapshotSource): Saved {
 
     const replacements = new Map<string, string | null>();
     if (value.replacements !== undefined) {
-        if (!isRecord(value.replacements)) throw new PreferenceError("invalid-snapshot");
-        for (const [deleted, chosen] of Object.entries(value.replacements)) {
-            if (!isThemeID(deleted) || (chosen !== null && !isThemeID(chosen))) throw new PreferenceError("invalid-snapshot");
-            replacements.set(deleted, chosen);
+        if (Array.isArray(value.replacements)) {
+            for (const entry of value.replacements) {
+                if (!isRecord(entry) || !isThemeID(entry.retiredID) ||
+                    (entry.replacement !== null && !isThemeID(entry.replacement))) {
+                    throw new PreferenceError("invalid-snapshot");
+                }
+                replacements.set(entry.retiredID, entry.replacement);
+            }
+        } else if (isRecord(value.replacements)) {
+            for (const [deleted, chosen] of Object.entries(value.replacements)) {
+                if (!isThemeID(deleted) || (chosen !== null && !isThemeID(chosen))) throw new PreferenceError("invalid-snapshot");
+                replacements.set(deleted, chosen);
+            }
+        } else {
+            throw new PreferenceError("invalid-snapshot");
         }
     }
 
@@ -310,7 +321,7 @@ function resolve(input: Record<string, unknown>) {
                     candidates.push({ value, source });
                 }
             };
-            for (const owner of owners) if (typeof owner.value === "string") append(owner.value, owner.scope);
+            if (typeof owners[0]?.value === "string") append(owners[0].value, owners[0].scope);
             if (typeof themeValue === "string") append(themeValue, baseScope);
             const builtInColor = graphite[field];
             if (typeof builtInColor === "string") append(builtInColor, { kind: "theme", themeID: "graphite" });
@@ -325,7 +336,7 @@ function resolve(input: Record<string, unknown>) {
                     candidates.push({value, source});
                 }
             };
-            for (const owner of owners) append(owner.value, owner.scope);
+            if (owners.length) append(owners[0].value, owners[0].scope);
             append(themeValue, baseScope);
             append(graphite[field as NumericField], {kind: "theme", themeID: "graphite"});
             numericCandidates[field as NumericField] = candidates;
@@ -337,6 +348,25 @@ function resolve(input: Record<string, unknown>) {
     return input.op === "render" ? { ...result, colorCandidates, numericCandidates } : result;
 }
 
+/** Return only canonical scopes that could match this URL, including every section prefix. */
+function matchingScopes(address: ReturnType<typeof addressOf>): Scope[] {
+    const scopes: Scope[] = [];
+    if (address.domain) scopes.push({ kind: "domain", host: address.domain, psl: currentPSL });
+    scopes.push({ kind: "host", host: address.host });
+
+    const sections = new Set<string>(["/", address.path]);
+    for (let index = 1; index < address.path.length; index++) {
+        if (address.path[index] !== "/") continue;
+        sections.add(address.path.slice(0, index));
+        sections.add(address.path.slice(0, index + 1));
+    }
+    for (const path of [...sections].sort((a, b) => a.length - b.length)) {
+        scopes.push({ kind: "section", host: address.host, path });
+    }
+    scopes.push({ kind: "page", host: address.host, path: address.path });
+    return scopes;
+}
+
 /** Evaluate a JSON request against its supplied snapshot. The native sample and the
  * extension pass identical scope keys, field patches and deletion replacements. */
 export function evaluate(input: unknown) {
@@ -344,6 +374,7 @@ export function evaluate(input: unknown) {
         if (!isRecord(input)) throw new PreferenceError("unknown-operation");
         switch (input.op) {
             case "identity": return identity(input.kind, addressOf(input.url));
+            case "matching-scopes": return matchingScopes(addressOf(input.url));
             case "migrate": return migrate(input.scope);
             case "matches": return matches(storedScope(input.scope), addressOf(input.url));
             case "resolve":

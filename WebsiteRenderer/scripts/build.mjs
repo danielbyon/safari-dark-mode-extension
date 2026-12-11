@@ -22,6 +22,7 @@ const candidatePatches = [
     "renderer-ownership-refresh.source.patch",
     "resource-authorization.source.patch",
     "appearance-adjustment-order.source.patch",
+    "media-preservation-classification.source.patch",
 ];
 const packageFiles = [
     ["main-world/inline-style-bridge.js", "main-world/inline-style-bridge.js"],

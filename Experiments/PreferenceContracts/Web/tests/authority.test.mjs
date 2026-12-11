@@ -508,6 +508,76 @@ test("committed delivery advances through resolver candidates before applying an
     receiver.disconnect();
 });
 
+test("committed delivery skips contextual colors and chooses theme values before valid broader owners", () => {
+    const originalCSS = Object.getOwnPropertyDescriptor(globalThis, "CSS");
+    Object.defineProperty(globalThis, "CSS", {
+        configurable: true,
+        value: {supports: (property) => property === "color"},
+    });
+    try {
+        const recipient = {
+            profile: "normal",
+            privateBrowsing: false,
+            tab: 5,
+            frame: 0,
+            document: "context-color-fallback",
+            connection: "render-fallback",
+        };
+        let applied;
+        const receiver = new DocumentReceiver(
+            recipient,
+            () => authority,
+            () => 1,
+            (_effect, appearance) => {
+                applied = appearance;
+                return () => {};
+            },
+            () => {},
+        );
+        const snapshot = {
+            revision: 4,
+            records: [
+                {scope: {kind: "global"}, fields: {theme: "night"}},
+                {scope: {kind: "host", host: "books.example"}, fields: {
+                    background: "#abcdef",
+                    text: "#fedcba",
+                    brightness: 80,
+                }},
+                {scope: {kind: "page", host: "books.example", path: "/"}, fields: {
+                    background: "currentColor",
+                    text: "var(--page-text)",
+                    brightness: 250,
+                }},
+                {scope: {kind: "theme", themeID: "night"}, fields: {
+                    background: "papayawhip",
+                    text: "rgb(8 9 10)",
+                    brightness: 112,
+                }},
+            ],
+        };
+        const delivered = deliverCommittedPreferences(receiver, {
+            recipient,
+            generation: 0,
+            url: "https://books.example/",
+            topLevelURL: "https://books.example/",
+            topDocument: "top",
+            navigation: 0,
+            systemDark: true,
+            instant: new Date("2026-01-01T12:00:00Z"),
+            timeZone: "UTC",
+        }, {status: "committed", snapshot});
+
+        assert.equal(delivered, true);
+        assert.equal(applied?.background, "papayawhip");
+        assert.equal(applied?.text, "rgb(8 9 10)");
+        assert.equal(applied?.brightness, 112);
+        receiver.disconnect();
+    } finally {
+        if (originalCSS) Object.defineProperty(globalThis, "CSS", originalCSS);
+        else delete globalThis.CSS;
+    }
+});
+
 test("a delivery for a different top-level URL cannot bind to the current document", () => {
     const { rendered, address, connect, deliver } = deliveryFixture();
     const parentURL = "https://parent.example/";
