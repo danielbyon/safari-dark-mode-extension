@@ -79,13 +79,41 @@ private struct PixelSnapshot {
 @MainActor
 private final class BackgroundPixelRegression: NSObject, WKNavigationDelegate {
     private let logicalSize = CGSize(width: 640, height: 480)
-    private let isolatedWorld = WKContentWorld.world(name: "Issue15BackgroundPixelRegression")
+    private let isolatedWorld = WKContentWorld.world(name: "CSSBackgroundPreservation")
     private var webView: WKWebView!
     private var window: NSWindow!
     private var extensionOffSnapshot: PixelSnapshot?
-    private(set) var exitCode: Int32 = 1
+    private var watchdog: DispatchWorkItem?
+    private(set) var exitCode: Int32?
 
     func start() throws {
+        // Drive both callback orders on the real AppKit loop without depending on WebKit timing.
+        let scenario = CommandLine.arguments.dropFirst().first
+        let timeout = BackgroundPixelTestError.message("WebKit did not finish the focused capture")
+        switch scenario {
+        case "--success-then-timeout":
+            DispatchQueue.main.async {
+                self.finish(.success(()))
+                self.finish(.failure(timeout))
+            }
+        case "--timeout-then-success":
+            break // Leave the capture pending until the real watchdog fires.
+        case nil:
+            try loadFixture()
+        default:
+            throw BackgroundPixelTestError.message("Unknown capture scenario")
+        }
+        let watchdog = DispatchWorkItem { [weak self] in
+            self?.finish(.failure(timeout))
+            if scenario == "--timeout-then-success" {
+                self?.finish(.success(()))
+            }
+        }
+        self.watchdog = watchdog
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15, execute: watchdog)
+    }
+
+    private func loadFixture() throws {
         let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
         let controller = WKUserContentController()
         let bridge = try read("main-world/inline-style-bridge.js", from: root)
@@ -126,9 +154,6 @@ private final class BackgroundPixelRegression: NSObject, WKNavigationDelegate {
         NSApplication.shared.activate(ignoringOtherApps: true)
 
         webView.loadHTMLString(fixtureHTML(), baseURL: URL(string: "https://appearance-regression.invalid/"))
-        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
-            self?.finish(.failure(BackgroundPixelTestError.message("WebKit did not finish the focused capture")))
-        }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -188,7 +213,7 @@ private final class BackgroundPixelRegression: NSObject, WKNavigationDelegate {
     private func startRenderer() {
         webView.callAsyncJavaScript(
             """
-            globalThis.__issue15BackgroundEffect = WebsiteRenderer.createAppearanceEffect({
+            globalThis.__backgroundPreservationEffect = WebsiteRenderer.createAppearanceEffect({
                 document,
                 renderer: DarkReader,
                 appearance: {
@@ -248,10 +273,10 @@ private final class BackgroundPixelRegression: NSObject, WKNavigationDelegate {
     private func disposeRenderer(completion: @escaping (Result<Void, Error>) -> Void) {
         webView.callAsyncJavaScript(
             """
-            const effect = globalThis.__issue15BackgroundEffect;
+            const effect = globalThis.__backgroundPreservationEffect;
             if (!effect) throw new Error("The appearance effect is missing during cleanup");
             effect.dispose();
-            delete globalThis.__issue15BackgroundEffect;
+            delete globalThis.__backgroundPreservationEffect;
             return true;
             """,
             arguments: [:],
@@ -312,6 +337,10 @@ private final class BackgroundPixelRegression: NSObject, WKNavigationDelegate {
     }
 
     private func finish(_ result: Result<Void, Error>) {
+        // Window teardown can reenter the delegate while another callback is already queued.
+        guard exitCode == nil else { return }
+        watchdog?.cancel()
+        watchdog = nil
         switch result {
         case .success:
             print("appearance-background-preservation: PASS")
@@ -321,7 +350,16 @@ private final class BackgroundPixelRegression: NSObject, WKNavigationDelegate {
             exitCode = 1
         }
         window?.close()
-        NSApplication.shared.stop(nil)
+        let application = NSApplication.shared
+        application.stop(nil)
+        // AppKit checks the stop request after processing an event. The last window is closed.
+        if let wake = NSEvent.otherEvent(
+            with: .applicationDefined, location: .zero, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0,
+            context: nil, subtype: 0, data1: 0, data2: 0
+        ) {
+            application.postEvent(wake, atStart: true)
+        }
     }
 
     private func read(_ relativePath: String, from root: URL) throws -> String {
@@ -382,6 +420,6 @@ private struct AppearanceBackgroundPreservationTest {
             exit(1)
         }
         application.run()
-        exit(regression.exitCode)
+        exit(regression.exitCode ?? 1)
     }
 }
