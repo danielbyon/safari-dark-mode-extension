@@ -779,6 +779,9 @@ private struct AppearanceEvidence {
             });
             const chart = document.querySelector('#sample-chart');
             const context = chart.getContext('2d');
+            // Give transparent stroke edges a fixed surface before exact pixel comparison.
+            context.fillStyle = '#ffffff';
+            context.fillRect(0, 0, chart.width, chart.height);
             const chartSeries = [
                 {x: 0, fill: '#000000', label: '12'},
                 {x: 87, fill: '#767676', label: '18'},
@@ -795,6 +798,14 @@ private struct AppearanceEvidence {
                 context.textAlign = 'center';
                 context.textBaseline = 'top';
                 context.fillText(series.label, series.x + 43, 6);
+            }
+            const chartPixels = context.getImageData(0, 0, chart.width, chart.height).data;
+            let sampleChartPixelsOpaque = true;
+            for (let offset = 3; offset < chartPixels.length; offset += 4) {
+                if (chartPixels[offset] !== 255) {
+                    sampleChartPixelsOpaque = false;
+                    break;
+                }
             }
             await waitForFixturePromise(document.fonts.ready, 'fonts');
             await waitForFixturePromise(Promise.all(Array.from(document.images, (image) => image.decode())), 'images');
@@ -876,6 +887,7 @@ private struct AppearanceEvidence {
                 backgrounds: backgroundSources.length === 2,
                 videoPausedFrame: video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && video.paused &&
                     video.videoWidth === 260 && video.videoHeight === 96,
+                sampleChartPixelsOpaque,
                 canvas: chart.width === 260 && chart.height === 96,
                 nativeAppearanceMatchesScenario: window.matchMedia('(prefers-color-scheme: dark)').matches === expectedNativeDark,
             };
