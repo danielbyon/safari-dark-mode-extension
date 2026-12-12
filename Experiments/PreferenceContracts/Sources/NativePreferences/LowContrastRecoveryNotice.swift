@@ -73,5 +73,6 @@ struct LowContrastRecoveryNotice: View {
     ])
     .padding()
     .frame(width: 380)
-    .preferredColorScheme(.dark)
+    // Prefire renders this view directly, so set the color environment it reads.
+    .environment(\.colorScheme, .dark)
 }
