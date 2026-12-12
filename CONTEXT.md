@@ -115,8 +115,8 @@ Optional sharing of the user's theme collection, persistent site rules, and glob
 _Avoid_: Browsing-history sync
 
 **Preference conflict**:
-Competing edits to the same saved preference across devices. The last edit wins; independent preference edits are retained.
-_Avoid_: User-managed merge
+Competing edits to the same saved preference across devices. Conflicts resolve automatically and deterministically to one convergent value; independent preference edits are retained. Exact chronological edit-order provenance across offline devices is not guaranteed.
+_Avoid_: User-managed merge; strict chronological last-edit-wins guarantee
 
 **Cloud configuration**:
 The user's synchronized theme collection, persistent site rules, and global appearance defaults. Deleting it ends participation in that configuration without deleting device-local preferences.
