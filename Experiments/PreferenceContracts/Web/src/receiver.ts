@@ -2,7 +2,7 @@ import { activationAt, documentEligibility, type DocumentAuthority, type PagePol
 import type { AppearanceChange, NativeAppearanceSource } from "./native-appearance-monitor.ts";
 import { sameReceiver, type ReceiverAddress } from "./popup.ts";
 import { evaluate, type ResolvedAppearance } from "./resolver.ts";
-import { ResourceOperationLifetime, type ResourceHop } from "./resource-loader.ts";
+import { createRendererResourceLoader, ResourceOperationLifetime, type ResourceHop } from "./resource-loader.ts";
 
 export { createRendererResourceLoader } from "./resource-loader.ts";
 export type { RendererResourceRequest } from "./resource-loader.ts";
@@ -16,6 +16,8 @@ interface Decision {
     navigation: number;
     topLevelURL?: string;
     appearance?: ResolvedAppearance;
+    renderAppearance?: ResolvedAppearance;
+    renderFallbackFields?: string[];
     editor?: string;
 }
 type Effect = "active" | "preview";
@@ -37,6 +39,16 @@ interface AppliedEffectHandle {
     invalidateResource?(origin: string): unknown;
 }
 type AppliedEffectOutput = (() => void) | AppliedEffectHandle;
+
+export interface AppliedEffectContext {
+    readonly effect: Effect;
+    readonly url: string;
+    readonly topLevelURL: string;
+    isCurrent(): boolean;
+    createResourceLoader(
+        options: Parameters<typeof createRendererResourceLoader>[1],
+    ): ReturnType<typeof createRendererResourceLoader>;
+}
 
 function releaseEffect(output: AppliedEffectOutput | undefined): void {
     if (typeof output === "function") output();
@@ -72,6 +84,72 @@ interface ResolvedPreferences {
     activation: ActivationMode;
     useMyTheme: boolean;
     appearance: ResolvedAppearance;
+    colorCandidates: Record<"background" | "text" | "link", {value: string; source: unknown}[]>;
+    numericCandidates: Record<
+        "brightness" | "contrast" | "saturation" | "warmth" | "imageDimming",
+        {value: number; source: unknown}[]
+    >;
+}
+
+const renderRanges = {
+    brightness: [0, 200],
+    contrast: [0, 200],
+    saturation: [0, 200],
+    warmth: [0, 100],
+    imageDimming: [0, 100],
+} as const;
+
+type RenderProjection = {appearance: ResolvedAppearance; fallbackFields: string[]};
+
+function isCandidateList(value: unknown, isValue: (value: unknown) => boolean): value is {value: unknown; source: unknown}[] {
+    return Array.isArray(value) && value.every((candidate) => isRecord(candidate) &&
+        isValue(candidate.value) && isRecord(candidate.source));
+}
+
+function isResolvedRenderCandidates(value: Record<string, unknown>): boolean {
+    const colors = value.colorCandidates;
+    const numbers = value.numericCandidates;
+    if (!isRecord(colors) || !isRecord(numbers)) return false;
+    return ["background", "text", "link"].every((field) =>
+        isCandidateList(colors[field], (candidate) => typeof candidate === "string" && candidate.length > 0)) &&
+        Object.keys(renderRanges).every((field) =>
+            isCandidateList(numbers[field], (candidate) => typeof candidate === "number" && Number.isFinite(candidate)));
+}
+
+function isRenderableColor(value: string): boolean {
+    try {
+        const candidate = value.trim();
+        // The pinned renderer does not strip CSS comments accepted by CSS.supports.
+        if (candidate.includes("/*") || /^(currentcolor|inherit|initial|unset|revert|revert-layer)$/i.test(candidate) || /var\s*\(/i.test(candidate)) {
+            return false;
+        }
+        const css = globalThis.CSS;
+        if (typeof css?.supports === "function") return css.supports("color", candidate);
+        return /^#[\da-f]{3}(?:[\da-f]{3})?$/i.test(candidate);
+    } catch {
+        return false;
+    }
+}
+
+/** Keep scope inheritance in the resolver; this step only selects the first render-safe candidate. */
+function renderProjection(resolved: ResolvedPreferences): RenderProjection | undefined {
+    const appearance = {...resolved.appearance};
+    const fallbackFields: string[] = [];
+    for (const field of ["background", "text", "link"] as const) {
+        const candidates = resolved.colorCandidates[field];
+        const index = candidates.findIndex((candidate) => isRenderableColor(candidate.value));
+        if (index < 0) return undefined;
+        appearance[field] = candidates[index].value;
+        if (index > 0) fallbackFields.push(field);
+    }
+    for (const [field, range] of Object.entries(renderRanges) as [keyof typeof renderRanges, readonly [number, number]][]) {
+        const candidates = resolved.numericCandidates[field];
+        const index = candidates.findIndex(({value}) => value >= range[0] && value <= range[1]);
+        if (index < 0) return undefined;
+        appearance[field] = candidates[index].value;
+        if (index > 0) fallbackFields.push(field);
+    }
+    return {appearance, fallbackFields};
 }
 
 function isResolvedPreferences(value: unknown): value is ResolvedPreferences {
@@ -80,7 +158,8 @@ function isResolvedPreferences(value: unknown): value is ResolvedPreferences {
     return typeof candidate.revision === "number" && Number.isSafeInteger(candidate.revision) && candidate.revision >= 0 &&
         (candidate.activation === "on" || candidate.activation === "off" ||
             candidate.activation === "follow-system" || candidate.activation === "schedule") &&
-        typeof candidate.useMyTheme === "boolean" && isResolvedAppearance(candidate.appearance);
+        typeof candidate.useMyTheme === "boolean" && isResolvedAppearance(candidate.appearance) &&
+        isResolvedRenderCandidates(candidate);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -135,7 +214,11 @@ export class DocumentReceiver {
     readonly #id: ReceiverAddress;
     readonly #authority: () => DocumentAuthority;
     readonly #now: () => number;
-    readonly #apply: (effect: Effect, appearance?: ResolvedAppearance) => AppliedEffectOutput;
+    readonly #apply: (
+        effect: Effect,
+        appearance: ResolvedAppearance | undefined,
+        context: AppliedEffectContext,
+    ) => AppliedEffectOutput;
     readonly #deadline: Deadline;
     readonly #appearance?: NativeAppearanceSource;
     readonly #rendererConfiguration?: () => unknown;
@@ -203,7 +286,11 @@ export class DocumentReceiver {
         id: ReceiverAddress,
         authority: () => DocumentAuthority,
         now: () => number,
-        apply: (effect: Effect, appearance?: ResolvedAppearance) => AppliedEffectOutput,
+        apply: (
+            effect: Effect,
+            appearance?: ResolvedAppearance,
+            context?: AppliedEffectContext,
+        ) => AppliedEffectOutput,
         deadline: Deadline = wakeAtExpiry,
         environment: ReceiverEnvironment = {},
     ) {
@@ -273,7 +360,11 @@ export class DocumentReceiver {
             typeof decision.policy?.preview !== "boolean" ||
             typeof decision.policy.active !== "boolean" ||
             typeof decision.policy.useMyTheme !== "boolean" ||
-            (decision.appearance !== undefined && !isResolvedAppearance(decision.appearance))
+            (decision.appearance !== undefined && !isResolvedAppearance(decision.appearance)) ||
+            (decision.renderAppearance !== undefined && !isResolvedAppearance(decision.renderAppearance)) ||
+            (decision.renderFallbackFields !== undefined &&
+                (!Array.isArray(decision.renderFallbackFields) ||
+                    !decision.renderFallbackFields.every((field) => typeof field === "string")))
         )
             return false;
         const previousRevision = this.#revision;
@@ -310,6 +401,8 @@ export class DocumentReceiver {
             ...decision,
             topLevelURL,
             appearance: decision.appearance ? { ...decision.appearance } : undefined,
+            renderAppearance: decision.renderAppearance ? {...decision.renderAppearance} : undefined,
+            renderFallbackFields: decision.renderFallbackFields ? [...decision.renderFallbackFields] : undefined,
             policy: { ...decision.policy },
         };
         this.#rendererIdentity = rendererIdentity;
@@ -412,6 +505,8 @@ export class DocumentReceiver {
                     decision.policy.useMyTheme,
                     decision.policy.preview,
                     decision.appearance,
+                    decision.renderAppearance,
+                    decision.renderFallbackFields,
                     local.grant,
                     local.paused,
                     local.access.status,
@@ -494,7 +589,34 @@ export class DocumentReceiver {
                 this.#scheduleDeadline(current, evaluation.validUntil);
                 return;
             }
-            const appliedEffect = this.#apply(evaluation.effect, decision.appearance);
+            const isCurrent = () => {
+                if (
+                    current.signal.aborted || this.#work !== current ||
+                    !this.#isCurrentEvaluation(decision, generation)
+                ) return false;
+                const latest = this.#evaluate(decision, generation);
+                return Boolean(
+                    latest && latest.effect === evaluation.effect &&
+                    sameIdentity(latest.identity, evaluation.identity) &&
+                    !current.signal.aborted && this.#work === current &&
+                    this.#isCurrentEvaluation(decision, generation),
+                );
+            };
+            const context: AppliedEffectContext = {
+                effect: evaluation.effect,
+                url: decision.topLevelURL ?? "",
+                topLevelURL: decision.topLevelURL ?? "",
+                isCurrent,
+                createResourceLoader: (options) => {
+                    const granted = async (url: string) => {
+                        if (!isCurrent()) return false;
+                        const allowed = await options.granted(url);
+                        return allowed && isCurrent();
+                    };
+                    return createRendererResourceLoader(this, { ...options, granted });
+                },
+            };
+            const appliedEffect = this.#apply(evaluation.effect, decision.renderAppearance ?? decision.appearance, context);
             if (!this.#isCurrentEvaluation(decision, generation) || current.signal.aborted || this.#work !== current) {
                 releaseEffect(appliedEffect);
                 return;
@@ -633,8 +755,13 @@ export function deliverCommittedPreferences(
             receiver.disconnect();
             return false;
         }
-        const resolved: unknown = evaluate({ op: "resolve", source: "committed", url: context.topLevelURL, saved: read.snapshot });
+        const resolved: unknown = evaluate({ op: "render", source: "committed", url: context.topLevelURL, saved: read.snapshot });
         if (!isResolvedPreferences(resolved)) {
+            receiver.disconnect();
+            return false;
+        }
+        const projection = renderProjection(resolved);
+        if (!projection) {
             receiver.disconnect();
             return false;
         }
@@ -647,6 +774,8 @@ export function deliverCommittedPreferences(
             navigation: context.navigation,
             topLevelURL: context.topLevelURL,
             appearance: resolved.appearance,
+            renderAppearance: projection.appearance,
+            renderFallbackFields: projection.fallbackFields,
             editor: context.editor,
             policy: {
                 active,

@@ -40,6 +40,18 @@ final class HistoricalDatabase {
         return Int(sqlite3_column_int64(statement, 0))
     }
 
+    func text(_ sql: String) throws -> String {
+        var statement: OpaquePointer?
+        let status = sqlite3_prepare_v2(handle, sql, -1, &statement, nil)
+        defer { sqlite3_finalize(statement) }
+        guard status == SQLITE_OK, sqlite3_step(statement) == SQLITE_ROW,
+              let value = sqlite3_column_text(statement, 0) else {
+            throw NSError(domain: "SQLiteFixture", code: Int(sqlite3_errcode(handle)))
+        }
+
+        return String(cString: value)
+    }
+
     func installVersionOne() throws {
         try execute("""
         CREATE TABLE store_revision (id INTEGER PRIMARY KEY, revision INTEGER NOT NULL);
@@ -53,6 +65,83 @@ final class HistoricalDatabase {
 }
 
 final class SchemaEvolutionTests: XCTestCase {
+    func testCatalogMigrationBackfillsExistingThemeWithoutChangingAppearanceOrOutbox() throws {
+        let fixture = try StoreFixture()
+        let legacy = try HistoricalDatabase(fixture.url)
+        try legacy.execute(#"""
+        CREATE TABLE store_revision (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL);
+        INSERT INTO store_revision VALUES (1, 8);
+        CREATE TABLE preferences (scope TEXT COLLATE BINARY PRIMARY KEY NOT NULL, incarnation TEXT,
+                                  guard_revision INTEGER NOT NULL, fields TEXT NOT NULL,
+                                  field_revisions TEXT NOT NULL DEFAULT '{}');
+        INSERT INTO preferences VALUES ('{"kind":"global"}', 'global', 0,
+                                       '{"theme":"legacy-forest"}', '{"theme":7}');
+        INSERT INTO preferences VALUES ('{"kind":"theme","themeID":"legacy-forest"}',
+                                       'theme-incarnation', 5,
+                                       '{"background":"#123456","link":"blue"}',
+                                       '{"background":5,"link":5}');
+        CREATE TABLE receipts (operation_id TEXT PRIMARY KEY NOT NULL, request TEXT NOT NULL,
+                               outcome TEXT NOT NULL);
+        INSERT INTO receipts VALUES ('existing-operation', 'existing-request', 'existing-outcome');
+        CREATE TABLE study_sync_schema (id INTEGER PRIMARY KEY CHECK(id=1), version INTEGER NOT NULL);
+        INSERT INTO study_sync_schema VALUES (1, 1);
+        CREATE TABLE study_sync_metadata (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT NOT NULL);
+        INSERT INTO study_sync_metadata VALUES (1, '{}');
+        CREATE TABLE study_sync_outbox (
+            sequence INTEGER PRIMARY KEY AUTOINCREMENT, operation_id TEXT NOT NULL UNIQUE,
+            account_id TEXT NOT NULL, configuration_id TEXT NOT NULL, generation INTEGER NOT NULL,
+            payload TEXT NOT NULL
+        );
+        INSERT INTO study_sync_outbox VALUES (4, 'queued-operation', 'account', 'configuration', 2,
+                                             '{"preserve":"payload"}');
+        PRAGMA user_version = 2;
+        """#)
+
+        let store = try PreferenceStore.open(at: fixture.url)
+        let theme = try PreferenceScope(kind: .theme, themeID: "legacy-forest")
+
+        XCTAssertEqual(try store.read(theme).incarnation, "theme-incarnation")
+        XCTAssertEqual(try store.read(theme).fields, ["background": .string("#123456"), "link": .string("blue")])
+        XCTAssertEqual(try store.read(.global).fields, ["theme": .string("legacy-forest")])
+        XCTAssertEqual(try legacy.integer("PRAGMA user_version"), 4)
+        XCTAssertEqual(try legacy.integer("SELECT revision FROM store_revision WHERE id=1"), 8)
+        XCTAssertEqual(try legacy.integer("SELECT count(*) FROM theme_catalog"), 1)
+        XCTAssertEqual(try legacy.text("SELECT theme_id FROM theme_catalog"), "legacy-forest")
+        XCTAssertEqual(try legacy.text("SELECT requested_name FROM theme_catalog"), "legacy-forest")
+        XCTAssertEqual(try legacy.integer("SELECT count(*) FROM receipts"), 1)
+        XCTAssertEqual(try legacy.integer("SELECT sequence FROM study_sync_outbox"), 4)
+        XCTAssertEqual(try legacy.text("SELECT payload FROM study_sync_outbox"), "{\"preserve\":\"payload\"}")
+    }
+
+    func testCatalogOrderingMigrationBackfillsTheHighestStoredCatalogVersion() throws {
+        let fixture = try StoreFixture()
+        let store = try PreferenceStore.open(at: fixture.url)
+        let themeID = "catalog-ordering-migration"
+        _ = try store.applyThemeCatalog(ThemeCatalogOperation(
+            operationID: "50000000-0000-4000-8000-000000000001",
+            baseRevision: 0,
+            themeID: themeID,
+            action: .create(name: "Migration", appearance: ["link": .string("blue")])
+        ))
+        _ = try store.applyThemeCatalog(ThemeCatalogOperation(
+            operationID: "50000000-0000-4000-8000-000000000002",
+            baseRevision: 1,
+            themeID: themeID,
+            action: .rename(name: "Renamed")
+        ))
+        let legacy = try HistoricalDatabase(fixture.url)
+        try legacy.execute("ALTER TABLE theme_catalog DROP COLUMN catalog_version; PRAGMA user_version = 3;")
+
+        let migrated = try PreferenceStore.open(at: fixture.url)
+        let scope = try PreferenceScope(kind: .theme, themeID: themeID)
+        XCTAssertEqual(try migrated.read(scope).fields, ["link": .string("blue")])
+        XCTAssertEqual(try migrated.readThemeCatalog().themes.first?.requestedName, "Renamed")
+        XCTAssertEqual(try legacy.integer("PRAGMA user_version"), 4)
+        XCTAssertEqual(try legacy.integer("SELECT catalog_version FROM theme_catalog"), 2)
+        XCTAssertEqual(try legacy.integer("SELECT name_version FROM theme_catalog"), 2)
+        XCTAssertEqual(try legacy.integer("SELECT lifecycle_version FROM theme_catalog"), 1)
+    }
+
     func testMalformedVersionOneStorePreservesOriginalSchemaAndBytes() throws {
         for damage in [
             "DROP TABLE store_revision",
@@ -115,7 +204,7 @@ final class SchemaEvolutionTests: XCTestCase {
         let edit = operation(["brightness": .number(85)], base: 4)
         let receipt = try store.apply(edit)
         XCTAssertEqual(receipt.fields, ["link": .string("green"), "brightness": .number(85)])
-        XCTAssertEqual(try legacy.integer("PRAGMA user_version"), 2)
+        XCTAssertEqual(try legacy.integer("PRAGMA user_version"), 4)
         let reopened = try PreferenceStore.open(at: fixture.url)
         XCTAssertEqual(try reopened.apply(edit), receipt)
         try assertLatestRead(reopened.read(.global), matches: receipt)

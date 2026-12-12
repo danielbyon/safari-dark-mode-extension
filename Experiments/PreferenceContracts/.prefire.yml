@@ -1,0 +1,3 @@
+test_configuration:
+  snapshot_wait_for_idle: true
+  snapshot_wait_timeout: 5.0

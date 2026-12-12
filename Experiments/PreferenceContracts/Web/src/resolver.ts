@@ -1,4 +1,4 @@
-import { addressOf, identity, isRecord, isThemeID, matches, migrate, PreferenceError, type Scope, storedScope } from "./identity.ts";
+import { addressOf, currentPSL, identity, isRecord, isThemeID, matches, migrate, PreferenceError, type Scope, storedScope } from "./identity.ts";
 
 type Activation = "on" | "off" | "follow-system" | "schedule";
 type AppearanceValues = {
@@ -17,6 +17,18 @@ type Values = AppearanceValues & { theme: string; activation: Activation; useMyT
 type Field = keyof Values;
 type Edits = { [K in Field]?: Values[K] | null };
 type Layer = { scope: Scope; fields: Partial<Values> };
+type ThemeDraft = { scope: Extract<Scope, { kind: "theme" }>; edits: Edits };
+type ColorField = "background" | "text" | "link";
+type ColorCandidate = { value: string; source: Scope };
+type NumericField = "brightness" | "contrast" | "saturation" | "warmth" | "imageDimming";
+type NumericCandidate = { value: number; source: Scope };
+const numericRanges: Record<NumericField, readonly [number, number]> = {
+    brightness: [0, 200],
+    contrast: [0, 200],
+    saturation: [0, 200],
+    warmth: [0, 100],
+    imageDimming: [0, 100],
+};
 
 const globalScope: Scope = { kind: "global" };
 const deviceScope: Scope = { kind: "device" };
@@ -117,10 +129,21 @@ function readSaved(value: unknown, source: SnapshotSource): Saved {
 
     const replacements = new Map<string, string | null>();
     if (value.replacements !== undefined) {
-        if (!isRecord(value.replacements)) throw new PreferenceError("invalid-snapshot");
-        for (const [deleted, chosen] of Object.entries(value.replacements)) {
-            if (!isThemeID(deleted) || (chosen !== null && !isThemeID(chosen))) throw new PreferenceError("invalid-snapshot");
-            replacements.set(deleted, chosen);
+        if (Array.isArray(value.replacements)) {
+            for (const entry of value.replacements) {
+                if (!isRecord(entry) || !isThemeID(entry.retiredID) ||
+                    (entry.replacement !== null && !isThemeID(entry.replacement))) {
+                    throw new PreferenceError("invalid-snapshot");
+                }
+                replacements.set(entry.retiredID, entry.replacement);
+            }
+        } else if (isRecord(value.replacements)) {
+            for (const [deleted, chosen] of Object.entries(value.replacements)) {
+                if (!isThemeID(deleted) || (chosen !== null && !isThemeID(chosen))) throw new PreferenceError("invalid-snapshot");
+                replacements.set(deleted, chosen);
+            }
+        } else {
+            throw new PreferenceError("invalid-snapshot");
         }
     }
 
@@ -200,11 +223,12 @@ function liveTheme(reference: string, replacements: Saved["replacements"], custo
     return undefined;
 }
 
-function applyDraft(layers: Layer[], address: ReturnType<typeof addressOf>, draft: unknown): void {
+function applyDraft(layers: Layer[], address: ReturnType<typeof addressOf>, draft: unknown): ThemeDraft | undefined {
     if (draft === null || draft === undefined) return;
     if (!isRecord(draft)) throw new PreferenceError("invalid-fields");
     const { scope, edits } = fieldPatch(draft, draft.edits);
-    if (scope.kind === "device" || scope.kind === "theme" || !Object.keys(edits).every(isAppearance)) throw new PreferenceError("invalid-fields");
+    if (scope.kind === "theme") return { scope, edits };
+    if (scope.kind === "device" || !Object.keys(edits).every(isAppearance)) throw new PreferenceError("invalid-fields");
     if (!matches(scope, address)) throw new PreferenceError("unrelated-scope");
 
     const key = JSON.stringify(scope);
@@ -214,6 +238,7 @@ function applyDraft(layers: Layer[], address: ReturnType<typeof addressOf>, draf
     const layer = { scope, fields: fields as Partial<Values> };
     if (index < 0) layers.push(layer);
     else layers[index] = layer;
+    return undefined;
 }
 
 const reach = {
@@ -232,7 +257,9 @@ function resolve(input: Record<string, unknown>) {
     for (const entry of saved.layers) if (entry.scope.kind === "theme") custom.set(entry.scope.themeID, entry);
     const layers = saved.layers.filter(layer => matches(layer.scope, address));
     // Recovery names the saved owners. A hypothetical removal still needs an explicit save.
-    if (input.op === "resolve") applyDraft(layers, address, input.draft);
+    const themeDraft = input.op === "resolve" || input.op === "render"
+        ? applyDraft(layers, address, input.draft)
+        : undefined;
     layers.sort(byScope);
 
     let selected = "graphite";
@@ -255,11 +282,27 @@ function resolve(input: Record<string, unknown>) {
         }
     }
 
-    const customBase = custom.get(selected)?.fields;
+    let customBase = custom.get(selected)?.fields;
+    if (themeDraft) {
+        const draftThemeID = themeDraft.scope.themeID;
+        const draftTheme = draftThemeID === undefined ? undefined : custom.get(draftThemeID);
+        if (draftThemeID === undefined || draftTheme === undefined) {
+            throw new PreferenceError("unrelated-scope");
+        }
+        selected = draftThemeID;
+        const editedBase: Record<string, unknown> = { ...draftTheme.fields };
+        for (const [field, value] of Object.entries(themeDraft.edits)) {
+            if (value === null) delete editedBase[field];
+            else editedBase[field] = value;
+        }
+        customBase = editedBase as Partial<Values>;
+    }
     const builtIn = builtIns.get(selected) ?? graphite;
     const baseID = builtIns.has(selected) ? selected : "graphite";
     const appearance: Record<string, string | number> = { theme: selected };
     const overrides = [];
+    const colorCandidates: Partial<Record<ColorField, ColorCandidate[]>> = {};
+    const numericCandidates: Partial<Record<NumericField, NumericCandidate[]>> = {};
     for (const field of appearanceFields) {
         const themeValue = customBase?.[field] ?? builtIn[field];
         const baseScope: Scope = { kind: "theme", themeID: customBase?.[field] === undefined ? baseID : selected };
@@ -271,10 +314,57 @@ function resolve(input: Record<string, unknown>) {
         owners.reverse();
         appearance[field] = owners[0]?.value ?? themeValue;
         sources[field] = owners[0]?.scope ?? baseScope;
+        if (field === "background" || field === "text" || field === "link") {
+            const candidates: ColorCandidate[] = [];
+            const append = (value: string, source: Scope) => {
+                if (!candidates.some(candidate => candidate.value === value && JSON.stringify(candidate.source) === JSON.stringify(source))) {
+                    candidates.push({ value, source });
+                }
+            };
+            if (typeof owners[0]?.value === "string") append(owners[0].value, owners[0].scope);
+            if (typeof themeValue === "string") append(themeValue, baseScope);
+            const builtInColor = graphite[field];
+            if (typeof builtInColor === "string") append(builtInColor, { kind: "theme", themeID: "graphite" });
+            colorCandidates[field] = candidates;
+        }
+        if (Object.hasOwn(numericRanges, field)) {
+            const candidates: NumericCandidate[] = [];
+            const append = (value: unknown, source: Scope) => {
+                if (typeof value !== "number" || !Number.isFinite(value)) return;
+                if (!candidates.some((candidate) => candidate.value === value &&
+                    JSON.stringify(candidate.source) === JSON.stringify(source))) {
+                    candidates.push({value, source});
+                }
+            };
+            if (owners.length) append(owners[0].value, owners[0].scope);
+            append(themeValue, baseScope);
+            append(graphite[field as NumericField], {kind: "theme", themeID: "graphite"});
+            numericCandidates[field as NumericField] = candidates;
+        }
         if (owners.length) overrides.push({ field, owners, themeValue });
     }
     if (input.op === "recovery") return { theme: selected, unmodifiedBuiltIn: builtIns.has(selected) && overrides.length === 0, overrides };
-    return { revision: saved.revision, appearance, activation, useMyTheme, sources, quarantined: saved.quarantined };
+    const result = { revision: saved.revision, appearance, activation, useMyTheme, sources, quarantined: saved.quarantined };
+    return input.op === "render" ? { ...result, colorCandidates, numericCandidates } : result;
+}
+
+/** Return only canonical scopes that could match this URL, including every section prefix. */
+function matchingScopes(address: ReturnType<typeof addressOf>): Scope[] {
+    const scopes: Scope[] = [];
+    if (address.domain) scopes.push({ kind: "domain", host: address.domain, psl: currentPSL });
+    scopes.push({ kind: "host", host: address.host });
+
+    const sections = new Set<string>(["/", address.path]);
+    for (let index = 1; index < address.path.length; index++) {
+        if (address.path[index] !== "/") continue;
+        sections.add(address.path.slice(0, index));
+        sections.add(address.path.slice(0, index + 1));
+    }
+    for (const path of [...sections].sort((a, b) => a.length - b.length)) {
+        scopes.push({ kind: "section", host: address.host, path });
+    }
+    scopes.push({ kind: "page", host: address.host, path: address.path });
+    return scopes;
 }
 
 /** Evaluate a JSON request against its supplied snapshot. The native sample and the
@@ -284,9 +374,11 @@ export function evaluate(input: unknown) {
         if (!isRecord(input)) throw new PreferenceError("unknown-operation");
         switch (input.op) {
             case "identity": return identity(input.kind, addressOf(input.url));
+            case "matching-scopes": return matchingScopes(addressOf(input.url));
             case "migrate": return migrate(input.scope);
             case "matches": return matches(storedScope(input.scope), addressOf(input.url));
             case "resolve":
+            case "render":
             case "recovery": return resolve(input);
             case "patch": return fieldPatch(input.target, input.edits);
             default: throw new PreferenceError("unknown-operation");

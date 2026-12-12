@@ -53,6 +53,11 @@ jobs:
           npm run build
           printf '%s  dist/resolver.js\n' "$NODE_RESOLVER_SHA256" | shasum -a 256 -c -
           node --test tests/resolver.test.mjs
+      - name: Build generated renderer for native sample and WKWebView control
+        working-directory: WebsiteRenderer
+        run: |
+          npm ci
+          npm run build
       - name: Build the native store and writer
         working-directory: Experiments/PreferenceContracts
         run: |
@@ -61,13 +66,38 @@ jobs:
           swift build --disable-automatic-resolution
       - name: Test the store, native WebKit and editor
         working-directory: Experiments/PreferenceContracts
+        env:
+          SNAPSHOT_ARTIFACTS: ${{ runner.temp }}/prefire-snapshot-artifacts
         run: swift test --disable-automatic-resolution --enable-code-coverage
+      - name: Preserve Prefire actual, reference and difference images
+        if: failure()
+        working-directory: Experiments/PreferenceContracts
+        env:
+          SNAPSHOT_ARTIFACTS: ${{ runner.temp }}/prefire-snapshot-artifacts
+        run: |
+          mkdir -p "$SNAPSHOT_ARTIFACTS/reference" "$SNAPSHOT_ARTIFACTS/actual" "$SNAPSHOT_ARTIFACTS/difference"
+          cp Tests/NativePreferencesTests/__Snapshots__/PreviewTests.generated/Low-contrast-recovery.1.png \
+            "$SNAPSHOT_ARTIFACTS/reference/Low-contrast-recovery.1.png"
+          actual="$SNAPSHOT_ARTIFACTS/PreviewTests.generated/Low-contrast-recovery.1.png"
+          if [ ! -f "$actual" ]; then
+            printf '%s\n' 'Prefire actual image was not found in the configured artifact directory.' > "$SNAPSHOT_ARTIFACTS/actual/missing.txt"
+            exit 0
+          fi
+          cp "$actual" "$SNAPSHOT_ARTIFACTS/actual/Low-contrast-recovery.1.png"
+          swift Scripts/prefire-image-difference.swift \
+            "$SNAPSHOT_ARTIFACTS/reference/Low-contrast-recovery.1.png" \
+            "$SNAPSHOT_ARTIFACTS/actual/Low-contrast-recovery.1.png" \
+            "$SNAPSHOT_ARTIFACTS/difference/Low-contrast-recovery.1.png"
+      - name: Upload Prefire failure images
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: prefire-failure-images-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/prefire-snapshot-artifacts/
+          if-no-files-found: ignore
       - name: Exercise popup commands with the Swift writer
         working-directory: Experiments/PreferenceContracts
         run: node --test Integration/popup-store.test.mjs
-      - name: Build generated renderer for WKWebView control
-        working-directory: WebsiteRenderer
-        run: npm run build
       - name: Run strict-CSP WKWebView control
         working-directory: Experiments/PreferenceContracts/Web
         run: node tests/strict-csp-browser-control.mjs

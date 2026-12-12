@@ -29,3 +29,19 @@ await build({
     target: "es2022", minify: true, charset: "ascii", legalComments: "inline",
     banner: { js: `/*!\n${notices.join("\n\n")}\n*/` },
 });
+
+// The bounded WebKit fixture exercises the same receiver that grants preview authority.
+await build({
+    absWorkingDir: root,
+    entryPoints: ["src/receiver.ts"],
+    outfile: "dist/appearance-receiver.js",
+    bundle: true,
+    format: "iife",
+    globalName: "PreferenceReceiver",
+    platform: "browser",
+    target: "es2022",
+    minify: true,
+    charset: "ascii",
+    legalComments: "inline",
+    banner: { js: `/*!\n${notices.join("\n\n")}\n*/` },
+});

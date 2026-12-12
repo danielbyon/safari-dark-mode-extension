@@ -1,5 +1,5 @@
 {
-  "originHash" : "5fd0f4251512751d0ade79a590d408f87488510d649a675c1214454a9bcab26f",
+  "originHash" : "5b69789c62d9231393bca0993bf456a1dc6152f1d18208439411614ab7953d6e",
   "pins" : [
     {
       "identity" : "combine-schedulers",
@@ -8,6 +8,15 @@
       "state" : {
         "revision" : "114354e8c1667a2edc4993700fb9fa4f90157b56",
         "version" : "1.2.2"
+      }
+    },
+    {
+      "identity" : "prefire",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/BarredEwe/Prefire.git",
+      "state" : {
+        "revision" : "c3b0cbd0a3079adddf8a91c4ecfbe1cd5b1c0f53",
+        "version" : "6.4.0"
       }
     },
     {
@@ -116,6 +125,15 @@
       "state" : {
         "revision" : "3552faf8a6c18ce896ec5a72bd8c34755f0f03e0",
         "version" : "2.10.1"
+      }
+    },
+    {
+      "identity" : "swift-snapshot-testing",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/pointfreeco/swift-snapshot-testing",
+      "state" : {
+        "revision" : "1488390b0735e726564b948bf08b384398bdab5c",
+        "version" : "1.19.7"
       }
     },
     {

@@ -15,6 +15,10 @@ public enum PreferenceStoreError: Error, Equatable, Sendable, Codable {
     case targetChanged
     /// A receipt already binds this UUID to a different operation.
     case operationIDReused
+    /// A requested display name is already used by another active custom theme.
+    case duplicateThemeName
+    /// A deleted custom-theme identity cannot be reused.
+    case themeRetired
     /// Another connection held the SQLite lock through the busy timeout.
     case databaseLocked
     /// These fields changed after the operation's base revision.
@@ -41,6 +45,10 @@ public enum PreferenceStoreError: Error, Equatable, Sendable, Codable {
             "targetChanged"
         case .operationIDReused:
             "operationIDReused"
+        case .duplicateThemeName:
+            "duplicateThemeName"
+        case .themeRetired:
+            "themeRetired"
         case .databaseLocked:
             "databaseLocked"
         case .staleFields:

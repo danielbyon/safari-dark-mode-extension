@@ -43,6 +43,14 @@ public struct PreferenceScope: Equatable, Hashable, Sendable, Codable {
     }
 
     /// Compares every key component, including the original UTF-8 spelling of a theme ID.
+    /// Compares theme identifiers by their stored UTF-8 bytes.
+    ///
+    /// Theme identifiers are opaque keys. Canonically equivalent spellings with different bytes remain distinct.
+    public static func themeIDsMatch(_ lhs: String, _ rhs: String) -> Bool {
+        lhs.utf8.elementsEqual(rhs.utf8)
+    }
+
+    /// Returns whether both values identify the same preference scope.
     public static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.kind == rhs.kind && lhs.host == rhs.host && lhs.path == rhs.path &&
             lhs.psl == rhs.psl && lhs.themeBytes == rhs.themeBytes
@@ -105,7 +113,7 @@ public struct PreferenceScope: Equatable, Hashable, Sendable, Codable {
     private enum CodingKeys: String, CodingKey { case kind, host, path, psl, themeID }
 
     /// Named theme keys and references both retain the original spelling of a valid identifier.
-    static func isThemeID(_ identifier: String) -> Bool {
+    package static func isThemeID(_ identifier: String) -> Bool {
         hasContentAfterECMAScriptTrim(identifier) && !identifier.utf8.contains(0)
     }
 

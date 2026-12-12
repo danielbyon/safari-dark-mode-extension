@@ -6,10 +6,44 @@ import PreferenceStore
 /// revision the user saw. The preview can follow newer saved values while the draft stays open.
 @Reducer
 struct PreferenceEditor {
+    /// Fields the native editor lets users change, using their version-one store keys.
+    enum EditableField: String, CaseIterable, Hashable, Sendable {
+        case theme
+        case mode
+        case background
+        case text
+        case link
+        case brightness
+        case contrast
+        case saturation
+        case warmth
+        case imageDimming
+    }
+
     struct Draft: Equatable, Sendable {
         var target: PreferenceTarget
         var baseRevision: Int
-        var link: PreferenceValue
+        var fields: [EditableField: PreferenceValue]
+
+        /// Converts editor fields to the key format used by version-one store operations.
+        var operationEdits: [String: PreferenceValue] {
+            Dictionary(uniqueKeysWithValues: fields.map { ($0.key.rawValue, $0.value) })
+        }
+
+        var link: PreferenceValue {
+            get { fields[.link] ?? .null }
+            set { fields[.link] = newValue }
+        }
+
+        init(target: PreferenceTarget, baseRevision: Int, link: PreferenceValue) {
+            self.init(target: target, baseRevision: baseRevision, fields: [.link: link])
+        }
+
+        init(target: PreferenceTarget, baseRevision: Int, fields: [EditableField: PreferenceValue]) {
+            self.target = target
+            self.baseRevision = baseRevision
+            self.fields = fields
+        }
     }
 
     enum Destination { case selected, global }
@@ -22,6 +56,9 @@ struct PreferenceEditor {
 
     enum WriteError: Error, Equatable {
         case conflict
+        case invalidName
+        case duplicateName
+        case themeRetired
         case invalidReceipt
         case storeFailure
 
@@ -30,8 +67,28 @@ struct PreferenceEditor {
             case .staleFields,
                  .targetChanged:
                 self = .conflict
+            case .duplicateThemeName:
+                self = .duplicateName
+            case .themeRetired:
+                self = .themeRetired
             default:
                 self = .storeFailure
+            }
+        }
+
+        static func catalog(_ error: Error, hasName: Bool) -> Self {
+            switch error as? PreferenceStoreError {
+            case .staleFields,
+                 .targetChanged:
+                return .conflict
+            case .duplicateThemeName:
+                return .duplicateName
+            case .themeRetired:
+                return .themeRetired
+            case .invalidOperation where hasName:
+                return .invalidName
+            default:
+                return .storeFailure
             }
         }
     }
@@ -49,12 +106,27 @@ struct PreferenceEditor {
         }
     }
 
+    enum CatalogSubmission: Equatable {
+        case idle
+        case saving(ThemeCatalogOperation)
+        case failed(ThemeCatalogOperation, WriteError)
+
+        var isSaving: Bool {
+            if case .saving = self {
+                return true
+            }
+            return false
+        }
+    }
+
     @ObservableState
     struct State: Equatable {
         var selected: PreferenceScope
         var saved: SampleSettings
         var draft: Draft?
         var submission: Submission = .idle
+        var catalogSubmission: CatalogSubmission = .idle
+        var catalogName = ""
         var editGeneration = 0
         var refresh = Refresh.ready
 
@@ -70,6 +142,10 @@ struct PreferenceEditor {
 
     enum Action {
         case linkEdited(PreferenceValue)
+        case fieldEdited(EditableField, PreferenceValue)
+        case catalogNameEdited(String)
+        case catalogTapped(themeID: String, action: ThemeCatalogAction)
+        case catalogWriteFinished(String, Result<SampleCatalogWrite, WriteError>)
         case scopeSelected(PreferenceScope)
         case discardTapped(Int)
         case refreshTapped
@@ -82,6 +158,19 @@ struct PreferenceEditor {
     var uuid
     let read: @Sendable () async throws -> SampleSettings
     let write: @Sendable (PreferenceOperation) throws -> SampleWrite
+    let catalogWrite: @Sendable (ThemeCatalogOperation) throws -> SampleCatalogWrite
+
+    init(
+        read: @escaping @Sendable () async throws -> SampleSettings,
+        write: @escaping @Sendable (PreferenceOperation) throws -> SampleWrite,
+        catalogWrite: @escaping @Sendable (ThemeCatalogOperation) throws -> SampleCatalogWrite = { _ in
+            throw ReadError.unavailable
+        }
+    ) {
+        self.read = read
+        self.write = write
+        self.catalogWrite = catalogWrite
+    }
 
     private func reload(_ state: inout State) -> Effect<Action> {
         let requestID = uuid()
@@ -102,20 +191,108 @@ struct PreferenceEditor {
         }
     }
 
+    private func edit(_ state: inout State, field: EditableField, value: PreferenceValue) -> Effect<Action> {
+        guard let target = state.saved.target(state.selected),
+              PreferenceOperation.accepts(field.rawValue, value: value, at: target.scope.kind)
+        else {
+            return .none
+        }
+
+        if state.draft == nil {
+            state.draft = Draft(target: target, baseRevision: state.saved.revision, fields: [field: value])
+        } else {
+            state.draft?.fields[field] = value
+        }
+        state.draftDidChange()
+        return .none
+    }
+
     var body: some ReducerOf<Self> {
         Reduce { state, action in
             switch action {
             case let .linkEdited(link):
-                guard let target = state.saved.target(state.selected) else {
+                return edit(&state, field: .link, value: link)
+
+            case let .fieldEdited(field, value):
+                return edit(&state, field: field, value: value)
+
+            case let .catalogNameEdited(name):
+                state.catalogName = name
+
+            case let .catalogTapped(themeID, action):
+                guard !state.catalogSubmission.isSaving else {
                     return .none
                 }
 
-                if state.draft == nil {
-                    state.draft = Draft(target: target, baseRevision: state.saved.revision, link: link)
+                let operation: ThemeCatalogOperation
+                if case let .failed(previous, _) = state.catalogSubmission,
+                   PreferenceScope.themeIDsMatch(previous.themeID, themeID),
+                   previous.action == action,
+                   previous.baseRevision == state.saved.revision {
+                    operation = previous
                 } else {
-                    state.draft?.link = link
+                    operation = ThemeCatalogOperation(
+                        operationID: uuid().uuidString,
+                        baseRevision: state.saved.revision,
+                        themeID: themeID,
+                        action: action
+                    )
                 }
-                state.draftDidChange()
+                state.catalogSubmission = .saving(operation)
+                let hasName: Bool
+                switch action {
+                case .create,
+                     .duplicate,
+                     .rename:
+                    hasName = true
+                case .delete:
+                    hasName = false
+                }
+                return .run { [catalogWrite] send in
+                    let result = Result { try catalogWrite(operation) }
+                        .mapError { WriteError.catalog($0, hasName: hasName) }
+                    await send(.catalogWriteFinished(operation.operationID, result))
+                }
+
+            case let .catalogWriteFinished(id, result):
+                guard case let .saving(operation) = state.catalogSubmission,
+                      operation.operationID == id else {
+                    return .none
+                }
+
+                switch result {
+                case let .failure(error):
+                    state.catalogSubmission = .failed(operation, error)
+                case let .success(write):
+                    let receipt = write.receipt
+                    guard receipt.operationID == id,
+                          PreferenceScope.themeIDsMatch(receipt.themeID, operation.themeID),
+                          receipt.revision > operation.baseRevision,
+                          write.settings.revision >= receipt.revision,
+                          write.settings.catalog.revision == write.settings.revision
+                    else {
+                        state.catalogSubmission = .failed(operation, .invalidReceipt)
+                        return .none
+                    }
+
+                    if write.settings.revision >= state.saved.revision {
+                        state.saved = write.settings
+                    }
+                    if case let .delete(replacement) = operation.action,
+                       state.selected.kind == .theme,
+                       PreferenceScope.themeIDsMatch(state.selected.themeID ?? "", operation.themeID) {
+                        if case let .replace(with: replacementID) = replacement,
+                           let replacementScope = try? PreferenceScope(kind: .theme, themeID: replacementID),
+                           write.settings.target(replacementScope) != nil {
+                            state.selected = replacementScope
+                        } else {
+                            state.selected = .global
+                        }
+                        state.draft = nil
+                        state.draftDidChange()
+                    }
+                    state.catalogSubmission = .idle
+                }
 
             case let .scopeSelected(scope):
                 guard state.selected != scope, let target = state.saved.target(scope) else {
@@ -163,7 +340,7 @@ struct PreferenceEditor {
                     return .none
                 }
 
-                let edits = ["link": draft.link]
+                let edits = draft.operationEdits
                 let operation: PreferenceOperation
                 if case let .failed(previous, _) = state.submission,
                    previous.target == target, previous.baseRevision == draft.baseRevision, previous.edits == edits {

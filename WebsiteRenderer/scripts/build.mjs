@@ -18,11 +18,17 @@ const sourcePatches = [
     ["native-dark.source.patch", "fd3a9df9804b3889a1888905610d201d213373926e90714c60a2adb058110b00"],
     ["proxy-restoration.source.patch", "8d6d8b8277a60df0e80a2a78249305bca1a2afd57afd1aa16f271ca4ef8a85e2"],
 ];
-const candidatePatches = ["renderer-ownership-refresh.source.patch", "resource-authorization.source.patch"];
+const candidatePatches = [
+    "renderer-ownership-refresh.source.patch",
+    "resource-authorization.source.patch",
+    "appearance-adjustment-order.source.patch",
+    "media-preservation-classification.source.patch",
+];
 const packageFiles = [
     ["main-world/inline-style-bridge.js", "main-world/inline-style-bridge.js"],
     ["isolated/inline-style-lease.mjs", "src/inline-style-lease.mjs"],
     ["isolated/applied-effect.mjs", "src/applied-effect.mjs"],
+    ["isolated/appearance-renderer.mjs", "src/appearance-renderer.mjs"],
     ["vendor/DARK_READER_LICENSE.txt", "vendor/DARK_READER_LICENSE.txt"],
 ];
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
