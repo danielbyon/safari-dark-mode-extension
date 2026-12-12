@@ -6,8 +6,11 @@ import {fileURLToPath} from "node:url";
 
 const packageRoot = fileURLToPath(new URL("../", import.meta.url));
 const executable = path.join(packageRoot, ".build/appearance-background-preservation");
+const nativeWebKitUnavailable = process.platform !== "darwin";
 
-test("zero image dimming preserves CSS background pixels in WebKit", () => {
+test("zero image dimming preserves CSS background pixels in WebKit", {
+    skip: nativeWebKitUnavailable ? "requires macOS AppKit and WebKit" : false,
+}, () => {
     execFileSync("swiftc", [
         "-parse-as-library",
         "-framework", "AppKit",
