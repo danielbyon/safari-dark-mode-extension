@@ -936,7 +936,8 @@ final class PreferenceSyncPersistenceTests: XCTestCase {
             let historicalMutation: PreferenceSyncStudyCatalogMutation
             let oldOutboxPayload: String
             let oldReceiptPayload: String
-            if entry.mutation.operationID == rename.operationID || entry.mutation.operationID == renameAgain.operationID {
+            if entry.mutation.operationID == rename.operationID || entry.mutation.operationID == renameAgain
+                .operationID {
                 let historicalVersion = entry.mutation.operationID == rename.operationID ? 2 : 25
                 historicalMutation = PreferenceSyncStudyCatalogMutation(
                     operationID: entry.mutation.operationID,
@@ -954,8 +955,8 @@ final class PreferenceSyncPersistenceTests: XCTestCase {
                     identity: entry.identity,
                     mutation: historicalMutation
                 )
-                oldOutboxPayload = String(decoding: try JSONEncoder().encode(outboxEntry), as: UTF8.self)
-                oldReceiptPayload = String(decoding: try JSONEncoder().encode(historicalMutation), as: UTF8.self)
+                oldOutboxPayload = try String(decoding: JSONEncoder().encode(outboxEntry), as: UTF8.self)
+                oldReceiptPayload = try String(decoding: JSONEncoder().encode(historicalMutation), as: UTF8.self)
             } else {
                 historicalMutation = try legacyCatalogMutation(entry.mutation)
                 oldOutboxPayload = try legacyCatalogOutboxPayload(
@@ -1109,7 +1110,7 @@ final class PreferenceSyncPersistenceTests: XCTestCase {
     func testCatalogOrderingMigrationRollsBackAndRetriesAfterMalformedPendingPayload() throws {
         let syncIdentity = identity("account-a", "cloud-a", 1)
         let fixture = try SyncStoreFixture()
-        let adapter = PreferenceSyncPersistenceAdapter(store: try PreferenceStore.open(at: fixture.url))
+        let adapter = try PreferenceSyncPersistenceAdapter(store: PreferenceStore.open(at: fixture.url))
         try adapter.setParticipation(participation(.enabled, syncIdentity))
         _ = try adapter.applyLocalCatalog(ThemeCatalogOperation(
             operationID: "00000000-0000-0000-0000-000000000942",
@@ -1130,11 +1131,15 @@ final class PreferenceSyncPersistenceTests: XCTestCase {
         XCTAssertThrowsError(try PreferenceStore.open(at: fixture.url))
         XCTAssertEqual(try historical.integer("PRAGMA user_version"), 3)
         XCTAssertEqual(
-            try historical.integer("SELECT count(*) FROM pragma_table_info('theme_catalog') WHERE name='catalog_version'"),
+            try historical
+                .integer("SELECT count(*) FROM pragma_table_info('theme_catalog') WHERE name='catalog_version'"),
             0
         )
         XCTAssertEqual(
-            try historical.text("SELECT payload FROM study_sync_catalog_outbox WHERE operation_id='\(entry.mutation.operationID)'"),
+            try historical
+                .text(
+                    "SELECT payload FROM study_sync_catalog_outbox WHERE operation_id='\(entry.mutation.operationID)'"
+                ),
             "malformed"
         )
 
@@ -1224,7 +1229,10 @@ final class PreferenceSyncPersistenceTests: XCTestCase {
             themeID: "empty-remote-theme",
             action: .create(name: "Empty", appearance: [:])
         ))
-        let currentMutation = try XCTUnwrap(try sourceAdapter.load().pendingCatalogOutbox(for: syncIdentity).first?.mutation)
+        let currentMutation = try XCTUnwrap(try sourceAdapter.load()
+            .pendingCatalogOutbox(for: syncIdentity)
+            .first?
+            .mutation)
         let mutation = try legacyCatalogMutation(currentMutation)
 
         let receiverFixture = try SyncStoreFixture()
@@ -2143,6 +2151,7 @@ private final class SyncHistoricalDatabase {
             sqlite3_close(connection)
             throw NSError(domain: "SQLiteFixture", code: Int(status))
         }
+
         handle = connection
     }
 
@@ -2166,6 +2175,7 @@ private final class SyncHistoricalDatabase {
         guard status == SQLITE_OK, sqlite3_step(statement) == SQLITE_ROW else {
             throw NSError(domain: "SQLiteFixture", code: Int(sqlite3_errcode(handle)))
         }
+
         return Int(sqlite3_column_int64(statement, 0))
     }
 
@@ -2177,6 +2187,7 @@ private final class SyncHistoricalDatabase {
               let value = sqlite3_column_text(statement, 0) else {
             throw NSError(domain: "SQLiteFixture", code: Int(sqlite3_errcode(handle)))
         }
+
         return String(cString: value)
     }
 }

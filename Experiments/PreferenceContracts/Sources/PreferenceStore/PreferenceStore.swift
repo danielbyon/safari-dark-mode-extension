@@ -370,8 +370,12 @@ public final class PreferenceStore {
         var catalogVersions = [Data: (themeID: String, version: Int)]()
         try db.forEachRow("SELECT theme_id, catalog_version FROM theme_catalog") { row in
             guard let themeID = storedText(row, 0) else {
-                throw PreferenceStoreError.database(SQLITE_CORRUPT, "Malformed theme ID during catalog ordering migration")
+                throw PreferenceStoreError.database(
+                    SQLITE_CORRUPT,
+                    "Malformed theme ID during catalog ordering migration"
+                )
             }
+
             catalogVersions[Data(themeID.utf8)] = (themeID, Int(sqlite3_column_int64(row, 1)))
         }
 
@@ -382,6 +386,7 @@ public final class PreferenceStore {
             guard let operationID = storedText(row, 1), let payload = storedText(row, 2) else {
                 throw PreferenceStoreError.database(SQLITE_CORRUPT, "Malformed catalog outbox row during migration")
             }
+
             let entry: PreferenceSyncStudyCatalogOutboxEntry
             do {
                 entry = try JSONDecoder().decode(PreferenceSyncStudyCatalogOutboxEntry.self, from: Data(payload.utf8))
@@ -389,8 +394,12 @@ public final class PreferenceStore {
                 throw PreferenceStoreError.database(SQLITE_CORRUPT, "Malformed catalog outbox payload during migration")
             }
             guard operationID.utf8.elementsEqual(entry.mutation.operationID.utf8) else {
-                throw PreferenceStoreError.database(SQLITE_CORRUPT, "Catalog outbox operation ID does not match its payload")
+                throw PreferenceStoreError.database(
+                    SQLITE_CORRUPT,
+                    "Catalog outbox operation ID does not match its payload"
+                )
             }
+
             pending.append((Int(sqlite3_column_int64(row, 0)), operationID, entry))
         }
 
@@ -455,7 +464,7 @@ public final class PreferenceStore {
                 """, [.text(payload), .integer(queued.sequence), .text(queued.operationID)])
                 try db.execute("""
                 UPDATE theme_catalog_receipts SET sync_payload=? WHERE operation_id=?
-                """, [.text(try canonicalJSON(upgradedMutation)), .text(queued.operationID)])
+                """, [.text(canonicalJSON(upgradedMutation)), .text(queued.operationID)])
             }
             catalogVersions[key] = (current.themeID, catalogVersion)
         }
@@ -1911,10 +1920,10 @@ extension PreferenceStore {
                 throw PreferenceStoreError.operationIDReused
             }
 
-        let receiptPayload = priorMutation.catalogVersionWasMigrated ? try canonicalJSON(priorMutation) : payload
+            let receiptPayload = priorMutation.catalogVersionWasMigrated ? try canonicalJSON(priorMutation) : payload
             try db.execute(
                 "INSERT INTO theme_catalog_sync_receipts (operation_id, payload) VALUES (?, ?)",
-            [.text(mutation.operationID), .text(receiptPayload)]
+                [.text(mutation.operationID), .text(receiptPayload)]
             )
             return
         }

@@ -342,7 +342,8 @@ package struct PreferenceSyncStudyCatalogMutation: Equatable, Sendable, Codable 
         let decodedCatalogVersion = try container.decodeIfPresent(Int.self, forKey: .catalogVersion)
         catalogVersion = decodedCatalogVersion ?? baseRevision
         catalogVersionWasPresent = decodedCatalogVersion != nil
-        catalogVersionWasMigrated = try container.decodeIfPresent(Bool.self, forKey: .catalogVersionWasMigrated) ?? false
+        catalogVersionWasMigrated = try container
+            .decodeIfPresent(Bool.self, forKey: .catalogVersionWasMigrated) ?? false
         catalogVersionBeforeMigration = try container.decodeIfPresent(Int.self, forKey: .catalogVersionBeforeMigration)
         if container.contains(.isCreation) {
             isCreation = try container.decode(Bool.self, forKey: .isCreation)
@@ -446,7 +447,8 @@ package struct PreferenceSyncStudyCatalogMutation: Equatable, Sendable, Codable 
 
     private static func sameReplacement(_ left: ThemeCatalogReplacement?, _ right: ThemeCatalogReplacement?) -> Bool {
         switch (left, right) {
-        case (nil, nil), (.some(.inherit), .some(.inherit)):
+        case (nil, nil),
+             (.some(.inherit), .some(.inherit)):
             true
         case let (.some(.replace(leftID)), .some(.replace(rightID))):
             leftID.utf8.elementsEqual(rightID.utf8)
