@@ -1,0 +1,108 @@
+name: Application
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  application-package:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Build and test the application package
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git log -1 --format='%H %T'
+          xcodebuild -version
+          swift --version
+          q="$GITHUB_WORKSPACE/.build/qualification"
+          mkdir -p "$q/tmp"
+          export TMPDIR="$q/tmp/"
+          args=(--package-path Packages/DarkModeSafari --scratch-path "$q/swiftpm/scratch"
+                --cache-path "$q/swiftpm/cache" --disable-automatic-resolution)
+          swift build "${args[@]}"
+          swift test "${args[@]}" --enable-code-coverage | tee "$q/tests.log"
+          grep -F 'AppFeatureTests' "$q/tests.log"
+          grep -F 'informationStartsCollapsed() passed' "$q/tests.log"
+          grep -F 'expandingAndCollapsingInformation() passed' "$q/tests.log"
+          report=$(swift test "${args[@]}" --show-codecov-path)
+          jq -e '[.data[].files[] | select(.filename | contains("/Sources/AppFeature/"))
+            | {filename, lines: .summary.lines}] | select(any(.[]; .lines.covered > 0))' "$report"
+          git diff --exit-code -- ':(glob)**/Package.resolved'
+
+  application-build:
+    name: application-${{ matrix.platform }}
+    runs-on: xcode-27
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos
+            scheme: DarkModeSafari-macOS
+            destination: platform=macOS
+            products: Debug
+          - platform: ios
+            scheme: DarkModeSafari-iOS
+            destination: generic/platform=iOS Simulator
+            products: Debug-iphonesimulator
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - name: Build and inspect the containing app and Safari extension
+        env:
+          SCHEME: ${{ matrix.scheme }}
+          DESTINATION: ${{ matrix.destination }}
+          PRODUCTS: ${{ matrix.products }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git log -1 --format='%H %T'
+          xcodebuild -version
+          swift --version
+          q="$GITHUB_WORKSPACE/.build/qualification"
+          mkdir -p "$q/tmp"
+          export TMPDIR="$q/tmp/"
+          project=DarkModeSafari.xcodeproj
+          diff <(jq -S .pins Packages/DarkModeSafari/Package.resolved) \
+               <(jq -S .pins "$project/project.xcworkspace/xcshareddata/swiftpm/Package.resolved")
+          # Use the reviewed macro revisions on runners without interactive Xcode approval.
+          xcodebuild build -project "$project" -scheme "$SCHEME" -destination "$DESTINATION" \
+            -configuration Debug -derivedDataPath "$q/derived-data" \
+            -clonedSourcePackagesDirPath "$q/xcode-packages" -packageCachePath "$q/xcode-cache" \
+            -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile \
+            -skipMacroValidation CODE_SIGNING_ALLOWED=NO
+          git diff --exit-code -- ':(glob)**/Package.resolved'
+          app="$q/derived-data/Build/Products/$PRODUCTS/DarkModeSafari.app"
+          contents=""
+          resources=""
+          if [[ "$PRODUCTS" == Debug ]]; then
+            contents=/Contents
+            resources=/Resources
+          fi
+          plugins="$app$contents/PlugIns"
+          extensions=("$plugins"/*.appex)
+          test "${#extensions[@]}" = 1
+          test "${extensions[0]}" = "$plugins/SafariWebExtension.appex"
+          extension="${extensions[0]}$contents"
+          for plist in "$app$contents/Info.plist" "$extension/Info.plist"; do
+            if [[ "$PRODUCTS" == Debug ]]; then
+              test "$(plutil -extract LSMinimumSystemVersion raw "$plist")" = 14.0
+            else
+              test "$(plutil -extract MinimumOSVersion raw "$plist")" = 17.0
+              plutil -extract UIDeviceFamily json -o - "$plist" | jq -e 'sort == [1,2]'
+            fi
+          done
+          test "$(plutil -extract NSExtension.NSExtensionPointIdentifier raw "$extension/Info.plist")" = com.apple.Safari.web-extension
+          test "$(plutil -extract NSExtension.NSExtensionPrincipalClass raw "$extension/Info.plist")" = SafariWebExtension.SafariWebExtensionHandler
+          cmp SafariWebExtension/Resources/manifest.json "$extension$resources/manifest.json"
