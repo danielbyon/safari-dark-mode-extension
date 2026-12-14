@@ -1,0 +1,591 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 60;
+	objects = {
+		B0D69FA7413CBEEAAB19A897 = {
+			isa = PBXFileReference;
+			path = "App/DarkModeSafariApp.swift";
+			sourceTree = "<group>";
+			lastKnownFileType = sourcecode.swift;
+		};
+		C3FF4D023CE1223AEBA55BB9 = {
+			isa = PBXFileReference;
+			path = "SafariWebExtension/Native/SafariWebExtensionHandler.swift";
+			sourceTree = "<group>";
+			lastKnownFileType = sourcecode.swift;
+		};
+		0486E1B36FF6E0190F63ADF3 = {
+			isa = PBXFileReference;
+			path = "SafariWebExtension/Resources/manifest.json";
+			sourceTree = "<group>";
+			lastKnownFileType = text.json;
+		};
+		B5F570BD299D160A34D811EA = {
+			isa = PBXFileReference;
+			path = "SafariWebExtension/Info.plist";
+			sourceTree = "<group>";
+			lastKnownFileType = text.plist.xml;
+		};
+		5352B4305EF9188341296B46 = {
+			isa = PBXFileReference;
+			path = "Configuration/Shared.xcconfig";
+			sourceTree = "<group>";
+			lastKnownFileType = text.xcconfig;
+		};
+		8EBD6320A603945D5CFD81FA = {
+			isa = PBXFileReference;
+			path = "Configuration/iOS.xcconfig";
+			sourceTree = "<group>";
+			lastKnownFileType = text.xcconfig;
+		};
+		3E321AC8D49F58BF7DE23631 = {
+			isa = PBXFileReference;
+			path = "Configuration/macOS.xcconfig";
+			sourceTree = "<group>";
+			lastKnownFileType = text.xcconfig;
+		};
+		582681C2EAE02B3F3D399C0C = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = "Packages/DarkModeSafari";
+		};
+		E289BF5BB3D3481D7401676F = {
+			isa = PBXFileReference;
+			path = SafariWebExtension.appex;
+			sourceTree = BUILT_PRODUCTS_DIR;
+			explicitFileType = "wrapper.app-extension";
+			includeInIndex = 0;
+		};
+		70B8B74E0EC3F86EC2502E58 = {
+			isa = PBXBuildFile;
+			fileRef = C3FF4D023CE1223AEBA55BB9;
+		};
+		4C09588EDE34ED4D8B747267 = {
+			isa = PBXSourcesBuildPhase;
+			files = (
+				70B8B74E0EC3F86EC2502E58,
+			);
+			buildActionMask = 2147483647;
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		DAD589836E41A500D168547A = {
+			isa = PBXFrameworksBuildPhase;
+			files = (
+			);
+			buildActionMask = 2147483647;
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		819C7A958AFBF1C8CF1504A0 = {
+			isa = PBXBuildFile;
+			fileRef = 0486E1B36FF6E0190F63ADF3;
+		};
+		2BE337493DF3A4534503BED5 = {
+			isa = PBXResourcesBuildPhase;
+			files = (
+				819C7A958AFBF1C8CF1504A0,
+			);
+			buildActionMask = 2147483647;
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A2D78DBEE65910BF71B80236 = {
+			isa = XCBuildConfiguration;
+			name = Debug;
+			buildSettings = {
+				PRODUCT_NAME = SafariWebExtension;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(APP_BUNDLE_IDENTIFIER).Extension";
+				INFOPLIST_KEY_CFBundleDisplayName = "Dark Mode for Safari";
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				SKIP_INSTALL = YES;
+				INFOPLIST_FILE = "SafariWebExtension/Info.plist";
+			};
+			baseConfigurationReference = 8EBD6320A603945D5CFD81FA;
+		};
+		D5BA3CFDEB6196B15EB4710D = {
+			isa = XCBuildConfiguration;
+			name = Release;
+			buildSettings = {
+				PRODUCT_NAME = SafariWebExtension;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(APP_BUNDLE_IDENTIFIER).Extension";
+				INFOPLIST_KEY_CFBundleDisplayName = "Dark Mode for Safari";
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				SKIP_INSTALL = YES;
+				INFOPLIST_FILE = "SafariWebExtension/Info.plist";
+			};
+			baseConfigurationReference = 8EBD6320A603945D5CFD81FA;
+		};
+		DEABC4DBA977A9A242F578AF = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A2D78DBEE65910BF71B80236,
+				D5BA3CFDEB6196B15EB4710D,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		2DE602CCBF6F5967E54D086B = {
+			isa = PBXNativeTarget;
+			name = "SafariWebExtension-iOS";
+			productName = SafariWebExtension;
+			productReference = E289BF5BB3D3481D7401676F;
+			productType = "com.apple.product-type.app-extension";
+			buildConfigurationList = DEABC4DBA977A9A242F578AF;
+			buildPhases = (
+				4C09588EDE34ED4D8B747267,
+				DAD589836E41A500D168547A,
+				2BE337493DF3A4534503BED5,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			packageProductDependencies = (
+			);
+		};
+		123E93C31995C61813B6E840 = {
+			isa = PBXFileReference;
+			path = DarkModeSafari.app;
+			sourceTree = BUILT_PRODUCTS_DIR;
+			explicitFileType = wrapper.application;
+			includeInIndex = 0;
+		};
+		0E325CF3311E142D1406C9D1 = {
+			isa = XCSwiftPackageProductDependency;
+			productName = AppFeature;
+			package = 582681C2EAE02B3F3D399C0C;
+		};
+		731D514C546CF6E02965D420 = {
+			isa = PBXBuildFile;
+			productRef = 0E325CF3311E142D1406C9D1;
+		};
+		D001DA3E7F5829F99CF5EC97 = {
+			isa = PBXContainerItemProxy;
+			containerPortal = F6F4DA8D93E88A08220E03B7;
+			proxyType = 1;
+			remoteGlobalIDString = 2DE602CCBF6F5967E54D086B;
+			remoteInfo = "SafariWebExtension-iOS";
+		};
+		AAD568C9C9820297E464855F = {
+			isa = PBXTargetDependency;
+			target = 2DE602CCBF6F5967E54D086B;
+			targetProxy = D001DA3E7F5829F99CF5EC97;
+		};
+		D9D33F32569BE0F3AB651E90 = {
+			isa = PBXBuildFile;
+			fileRef = B0D69FA7413CBEEAAB19A897;
+		};
+		3E4D3C71B40077597225C113 = {
+			isa = PBXSourcesBuildPhase;
+			files = (
+				D9D33F32569BE0F3AB651E90,
+			);
+			buildActionMask = 2147483647;
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		04FBF0F368C32E7C580F7944 = {
+			isa = PBXFrameworksBuildPhase;
+			files = (
+				731D514C546CF6E02965D420,
+			);
+			buildActionMask = 2147483647;
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5342403380B8FC352D12DB6E = {
+			isa = PBXResourcesBuildPhase;
+			files = (
+			);
+			buildActionMask = 2147483647;
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		1C5389B53BC14CCBDE6F3E18 = {
+			isa = PBXBuildFile;
+			fileRef = E289BF5BB3D3481D7401676F;
+			settings = {
+				ATTRIBUTES = (
+					RemoveHeadersOnCopy,
+				);
+			};
+		};
+		F72F0D541594E87B92657EA9 = {
+			isa = PBXCopyFilesBuildPhase;
+			files = (
+				1C5389B53BC14CCBDE6F3E18,
+			);
+			buildActionMask = 2147483647;
+			runOnlyForDeploymentPostprocessing = 0;
+			name = "Embed App Extensions";
+			dstPath = "";
+			dstSubfolderSpec = 13;
+		};
+		C065AC023BCFF50EF40B7A4B = {
+			isa = XCBuildConfiguration;
+			name = Debug;
+			buildSettings = {
+				PRODUCT_NAME = DarkModeSafari;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(APP_BUNDLE_IDENTIFIER)";
+				INFOPLIST_KEY_CFBundleDisplayName = "Dark Mode for Safari";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+			};
+			baseConfigurationReference = 8EBD6320A603945D5CFD81FA;
+		};
+		959BFBCA934B22D52B4C73FD = {
+			isa = XCBuildConfiguration;
+			name = Release;
+			buildSettings = {
+				PRODUCT_NAME = DarkModeSafari;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(APP_BUNDLE_IDENTIFIER)";
+				INFOPLIST_KEY_CFBundleDisplayName = "Dark Mode for Safari";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+			};
+			baseConfigurationReference = 8EBD6320A603945D5CFD81FA;
+		};
+		EF820961F5C0B857F029CE78 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C065AC023BCFF50EF40B7A4B,
+				959BFBCA934B22D52B4C73FD,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		3AF090F5FF8673C6B96228AD = {
+			isa = PBXNativeTarget;
+			name = "DarkModeSafari-iOS";
+			productName = DarkModeSafari;
+			productReference = 123E93C31995C61813B6E840;
+			productType = "com.apple.product-type.application";
+			buildConfigurationList = EF820961F5C0B857F029CE78;
+			buildPhases = (
+				3E4D3C71B40077597225C113,
+				04FBF0F368C32E7C580F7944,
+				5342403380B8FC352D12DB6E,
+				F72F0D541594E87B92657EA9,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				AAD568C9C9820297E464855F,
+			);
+			packageProductDependencies = (
+				0E325CF3311E142D1406C9D1,
+			);
+		};
+		61BEE7D4E459E5CDB589C221 = {
+			isa = PBXFileReference;
+			path = SafariWebExtension.appex;
+			sourceTree = BUILT_PRODUCTS_DIR;
+			explicitFileType = "wrapper.app-extension";
+			includeInIndex = 0;
+		};
+		D9B1C4C35A2D1B7C08F0A8B4 = {
+			isa = PBXBuildFile;
+			fileRef = C3FF4D023CE1223AEBA55BB9;
+		};
+		E4B7A03EA25F9F4813ED8B9C = {
+			isa = PBXSourcesBuildPhase;
+			files = (
+				D9B1C4C35A2D1B7C08F0A8B4,
+			);
+			buildActionMask = 2147483647;
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		DFB3011BFB85215DD6CE004B = {
+			isa = PBXFrameworksBuildPhase;
+			files = (
+			);
+			buildActionMask = 2147483647;
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		19C480C193D5523904808576 = {
+			isa = PBXBuildFile;
+			fileRef = 0486E1B36FF6E0190F63ADF3;
+		};
+		DFB5CD8AB76AF591E6178413 = {
+			isa = PBXResourcesBuildPhase;
+			files = (
+				19C480C193D5523904808576,
+			);
+			buildActionMask = 2147483647;
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A8A0A70EDA03F6F716095234 = {
+			isa = XCBuildConfiguration;
+			name = Debug;
+			buildSettings = {
+				PRODUCT_NAME = SafariWebExtension;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(APP_BUNDLE_IDENTIFIER).Extension";
+				INFOPLIST_KEY_CFBundleDisplayName = "Dark Mode for Safari";
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				SKIP_INSTALL = YES;
+				INFOPLIST_FILE = "SafariWebExtension/Info.plist";
+			};
+			baseConfigurationReference = 3E321AC8D49F58BF7DE23631;
+		};
+		F7EE84B95B5172CBF201F7F2 = {
+			isa = XCBuildConfiguration;
+			name = Release;
+			buildSettings = {
+				PRODUCT_NAME = SafariWebExtension;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(APP_BUNDLE_IDENTIFIER).Extension";
+				INFOPLIST_KEY_CFBundleDisplayName = "Dark Mode for Safari";
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				SKIP_INSTALL = YES;
+				INFOPLIST_FILE = "SafariWebExtension/Info.plist";
+			};
+			baseConfigurationReference = 3E321AC8D49F58BF7DE23631;
+		};
+		2581140F706DFBDF74225C39 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A8A0A70EDA03F6F716095234,
+				F7EE84B95B5172CBF201F7F2,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		B28B910E8363DAEE255D7D06 = {
+			isa = PBXNativeTarget;
+			name = "SafariWebExtension-macOS";
+			productName = SafariWebExtension;
+			productReference = 61BEE7D4E459E5CDB589C221;
+			productType = "com.apple.product-type.app-extension";
+			buildConfigurationList = 2581140F706DFBDF74225C39;
+			buildPhases = (
+				E4B7A03EA25F9F4813ED8B9C,
+				DFB3011BFB85215DD6CE004B,
+				DFB5CD8AB76AF591E6178413,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			packageProductDependencies = (
+			);
+		};
+		D02767C43B01E078EFE03AE4 = {
+			isa = PBXFileReference;
+			path = DarkModeSafari.app;
+			sourceTree = BUILT_PRODUCTS_DIR;
+			explicitFileType = wrapper.application;
+			includeInIndex = 0;
+		};
+		52626A905008BDDDC0E156B7 = {
+			isa = XCSwiftPackageProductDependency;
+			productName = AppFeature;
+			package = 582681C2EAE02B3F3D399C0C;
+		};
+		114D64AE0EFE94D98D5553FC = {
+			isa = PBXBuildFile;
+			productRef = 52626A905008BDDDC0E156B7;
+		};
+		0D9DCD570ADFC546C80FDFC9 = {
+			isa = PBXContainerItemProxy;
+			containerPortal = F6F4DA8D93E88A08220E03B7;
+			proxyType = 1;
+			remoteGlobalIDString = B28B910E8363DAEE255D7D06;
+			remoteInfo = "SafariWebExtension-macOS";
+		};
+		47FC962EF5B1D22CC55390EA = {
+			isa = PBXTargetDependency;
+			target = B28B910E8363DAEE255D7D06;
+			targetProxy = 0D9DCD570ADFC546C80FDFC9;
+		};
+		AF5BFA8A9864722EF094F80E = {
+			isa = PBXBuildFile;
+			fileRef = B0D69FA7413CBEEAAB19A897;
+		};
+		DAC8BEC7BA38BFDD4C3CE2E2 = {
+			isa = PBXSourcesBuildPhase;
+			files = (
+				AF5BFA8A9864722EF094F80E,
+			);
+			buildActionMask = 2147483647;
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		3D8433B25A0420011B2B98A6 = {
+			isa = PBXFrameworksBuildPhase;
+			files = (
+				114D64AE0EFE94D98D5553FC,
+			);
+			buildActionMask = 2147483647;
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		98B244610950105291363A65 = {
+			isa = PBXResourcesBuildPhase;
+			files = (
+			);
+			buildActionMask = 2147483647;
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		2DE3CA76966FF04ED1A59D0C = {
+			isa = PBXBuildFile;
+			fileRef = 61BEE7D4E459E5CDB589C221;
+			settings = {
+				ATTRIBUTES = (
+					RemoveHeadersOnCopy,
+				);
+			};
+		};
+		6C8992C5AB3B728608FF4771 = {
+			isa = PBXCopyFilesBuildPhase;
+			files = (
+				2DE3CA76966FF04ED1A59D0C,
+			);
+			buildActionMask = 2147483647;
+			runOnlyForDeploymentPostprocessing = 0;
+			name = "Embed App Extensions";
+			dstPath = "";
+			dstSubfolderSpec = 13;
+		};
+		EB15B370A4CA27CACE11DD05 = {
+			isa = XCBuildConfiguration;
+			name = Debug;
+			buildSettings = {
+				PRODUCT_NAME = DarkModeSafari;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(APP_BUNDLE_IDENTIFIER)";
+				INFOPLIST_KEY_CFBundleDisplayName = "Dark Mode for Safari";
+			};
+			baseConfigurationReference = 3E321AC8D49F58BF7DE23631;
+		};
+		226C90783CE5A711D0412728 = {
+			isa = XCBuildConfiguration;
+			name = Release;
+			buildSettings = {
+				PRODUCT_NAME = DarkModeSafari;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(APP_BUNDLE_IDENTIFIER)";
+				INFOPLIST_KEY_CFBundleDisplayName = "Dark Mode for Safari";
+			};
+			baseConfigurationReference = 3E321AC8D49F58BF7DE23631;
+		};
+		BB2AB94977B5CBF1C3541CFC = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				EB15B370A4CA27CACE11DD05,
+				226C90783CE5A711D0412728,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		09144B0FCEAD2EA1B9FFE46C = {
+			isa = PBXNativeTarget;
+			name = "DarkModeSafari-macOS";
+			productName = DarkModeSafari;
+			productReference = D02767C43B01E078EFE03AE4;
+			productType = "com.apple.product-type.application";
+			buildConfigurationList = BB2AB94977B5CBF1C3541CFC;
+			buildPhases = (
+				DAC8BEC7BA38BFDD4C3CE2E2,
+				3D8433B25A0420011B2B98A6,
+				98B244610950105291363A65,
+				6C8992C5AB3B728608FF4771,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				47FC962EF5B1D22CC55390EA,
+			);
+			packageProductDependencies = (
+				52626A905008BDDDC0E156B7,
+			);
+		};
+		FE0A091FDBFB3E9C31B7A1BD = {
+			isa = PBXGroup;
+			name = Products;
+			children = (
+				E289BF5BB3D3481D7401676F,
+				123E93C31995C61813B6E840,
+				61BEE7D4E459E5CDB589C221,
+				D02767C43B01E078EFE03AE4,
+			);
+			sourceTree = "<group>";
+		};
+		D570001111F2459D7D9B40B4 = {
+			isa = PBXGroup;
+			name = SafariWebExtension;
+			children = (
+				C3FF4D023CE1223AEBA55BB9,
+				0486E1B36FF6E0190F63ADF3,
+				B5F570BD299D160A34D811EA,
+			);
+			sourceTree = "<group>";
+		};
+		754164850F38C1ECDAF6B8ED = {
+			isa = PBXGroup;
+			name = Configuration;
+			children = (
+				5352B4305EF9188341296B46,
+				8EBD6320A603945D5CFD81FA,
+				3E321AC8D49F58BF7DE23631,
+			);
+			sourceTree = "<group>";
+		};
+		DC76E9F0C0006E8F919E0C51 = {
+			isa = PBXGroup;
+			children = (
+				B0D69FA7413CBEEAAB19A897,
+				D570001111F2459D7D9B40B4,
+				754164850F38C1ECDAF6B8ED,
+				FE0A091FDBFB3E9C31B7A1BD,
+			);
+			sourceTree = "<group>";
+		};
+		BFD315016DE16320F7E2120C = {
+			isa = XCBuildConfiguration;
+			name = Debug;
+			buildSettings = {
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				ENABLE_TESTABILITY = YES;
+			};
+		};
+		1D8C0C6B1D22EA8C7669B263 = {
+			isa = XCBuildConfiguration;
+			name = Release;
+			buildSettings = {
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				SWIFT_COMPILATION_MODE = wholemodule;
+			};
+		};
+		5D7731714D3E69D68AA8D7ED = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				BFD315016DE16320F7E2120C,
+				1D8C0C6B1D22EA8C7669B263,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		F6F4DA8D93E88A08220E03B7 = {
+			isa = PBXProject;
+			buildConfigurationList = 5D7731714D3E69D68AA8D7ED;
+			developmentRegion = en;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = DC76E9F0C0006E8F919E0C51;
+			productRefGroup = FE0A091FDBFB3E9C31B7A1BD;
+			packageReferences = (
+				582681C2EAE02B3F3D399C0C,
+			);
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				2DE602CCBF6F5967E54D086B,
+				3AF090F5FF8673C6B96228AD,
+				B28B910E8363DAEE255D7D06,
+				09144B0FCEAD2EA1B9FFE46C,
+			);
+			compatibilityVersion = "Xcode 15.0";
+		};
+	};
+	rootObject = F6F4DA8D93E88A08220E03B7;
+}
