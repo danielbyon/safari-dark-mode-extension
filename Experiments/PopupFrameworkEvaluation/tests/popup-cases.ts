@@ -58,9 +58,22 @@ export function definePopupCases(
     renderPopup(makeFixture());
 
     await waitUntilReady();
+    const preview = screen.getByRole('img', { name: /Adaptive theme/ });
+    expect(preview).toHaveAttribute('data-enabled', 'true');
+    expect(document.querySelector('[data-saved-enabled]')).toHaveTextContent(
+      'On',
+    );
+
     await user.click(
       screen.getByRole('checkbox', { name: 'Enable dark mode' }),
     );
+    await waitFor(() =>
+      expect(preview).toHaveAttribute('data-enabled', 'false'),
+    );
+    expect(document.querySelector('[data-saved-enabled]')).toHaveTextContent(
+      'On',
+    );
+
     await user.selectOptions(
       screen.getByRole('combobox', { name: 'Theme' }),
       'dark',
