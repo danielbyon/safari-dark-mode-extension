@@ -35,11 +35,25 @@ jobs:
           swift build "${args[@]}"
           swift test "${args[@]}" --enable-code-coverage | tee "$q/tests.log"
           grep -F 'AppFeatureTests' "$q/tests.log"
+          grep -F 'PreferencePersistenceTests' "$q/tests.log"
+          grep -F 'testObservedAbsenceCreatesPreferenceAtTheExactCanonicalScope' "$q/tests.log"
+          grep -F 'testStaleDisjointFieldEditCommitsButOverlappingEditIsRejected' "$q/tests.log"
+          grep -F 'testIdenticalRetryReturnsOriginalReceiptAfterTargetDeletion' "$q/tests.log"
+          grep -F 'testMutationRevisionAndReceiptRollbackTogetherAndDigestCoversTheCompleteRequest' "$q/tests.log"
+          grep -F 'testRetirementKeepsStableReferencesAndUnrelatedOverridesWhileResolverUsesReplacement' "$q/tests.log"
+          grep -F 'testSelfCycleAndRacingReplacementAreRejectedWithoutRetargeting' "$q/tests.log"
+          grep -F 'testPinnedUnicode16GraphemeBoundaryAndFullConformanceData' "$q/tests.log"
+          grep -F 'testProductionCatalogAndResolverMatchTheSharedRetirementVector' "$q/tests.log"
           grep -F 'informationStartsCollapsed() passed' "$q/tests.log"
           grep -F 'expandingAndCollapsingInformation() passed' "$q/tests.log"
           report=$(swift test "${args[@]}" --show-codecov-path)
-          jq -e '[.data[].files[] | select(.filename | contains("/Sources/AppFeature/"))
-            | {filename, lines: .summary.lines}] | select(any(.[]; .lines.covered > 0))' "$report"
+          jq -e '[.data[].files[] | select(.filename | contains("/Sources/AppFeature/")) | .summary.lines.covered] | add > 0' "$report"
+          preference_coverage="$q/preference-persistence-coverage.txt"
+          xcrun llvm-cov export --format=lcov \
+            --instr-profile="$q/swiftpm/scratch/out/Products/Debug/codecov/default.profdata" \
+            "$q/swiftpm/scratch/out/Products/Debug/PreferencePersistenceTests.xctest/Contents/MacOS/PreferencePersistenceTests" \
+            | awk '/^SF:.*\/Sources\/PreferencePersistence\/.*\.swift$/ { file=substr($0,4); in_target=1; covered=0; next } in_target && /^DA:/ { split(substr($0,4), fields, ","); if (fields[2] > 0) covered=1; next } in_target && /^end_of_record$/ { if (covered) { print file; count++ } in_target=0 } END { print "covered production Swift files:", count+0; exit count < 8 }' \
+            | tee "$preference_coverage"
           git diff --exit-code -- ':(glob)**/Package.resolved'
 
   application-build:

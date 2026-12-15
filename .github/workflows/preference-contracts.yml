@@ -27,6 +27,8 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm run coverage
+      - name: Verify production preference vectors in the browser resolver
+        run: node --test ../../../Packages/DarkModeSafari/Tests/WebConformance/preference-contracts.test.mjs
       - name: Record the resolver evaluated by Node
         id: digest
         run: echo "sha256=$(sha256sum dist/resolver.js | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"

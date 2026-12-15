@@ -1,0 +1,80 @@
+{
+  "unicodeVersion": "16.0.0",
+  "themeNames": [
+    {
+      "input": "  Café  ",
+      "normalized": "Café",
+      "comparisonKey": "café",
+      "graphemeCount": 8
+    },
+    {
+      "input": "Straße",
+      "normalized": "Straße",
+      "comparisonKey": "strasse",
+      "graphemeCount": 6
+    },
+    {
+      "input": "a᫏b",
+      "normalized": "a᫏b",
+      "comparisonKey": "a᫏b",
+      "graphemeCount": 3
+    }
+  ],
+  "copyName": {
+    "source": "Ocean",
+    "occupied": ["Ocean Copy"],
+    "expected": "Ocean Copy 2"
+  },
+  "mutation": {
+    "operationID": "60000000-0000-4000-8000-000000000007",
+    "baseRevision": 0,
+    "scope": {"kind": "page", "host": "www.example.com", "path": "/docs/%2F"},
+    "expectedIncarnation": null,
+    "edits": {"link": "blue", "brightness": 85},
+    "expectedRevision": 1,
+    "expectedIncarnationAfterCommit": "60000000-0000-4000-8000-000000000007",
+    "expectedDigest": "sha256:aad5103b39c141d78ea59e353e57c7b433c80893f8934ab5fa2c0fa99fc363c3"
+  },
+  "retirement": {
+    "operationIDs": [
+      "60000000-0000-4000-8000-000000000001",
+      "60000000-0000-4000-8000-000000000002",
+      "60000000-0000-4000-8000-000000000003",
+      "60000000-0000-4000-8000-000000000004",
+      "60000000-0000-4000-8000-000000000005",
+      "60000000-0000-4000-8000-000000000006"
+    ],
+    "url": "https://www.example.com/docs/page",
+    "themes": [
+      {"id": "forest", "name": "Forest", "appearance": {"text": "stale"}},
+      {"id": "harbor", "name": "Harbor", "appearance": {"text": "middle"}},
+      {"id": "final", "name": "Final", "appearance": {"text": "linen"}}
+    ],
+    "scope": {"kind": "host", "host": "www.example.com"},
+    "fields": {"theme": "forest", "link": "green", "brightness": 82},
+    "replacementChain": {"forest": "harbor", "harbor": "final"},
+    "fallbackCases": [
+      {"replacements": {"forest": null}, "expectedTheme": "graphite"},
+      {"replacements": {"forest": "missing"}, "expectedTheme": "graphite"},
+      {"replacements": {"forest": "harbor", "harbor": "forest"}, "expectedTheme": "graphite"}
+    ],
+    "expected": {
+      "revision": 6,
+      "savedReference": "forest",
+      "resolvedTheme": "final",
+      "link": "green",
+      "brightness": 82,
+      "text": "linen"
+    },
+    "browserSnapshot": {
+      "revision": 6,
+      "records": [
+        {"scope": {"kind": "host", "host": "www.example.com"}, "fields": {"theme": "forest", "link": "green", "brightness": 82}},
+        {"scope": {"kind": "theme", "themeID": "forest"}, "fields": {"text": "stale"}},
+        {"scope": {"kind": "theme", "themeID": "harbor"}, "fields": {"text": "middle"}},
+        {"scope": {"kind": "theme", "themeID": "final"}, "fields": {"text": "linen"}}
+      ],
+      "replacements": {"forest": "harbor", "harbor": "final"}
+    }
+  }
+}
