@@ -1,13 +1,15 @@
 # Application dependencies
 
-The production package directly depends on Composable Architecture. The other
-packages arrive through SwiftPM. SwiftSyntax supports the build-time macros.
-The table includes the full resolved graph so that changes to the build tools
-are visible alongside runtime libraries.
+`AppFeature` depends directly on Composable Architecture. `PreferencePersistence`
+depends directly on SQLiteData and StructuredQueries. SwiftSyntax supports the
+build-time macros. The table includes the full resolved SwiftPM graph so that
+build tools and transitive dependencies are visible alongside runtime libraries.
 
 | Package at resolved revision | Version | License |
 | --- | --- | --- |
 | [combine-schedulers](https://github.com/pointfreeco/combine-schedulers/tree/114354e8c1667a2edc4993700fb9fa4f90157b56) | 1.2.2 | MIT |
+| [GRDB.swift](https://github.com/groue/GRDB.swift/tree/ba709ef3c4976c5bde0eea7e997d6a7e31ac1c8d) | 7.12.1 | MIT |
+| [sqlite-data](https://github.com/pointfreeco/sqlite-data/tree/e72164ceb92a10b62407624c98e5bc2c47d8c0e1) | 1.13.0 | MIT |
 | [swift-case-paths](https://github.com/pointfreeco/swift-case-paths/tree/8cf1baa777366e5f4bf911a5fb653da5a7b121f2) | 1.11.0 | MIT |
 | [swift-clocks](https://github.com/pointfreeco/swift-clocks/tree/82440fa0a8b1c381a6d1e8e0fc7bbba53ec63204) | 1.1.1 | MIT |
 | [swift-collections](https://github.com/apple/swift-collections/tree/1fafba0208bc3daf47ecd707fc41d2f40c4337e7) | 1.7.7 | Apache 2.0 with Runtime Library Exception |
@@ -20,7 +22,19 @@ are visible alongside runtime libraries.
 | [swift-navigation](https://github.com/pointfreeco/swift-navigation/tree/7e95e5e9ff0a64f6ad8bca59083f8d6ba381b6ff) | 2.11.2 | MIT |
 | [swift-perception](https://github.com/pointfreeco/swift-perception/tree/597afd46249f4a71885b95d26b26cc5b893daf32) | 2.0.12 | MIT |
 | [swift-sharing](https://github.com/pointfreeco/swift-sharing/tree/3552faf8a6c18ce896ec5a72bd8c34755f0f03e0) | 2.10.1 | MIT |
+| [swift-snapshot-testing](https://github.com/pointfreeco/swift-snapshot-testing/tree/1488390b0735e726564b948bf08b384398bdab5c) | 1.19.7 | MIT |
+| [swift-structured-queries](https://github.com/pointfreeco/swift-structured-queries/tree/72d536d5f0319097612bea961e356f4223efd926) | 0.39.2 | MIT |
 | [swift-syntax](https://github.com/swiftlang/swift-syntax/tree/050f1a346fbbac0ca2cfb15a95274f7bd1cf0ccf) | 604.0.0 | Apache 2.0 with Runtime Library Exception |
+
+`PreferencePersistence` is not linked by the current Xcode app or Safari
+extension targets. The app targets link `AppFeature`; the extension targets
+link no Swift package products. SQLiteData and StructuredQueries are direct
+dependencies of `PreferencePersistence`; GRDB.swift is SQLiteData's transitive
+runtime dependency. None is included in the current app or extension bundles.
+Any later-distributed app or extension build that links this service must retain
+these MIT notices.
+swift-snapshot-testing is a dependency of SQLiteData's test-support targets; it
+is test-only and is not part of the app or extension runtime bundle.
 
 Keep the applicable copyright and permission notices with redistributed software. The Apache license includes a runtime exception for compiled code. Retain the license and any required notices when redistributing covered source.
 
@@ -376,6 +390,70 @@ SOFTWARE.
 MIT License
 
 Copyright (c) 2024 Point-Free, Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## 8. sqlite-data, swift-structured-queries
+
+```text
+MIT License
+
+Copyright (c) 2025 Point-Free, Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## 9. GRDB.swift
+
+```text
+Copyright (C) 2015-2025 Gwendal Roué
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+## 10. swift-snapshot-testing
+
+```text
+MIT License
+
+Copyright (c) 2019 Point-Free, Inc.
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
