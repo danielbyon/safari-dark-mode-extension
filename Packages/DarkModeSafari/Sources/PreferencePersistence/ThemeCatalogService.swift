@@ -10,13 +10,16 @@ extension PreferenceStore {
         try database.read { db in
             let revision = try currentRevision(in: db)
             let rows = try PreferenceThemeCatalogRecord.all.fetchAll(db)
-            let displayNames = ThemeName.effectiveDisplayNames(rows.map { (id: $0.themeID, requestedName: $0.requestedName) })
+            let activeRows = rows.filter { !$0.isDeleted }
+            let displayNames = ThemeName.effectiveDisplayNames(
+                activeRows.map { (id: $0.themeID, requestedName: $0.requestedName) }
+            )
             let names = Dictionary(uniqueKeysWithValues: displayNames.map { (Data($0.themeID.utf8), $0.value) })
             let entries = rows.map { row in
                 ThemeCatalogEntry(
                     themeID: row.themeID,
                     requestedName: row.requestedName,
-                    displayName: names[Data(row.themeID.utf8)] ?? ThemeName.legacyDisplayName(for: row.themeID),
+                    displayName: names[Data(row.themeID.utf8)] ?? row.requestedName,
                     isDeleted: row.isDeleted,
                     replacement: replacement(for: row)
                 )
@@ -76,7 +79,10 @@ extension PreferenceStore {
             } else {
                 sourceName = themeID
             }
-            let names = builtInThemes.values + (try PreferenceThemeCatalogRecord.all.fetchAll(db)).map(\.requestedName)
+            let activeNames = try PreferenceThemeCatalogRecord.all.fetchAll(db)
+                .filter { !$0.isDeleted }
+                .map(\.requestedName)
+            let names = builtInThemes.values + activeNames
             return ThemeName.copyName(from: sourceName, occupiedNames: names)
         }
     }

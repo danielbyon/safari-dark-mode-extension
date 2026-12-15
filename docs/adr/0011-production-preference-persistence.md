@@ -16,7 +16,7 @@ Edits affect only named fields. Omitted fields remain unchanged; explicit `null`
 
 Theme retirement records the chosen live replacement or inheritance outcome in the same transaction as retirement, revision, and receipt. Saved theme IDs remain stable. The resolver follows retained replacement records and returns inheritance for missing or cyclic chains; an outstanding edit is rejected when its observed incarnation has retired. Retirement does not rewrite saved references or retarget an edit. Self-replacement, cycles, and replacements that are stale, deleted, or changed after observation are rejected. Unrelated overrides remain intact.
 
-Theme name validation and display-name projection use the study's Unicode 16.0 implementation and data, copied unchanged with their license. The study remains historical evidence; production tests exercise the production Swift service and the browser resolver against shared vectors.
+Theme name validation and display-name projection use the study's Unicode 16.0 implementation and data, copied unchanged with their license. The study remains historical evidence; production tests exercise the production Swift service and the browser resolver against shared vectors. Only active themes participate in display-name collision projection and copy-name occupancy. Retired entries keep their requested names and recorded replacement or inheritance outcomes.
 
 The local schema does not yet define a synchronized table set. Device-local and sync-eligible scopes share local tables in this candidate. No SyncEngine may synchronize these tables until the F2/S1a checkpoint establishes how device-local and transient state stays outside sync and how writes from other processes reach synchronization metadata.
 

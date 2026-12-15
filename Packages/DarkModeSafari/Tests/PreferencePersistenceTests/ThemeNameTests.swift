@@ -50,6 +50,16 @@ final class ThemeNameTests: XCTestCase {
         XCTAssertEqual(ThemeName.copyName(from: "Ocean", occupiedNames: ["Ocean Copy"]), "Ocean Copy 2")
     }
 
+    func testActiveNameCollisionProjectionUsesStableUTF8IDOrdering() {
+        let names = ThemeName.effectiveDisplayNames([
+            (id: "zeta-live", requestedName: "STRASSE"),
+            (id: "alpha-live", requestedName: "Straße"),
+        ])
+
+        XCTAssertEqual(names.first { $0.themeID == "alpha-live" }?.value, "Straße")
+        XCTAssertEqual(names.first { $0.themeID == "zeta-live" }?.value, "STRASSE Copy")
+    }
+
     func testCatalogRejectsCaseFoldCollisionsAndSuggestsUniqueCopy() throws {
         let fixture = try DatabaseFixture()
         defer { try? fixture.remove() }
