@@ -193,6 +193,65 @@ final class PreferenceMutationTests: XCTestCase {
         }
     }
 
+    func testStaleAbsenceCreateRequiresFreshTombstoneObservation() throws {
+        let fixture = try DatabaseFixture()
+        defer { try? fixture.remove() }
+        let store = try fixture.openStore()
+        let page = try PreferenceScope(kind: .page, host: "example.com", path: "/docs/")
+        let absenceObservation = try store.read(page)
+        XCTAssertNil(absenceObservation.incarnation)
+
+        let create = PreferenceOperation(
+            operationID: "00000000-0000-4000-8000-000000000013",
+            baseRevision: absenceObservation.revision,
+            target: PreferenceTarget(scope: page, expected: absenceObservation.incarnation),
+            action: .edit,
+            edits: ["link": .string("blue")]
+        )
+        let created = try store.apply(create)
+        let createdIncarnation = try XCTUnwrap(created.incarnation)
+        let delete = PreferenceOperation(
+            operationID: "00000000-0000-4000-8000-000000000014",
+            baseRevision: created.revision,
+            target: PreferenceTarget(scope: page, expected: createdIncarnation),
+            action: .delete,
+            edits: [:]
+        )
+        _ = try store.apply(delete)
+
+        let tombstoneObservation = try store.read(page)
+        XCTAssertNil(tombstoneObservation.incarnation)
+        XCTAssertEqual(tombstoneObservation.revision, created.revision + 1)
+
+        let staleAbsenceCreate = PreferenceOperation(
+            operationID: "00000000-0000-4000-8000-000000000015",
+            baseRevision: absenceObservation.revision,
+            target: PreferenceTarget(scope: page, expected: absenceObservation.incarnation),
+            action: .edit,
+            edits: ["link": .string("red")]
+        )
+        XCTAssertThrowsError(try store.apply(staleAbsenceCreate)) { error in
+            XCTAssertEqual(error as? PreferenceStoreError, .targetChanged)
+        }
+
+        let unchangedTombstone = try store.read(page)
+        XCTAssertEqual(unchangedTombstone.revision, tombstoneObservation.revision)
+        XCTAssertNil(unchangedTombstone.incarnation)
+        XCTAssertEqual(unchangedTombstone.fields, [:])
+
+        let freshCreate = PreferenceOperation(
+            operationID: "00000000-0000-4000-8000-000000000016",
+            baseRevision: tombstoneObservation.revision,
+            target: PreferenceTarget(scope: page, expected: tombstoneObservation.incarnation),
+            action: .edit,
+            edits: ["link": .string("red")]
+        )
+        let recreated = try store.apply(freshCreate)
+        XCTAssertEqual(recreated.revision, tombstoneObservation.revision + 1)
+        XCTAssertNotEqual(recreated.incarnation, created.incarnation)
+        XCTAssertEqual(recreated.fields, ["link": .string("red")])
+    }
+
     func testOmittedFieldsKeepOverridesAndExplicitNullRemovesOnlyTheNamedOverride() throws {
         let fixture = try DatabaseFixture()
         defer { try? fixture.remove() }

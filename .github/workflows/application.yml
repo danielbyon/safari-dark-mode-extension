@@ -39,6 +39,7 @@ jobs:
           grep -F 'testObservedAbsenceCreatesPreferenceAtTheExactCanonicalScope' "$q/tests.log"
           grep -F 'testStaleDisjointFieldEditCommitsButOverlappingEditIsRejected' "$q/tests.log"
           grep -F 'testIdenticalRetryReturnsOriginalReceiptAfterTargetDeletion' "$q/tests.log"
+          grep -F 'testStaleAbsenceCreateRequiresFreshTombstoneObservation' "$q/tests.log"
           grep -F 'testMutationRevisionAndReceiptRollbackTogetherAndDigestCoversTheCompleteRequest' "$q/tests.log"
           grep -F 'testRetirementKeepsStableReferencesAndUnrelatedOverridesWhileResolverUsesReplacement' "$q/tests.log"
           grep -F 'testSelfCycleAndRacingReplacementAreRejectedWithoutRetargeting' "$q/tests.log"

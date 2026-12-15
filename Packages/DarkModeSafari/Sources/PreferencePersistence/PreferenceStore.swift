@@ -97,12 +97,13 @@ public final class PreferenceStore: @unchecked Sendable {
             } else {
                 liveIncarnation = nil
             }
+            if let current, current.isDeleted, operation.target.expected == nil,
+               operation.baseRevision < current.revision
+            {
+                return try recordFailure(.targetChanged, operationID: operation.operationID, digest: digest, in: db)
+            }
             if !sameUTF8(liveIncarnation, operation.target.expected) {
-                let observedTombstone = current?.isDeleted == true && operation.target.expected == nil &&
-                    operation.baseRevision >= (current?.revision ?? 0)
-                guard observedTombstone else {
-                    return try recordFailure(.targetChanged, operationID: operation.operationID, digest: digest, in: db)
-                }
+                return try recordFailure(.targetChanged, operationID: operation.operationID, digest: digest, in: db)
             }
             if current == nil, operation.target.expected != nil {
                 return try recordFailure(.targetChanged, operationID: operation.operationID, digest: digest, in: db)
