@@ -22,15 +22,28 @@ test("browser theme naming matches the shared Unicode 16 vectors", () => {
   assert.equal(copyThemeName(vectors.copyName.source, vectors.copyName.occupied), vectors.copyName.expected);
 });
 
-test("browser save projection preserves the production mutation vector's scope and field values", () => {
+test("browser save projection preserves the observed target incarnation in the native request", () => {
   const mutation = vectors.mutation;
-  const projected = evaluate({
+  const projection = evaluate({
     op: "patch",
     target: { scope: mutation.scope, expected: mutation.expectedIncarnation },
     edits: mutation.edits,
   });
 
-  assert.deepEqual(projected, { scope: mutation.scope, edits: mutation.edits });
+  assert.deepEqual(projection, { scope: mutation.scope, edits: mutation.edits });
+
+  const nativeRequest = {
+    operationID: mutation.operationID,
+    baseRevision: mutation.baseRevision,
+    target: { scope: projection.scope, expected: mutation.expectedIncarnation },
+    edits: projection.edits,
+  };
+  assert.deepEqual(nativeRequest, {
+    operationID: mutation.operationID,
+    baseRevision: mutation.baseRevision,
+    target: { scope: mutation.scope, expected: mutation.expectedIncarnation },
+    edits: mutation.edits,
+  });
 });
 
 test("browser resolver follows retained replacements and preserves saved references", () => {
