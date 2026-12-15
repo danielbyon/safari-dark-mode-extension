@@ -28,9 +28,11 @@ build tools and transitive dependencies are visible alongside runtime libraries.
 
 `PreferencePersistence` is not linked by the current Xcode app or Safari
 extension targets. The app targets link `AppFeature`; the extension targets
-link no Swift package products. SQLiteData, StructuredQueries, and GRDB.swift
-are therefore absent from the current app and extension bundles. Retain their
-MIT notices if a future host distributes a build that links this service.
+link no Swift package products. SQLiteData and StructuredQueries are direct
+dependencies of `PreferencePersistence`; GRDB.swift is SQLiteData's transitive
+runtime dependency. None is included in the current app or extension bundles.
+Any later-distributed app or extension build that links this service must retain
+these MIT notices.
 swift-snapshot-testing is a dependency of SQLiteData's test-support targets; it
 is test-only and is not part of the app or extension runtime bundle.
 
