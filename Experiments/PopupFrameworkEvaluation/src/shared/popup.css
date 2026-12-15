@@ -3,29 +3,76 @@
 }
 
 body {
-  inline-size: 18rem;
+  inline-size: 19rem;
   margin: 1rem;
 }
 
-.popup {
+.popup,
+.controls,
+.control,
+.preview,
+.saved-summary,
+.saved-values {
   display: grid;
-  gap: 0.75rem;
-}
-
-.controls {
-  display: grid;
-  gap: 0.75rem;
-}
-
-.control {
-  display: grid;
-  gap: 0.25rem;
+  gap: 0.65rem;
 }
 
 .toggle {
   display: inline-flex;
   align-items: center;
   gap: 0.5rem;
+}
+
+.preview-sample {
+  display: block;
+  inline-size: 100%;
+  border: 1px solid currentColor;
+  border-radius: 0.35rem;
+}
+
+.preview-background {
+  fill: #fff;
+}
+
+.preview-copy {
+  fill: #202124;
+}
+
+.preview-sample[data-theme="dark"] .preview-background {
+  fill: #202124;
+}
+
+.preview-sample[data-theme="dark"] .preview-copy {
+  fill: #f4f4f4;
+}
+
+@media (prefers-color-scheme: dark) {
+  .preview-sample[data-theme="adaptive"] .preview-background {
+    fill: #202124;
+  }
+
+  .preview-sample[data-theme="adaptive"] .preview-copy {
+    fill: #f4f4f4;
+  }
+}
+
+.preview-sample[data-enabled="false"] {
+  opacity: 0.55;
+}
+
+.saved-values {
+  margin: 0;
+  padding: 0;
+}
+
+.saved-values > div {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0.5rem;
+}
+
+.saved-values dd {
+  margin: 0;
 }
 
 [role="status"],

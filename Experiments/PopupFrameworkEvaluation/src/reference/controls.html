@@ -1,7 +1,12 @@
-<main class="popup" aria-labelledby="title">
+<main
+  class="popup"
+  aria-labelledby="title"
+  data-evaluation-ready="false"
+  data-evaluation-ready-at-ms=""
+>
   <h1 id="title">Dark Mode Preferences</h1>
   <p id="description">
-    Choose how the extension handles site appearance.
+    Adjust a sample appearance and choose where to save it.
   </p>
   <form class="controls" aria-describedby="description">
     <div class="control">
@@ -11,17 +16,116 @@
       </label>
     </div>
     <div class="control">
-      <label for="appearance">Site appearance</label>
-      <select id="appearance" name="appearance" disabled>
-        <option value="system" selected>Follow Safari</option>
+      <label for="theme">Theme</label>
+      <select id="theme" name="theme" disabled>
+        <option value="adaptive" selected>Adaptive</option>
         <option value="light">Light</option>
         <option value="dark">Dark</option>
       </select>
     </div>
+    <div class="control">
+      <label for="scope">Save scope</label>
+      <select id="scope" name="scope" disabled>
+        <option value="website" selected>This website</option>
+        <option value="default">Default</option>
+      </select>
+    </div>
+    <div class="control">
+      <label for="brightness">Brightness</label>
+      <input
+        id="brightness"
+        name="brightness"
+        type="range"
+          min="25"
+        max="100"
+        step="5"
+        value="75"
+        disabled
+        aria-describedby="brightness-value"
+      />
+      <output id="brightness-value" for="brightness">75%</output>
+    </div>
+    <div class="control">
+      <label for="link-color">Link color</label>
+      <input
+        id="link-color"
+        name="linkColor"
+        type="color"
+        value="#2458a6"
+        disabled
+      />
+    </div>
     <button type="submit" disabled>Save preferences</button>
   </form>
-  <p id="status" role="status" aria-live="polite" aria-atomic="true">
+  <p
+    id="status"
+    role="status"
+    aria-label="Preference status"
+    aria-live="polite"
+    aria-atomic="true"
+  >
     Loading preferences…
   </p>
   <p id="error" role="alert" hidden></p>
+  <section class="preview" aria-labelledby="preview-title">
+    <h2 id="preview-title">Live preview</h2>
+    <p data-preview-scope>Preview scope: This website</p>
+    <svg
+      id="preview-sample"
+      class="preview-sample"
+      viewBox="0 0 320 120"
+      role="img"
+      aria-label="Sample page preview: Adaptive theme, 75% brightness, This website."
+      data-theme="adaptive"
+      data-brightness="75"
+      data-enabled="true"
+    >
+      <defs>
+        <filter id="preview-brightness">
+          <feComponentTransfer>
+            <feFuncR type="linear" slope="0.75"></feFuncR>
+            <feFuncG type="linear" slope="0.75"></feFuncG>
+            <feFuncB type="linear" slope="0.75"></feFuncB>
+          </feComponentTransfer>
+        </filter>
+      </defs>
+      <g filter="url(#preview-brightness)">
+        <rect class="preview-background" width="320" height="120"></rect>
+        <text class="preview-copy" x="16" y="38">Sample page</text>
+        <text class="preview-copy" x="16" y="68">Readable text sample</text>
+        <text
+          class="preview-link"
+          data-preview-link="true"
+          fill="#2458a6"
+          x="16"
+          y="98"
+        >Sample link</text>
+      </g>
+    </svg>
+  </section>
+  <section class="saved-summary" aria-labelledby="saved-title">
+    <h2 id="saved-title">Saved values</h2>
+    <dl class="saved-values" data-saved-values>
+      <div>
+        <dt>Enabled</dt>
+        <dd data-saved-enabled>On</dd>
+      </div>
+      <div>
+        <dt>Theme</dt>
+        <dd data-saved-theme>Adaptive</dd>
+      </div>
+      <div>
+        <dt>Scope</dt>
+        <dd data-saved-scope>This website</dd>
+      </div>
+      <div>
+        <dt>Brightness</dt>
+        <dd data-saved-brightness>75%</dd>
+      </div>
+      <div>
+        <dt>Link color</dt>
+        <dd data-saved-link-color>#2458a6</dd>
+      </div>
+    </dl>
+  </section>
 </main>

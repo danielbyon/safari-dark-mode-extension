@@ -1,42 +1,48 @@
 # Popup framework evaluation
 
-This isolated experiment compares React, Preact, and Svelte for a Safari toolbar popup. Each framework renders the same native checkbox, select, and button, uses the same asynchronous fixture, and has its own component-testing-library suite. A plain HTML page supplies a labeled browser-control baseline outside the three-framework comparison.
+This experiment compares React, Preact, and Svelte in isolated Safari toolbar popups. A plain HTML popup provides an unreset reference control set. Each page uses the same fixture, labels, control order, layout, preview, and asynchronous states.
 
-The evaluation does not choose a framework until the candidates and reference have been observed in an actual macOS Safari toolbar popup. Native Safari appearance and behavior are a required selection gate.
+Native macOS Safari appearance and behavior are required selection evidence. No framework can be selected until all four popups have been observed in a real Safari toolbar popup.
 
 ## Scope
 
-All source, manifests, evidence, and build output belong to this directory. The manifests have no permissions, background worker, native messaging, or production identifiers. The fixtures keep state in memory and do not call the production extension, Swift persistence, or Xcode project.
+The experiment uses a synthetic in-memory preference fixture. It offers Adaptive, Light, and Dark themes; This website and Default save scopes; a 25 to 100 brightness slider; and a link-color input. Changes update the sample preview immediately. A successful mock save updates the visible saved-values summary. These values describe only the comparison fixture. They do not establish production preference ranges, persistence, scope inheritance, or product behavior.
 
-The shared stylesheet controls only layout and declares support for light and dark color schemes. It does not replace control appearance, set an accent color, remove focus indicators, or use the CSS customizable-select treatment. The HTML reference has no reset stylesheet.
+All source, extension manifests, build scripts, tests, and evidence belong here. The manifests request no permissions and define no background worker, messaging, production identifier, or connection to production Swift persistence. Generated browser and Xcode build output stays ignored under `dist/` and `host/generated/`.
 
-## Local commands
+## Local checks
 
-Run these commands from this directory with Node 26 or later:
+Use Node 26 or later:
 
-~~~sh
+```sh
 npm ci
 npm run check
-~~~
+```
 
-The build writes separate, temporary Safari extension folders to dist/react, dist/preact, dist/svelte, and dist/reference. Each folder contains its own manifest and popup page. Build output is ignored by Git.
+The check runs type diagnostics, lint, the four matched component suites, and four independent builds. Each suite runs the same eight user-visible cases. DOM tests check semantics, async states, preview and saved values, save-status updates, and document-order focus. They do not establish Safari control styling, Safari keyboard behavior, screen-reader output, offline behavior, or deployment-floor runtime support.
 
-The fixture URL parameters are load=ready, load=pending, load=error, save=success, save=error, and delay=slow. The automated suites cover pending and failed loads, successful and failed saves, native control semantics, and document-order keyboard focus. DOM tests do not establish Safari styling, Safari keyboard behavior, screen-reader behavior, or platform minimums.
+## Safari host build
 
-To build a Safari host manifest for a particular fixture, run the manifest writer after the build. For example:
+On a Mac with Xcode command-line tools, build four separate local Safari host projects and ad-hoc signed apps:
 
-~~~sh
-node scripts/write-host-manifest.mjs react --load=pending --save=error --delay=slow
-~~~
+```sh
+npm run build:safari-hosts
+```
 
-Repeat with preact, svelte, and reference to keep the state matched. This changes only the generated manifest under dist.
+The script packages each built extension with `safari-web-extension-packager`, then runs `xcodebuild` with `Sign to Run Locally`, no development team, and no provisioning profile. Each run has a unique folder under `host/generated/runs/`. `current-run.txt` points to the latest run after all four apps and extension signatures verify. A failed run leaves the previous completed run current; earlier generated outputs stay in place. This verifies local packaging, build, and signature integrity. It does not load or run an extension in Safari.
 
-## Safari host route
+Apple's documented local extension route may require Safari's shared Developer setting, “Allow unsigned extensions.” Safari Profiles separate extension activation and website data, while some Safari settings remain shared. The setting and a dedicated profile were not inspected in the UI during this task. No route was used to bypass that limitation. See [host observations](evidence/host-observation.md).
 
-Apple documents temporary loading of a web-extension folder through Safari Settings, Developer, Add Temporary Extension. It avoids an Xcode project, but Safari may require an unsigned-extension prompt or an existing developer setting. Use the route only if it works without changing Safari or macOS settings and without production signing or provisioning. If the required host path is unavailable under those constraints, stop the Safari lane and record the missing evidence.
+## Safari measurements
 
-This session verified that Safari 27.2 is installed. It could not bind to a Safari window, so no extension was loaded and no popup appearance, interaction, focus, or accessibility result is claimed. See evidence/host-observation.md.
+The toolbar popup, theme/accent appearance, native focus behavior, accessibility tree, and actual offline/CSP startup remain unqualified. If an approved isolated Safari session becomes available, follow the fixed 20-open sequence and record each popup's `data-evaluation-ready-at-ms` value in `evidence/startup-times-template.csv`. Copy the template to `evidence/startup-times.csv`, fill in the values from Safari Web Inspector, then run:
 
-## Results and selection
+```sh
+npm run summarize:startups -- evidence/startup-times.csv
+```
 
-The implementation and dependency lock are task-owned. The required review, local results, and current evidence limits are recorded in docs/decision.md and evidence/. The build target and static dependency inventory are separate from runtime evidence for iOS 17, iPadOS 17, macOS 14, and Safari 27.2.
+The summarizer checks the order and five samples per candidate, then reports median, minimum, maximum, and range. These measurements are page-load-to-controls-ready values from `performance.now()`, not end-to-end timings from opening the toolbar button.
+
+## Decision and evidence
+
+The current decision is no selection. See [the decision record](docs/decision.md), [local qualification](evidence/local-qualification.md), and [the static platform-floor inventory](evidence/dependency-floor.md). Safari 27.2 installation on this Mac does not prove the oldest supported Safari or OS runtime.

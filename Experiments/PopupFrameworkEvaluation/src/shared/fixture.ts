@@ -1,10 +1,14 @@
-export type Appearance = 'system' | 'light' | 'dark';
+export type Theme = 'adaptive' | 'light' | 'dark';
+export type SaveScope = 'website' | 'default';
 export type LoadOutcome = 'ready' | 'error' | 'pending';
 export type SaveOutcome = 'success' | 'error';
 
 export type Preferences = {
   enabled: boolean;
-  appearance: Appearance;
+  theme: Theme;
+  scope: SaveScope;
+  brightness: number;
+  linkColor: string;
 };
 
 export type PopupFixture = {
@@ -15,8 +19,23 @@ export type PopupFixture = {
 
 export const defaultPreferences: Preferences = {
   enabled: true,
-  appearance: 'system',
+  theme: 'adaptive',
+  scope: 'website',
+  brightness: 75,
+  linkColor: '#2458a6',
 };
+
+export function themeLabel(theme: Theme): string {
+  return theme === 'adaptive'
+    ? 'Adaptive'
+    : theme === 'light'
+      ? 'Light'
+      : 'Dark';
+}
+
+export function scopeLabel(scope: SaveScope): string {
+  return scope === 'website' ? 'This website' : 'Default';
+}
 
 export function readFixture(search: string): PopupFixture {
   const parameters = new URLSearchParams(search);
@@ -49,13 +68,14 @@ export async function loadPreferences(
 export async function savePreferences(
   fixture: PopupFixture,
   preferences: Preferences,
-): Promise<void> {
-  void preferences;
+): Promise<Preferences> {
   await wait(fixture.delayMs);
 
   if (fixture.save === 'error') {
     throw new Error('Preference fixture save failed.');
   }
+
+  return { ...preferences };
 }
 
 function wait(delayMs: number): Promise<void> {
