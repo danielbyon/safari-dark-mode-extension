@@ -1,0 +1,27 @@
+<main class="popup" aria-labelledby="title">
+  <h1 id="title">Dark Mode Preferences</h1>
+  <p id="description">
+    Choose how the extension handles site appearance.
+  </p>
+  <form class="controls" aria-describedby="description">
+    <div class="control">
+      <label class="toggle" for="enabled">
+        <input id="enabled" name="enabled" type="checkbox" checked disabled />
+        Enable dark mode
+      </label>
+    </div>
+    <div class="control">
+      <label for="appearance">Site appearance</label>
+      <select id="appearance" name="appearance" disabled>
+        <option value="system" selected>Follow Safari</option>
+        <option value="light">Light</option>
+        <option value="dark">Dark</option>
+      </select>
+    </div>
+    <button type="submit" disabled>Save preferences</button>
+  </form>
+  <p id="status" role="status" aria-live="polite" aria-atomic="true">
+    Loading preferences…
+  </p>
+  <p id="error" role="alert" hidden></p>
+</main>

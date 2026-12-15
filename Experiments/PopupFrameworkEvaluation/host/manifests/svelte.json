@@ -1,0 +1,9 @@
+{
+  "manifest_version": 3,
+  "name": "Popup Framework Evaluation - Svelte",
+  "version": "1.0.0",
+  "action": {
+    "default_title": "Popup Framework Evaluation - Svelte",
+    "default_popup": "index.html"
+  }
+}

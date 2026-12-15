@@ -1,0 +1,34 @@
+:root {
+  color-scheme: light dark;
+}
+
+body {
+  inline-size: 18rem;
+  margin: 1rem;
+}
+
+.popup {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.controls {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.control {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+[role="status"],
+[role="alert"] {
+  margin: 0;
+}
