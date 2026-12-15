@@ -31,6 +31,7 @@ public final class PreferenceStore: @unchecked Sendable {
             guard let record = foundRecord else {
                 return PreferenceSnapshot(revision: revision, scope: scope, incarnation: nil, fields: [:])
             }
+
             if record.isDeleted {
                 return PreferenceSnapshot(revision: revision, scope: scope, incarnation: nil, fields: [:])
             }
@@ -42,6 +43,7 @@ public final class PreferenceStore: @unchecked Sendable {
             guard let incarnation = record.incarnation else {
                 return PreferenceSnapshot(revision: revision, scope: scope, incarnation: nil, fields: [:])
             }
+
             let fields = try readFields(scopeID: identity.id, incarnation: incarnation, in: db)
             return PreferenceSnapshot(
                 revision: revision,
@@ -58,145 +60,225 @@ public final class PreferenceStore: @unchecked Sendable {
         let requestData = try canonicalJSON(operation)
         let digest = sha256(requestData)
         let identity = try scopeStorageID(operation.target.scope)
-        let result = try database.write { db -> Result<PreferenceSnapshot, PreferenceStoreError> in
-            let foundReceipt = try PreferenceMutationReceiptRecord.where { $0.id.eq(operation.operationID) }
-                .fetchOne(db)
-            if let receipt = foundReceipt {
-                guard receipt.operationKind == "preference" else { throw PreferenceStoreError.operationIDReused }
-                guard receipt.requestDigest.utf8.elementsEqual(digest.utf8) else {
-                    throw PreferenceStoreError.operationIDReused
-                }
-                if let resultJSON = receipt.resultJSON,
-                   let snapshot = try? JSONDecoder().decode(PreferenceSnapshot.self, from: Data(resultJSON.utf8))
-                {
-                    return .success(snapshot)
-                }
-                if let errorJSON = receipt.errorJSON,
-                   let failure = try? JSONDecoder().decode(StoredPreferenceFailure.self, from: Data(errorJSON.utf8))
-                {
-                    return .failure(failure.error)
-                }
-                throw PreferenceStoreError.invalidOperation
-            }
-
-            let revision = try currentRevision(in: db)
-            if operation.baseRevision > revision {
-                return try recordFailure(.futureRevision, operationID: operation.operationID, digest: digest, in: db)
-            }
-
-            let current = try PreferenceScopeRecord.where { $0.id.eq(identity.id) }.fetchOne(db)
-            if let current, !current.isDeleted,
-               !(current.scopeJSON?.utf8.elementsEqual(identity.json.utf8) ?? false)
-            {
-                return try recordFailure(.invalidScope, operationID: operation.operationID, digest: digest, in: db)
-            }
-
-            let liveIncarnation: String?
-            if let current, !current.isDeleted {
-                liveIncarnation = current.incarnation
-            } else {
-                liveIncarnation = nil
-            }
-            if let current, current.isDeleted, operation.target.expected == nil,
-               operation.baseRevision < current.revision
-            {
-                return try recordFailure(.targetChanged, operationID: operation.operationID, digest: digest, in: db)
-            }
-            if !sameUTF8(liveIncarnation, operation.target.expected) {
-                return try recordFailure(.targetChanged, operationID: operation.operationID, digest: digest, in: db)
-            }
-            if current == nil, operation.target.expected != nil {
-                return try recordFailure(.targetChanged, operationID: operation.operationID, digest: digest, in: db)
-            }
-            if current?.isDeleted == true, operation.target.expected != nil {
-                return try recordFailure(.targetChanged, operationID: operation.operationID, digest: digest, in: db)
-            }
-            if current == nil, operation.target.expected == nil, operation.target.scope.kind == .theme {
-                return try recordFailure(.invalidOperation, operationID: operation.operationID, digest: digest, in: db)
-            }
-            if current?.isDeleted == true, operation.target.scope.kind == .theme {
-                return try recordFailure(.themeRetired, operationID: operation.operationID, digest: digest, in: db)
-            }
-
-            let currentIncarnation = liveIncarnation
-            let fieldRows = try currentIncarnation.map {
-                try readFieldRows(scopeID: identity.id, incarnation: $0, in: db)
-            } ?? []
-            let staleNames: [String]
-            if operation.action == .delete {
-                staleNames = fieldRows.filter { $0.revision > operation.baseRevision }.map(\.name).sorted()
-            } else {
-                let editedNames = Set(operation.edits.keys)
-                staleNames = fieldRows
-                    .filter { editedNames.contains($0.name) && $0.revision > operation.baseRevision }
-                    .map(\.name)
-                    .sorted()
-            }
-            guard staleNames.isEmpty else {
-                return try recordFailure(.staleFields(staleNames), operationID: operation.operationID, digest: digest, in: db)
-            }
-            guard revision < maximumJSONInteger else {
-                return try recordFailure(.invalidOperation, operationID: operation.operationID, digest: digest, in: db)
-            }
-
-            let nextRevision = revision + 1
-            let incarnation = currentIncarnation ?? operation.operationID
-            let isDeleted = operation.action == .delete
-            try upsertScope(
-                id: identity.id,
-                scopeJSON: isDeleted ? nil : identity.json,
-                kind: operation.target.scope.kind.rawValue,
-                incarnation: incarnation,
-                revision: nextRevision,
-                isDeleted: isDeleted,
-                in: db
-            )
-            if isDeleted {
-                try clearFieldValues(scopeID: identity.id, incarnation: incarnation, in: db)
-            }
-
-            if operation.action == .edit {
-                for (name, value) in operation.edits {
-                    let encodedValue = value == .null ? nil : String(decoding: try canonicalJSON(value), as: UTF8.self)
-                    try upsertField(
-                        id: fieldStorageID(scopeID: identity.id, incarnation: incarnation, name: name),
-                        scopeID: identity.id,
-                        incarnation: incarnation,
-                        name: name,
-                        valueJSON: encodedValue,
-                        revision: nextRevision,
-                        in: db
-                    )
-                }
-            }
-            try setRevision(nextRevision, in: db)
-
-            let fields = isDeleted ? [:] : try readFields(scopeID: identity.id, incarnation: incarnation, in: db)
-            let snapshot = PreferenceSnapshot(
-                operationID: operation.operationID,
-                revision: nextRevision,
-                scope: operation.target.scope,
-                incarnation: isDeleted ? nil : incarnation,
-                fields: fields
-            )
-            try recordSuccess(snapshot, operationID: operation.operationID, digest: digest, in: db)
-            return .success(snapshot)
+        let result = try database.write { db in
+            try applyWithinTransaction(operation, digest: digest, identity: identity, in: db)
         }
         return try result.get()
     }
 
+    private func applyWithinTransaction(
+        _ operation: PreferenceOperation,
+        digest: String,
+        identity: (id: String, json: String),
+        in db: Database
+    ) throws -> Result<PreferenceSnapshot, PreferenceStoreError> {
+        if let replay = try replayPreferenceOperation(operation, digest: digest, in: db) {
+            return replay
+        }
+
+        let revision = try currentRevision(in: db)
+        guard operation.baseRevision <= revision else {
+            return try recordFailure(.futureRevision, operationID: operation.operationID, digest: digest, in: db)
+        }
+
+        let current = try PreferenceScopeRecord.where { $0.id.eq(identity.id) }.fetchOne(db)
+        if let error = scopeError(for: current, identity: identity) {
+            return try recordFailure(error, operationID: operation.operationID, digest: digest, in: db)
+        }
+
+        let liveIncarnation = current.flatMap { $0.isDeleted ? nil : $0.incarnation }
+        if let error = targetError(for: current, liveIncarnation: liveIncarnation, operation: operation) {
+            return try recordFailure(error, operationID: operation.operationID, digest: digest, in: db)
+        }
+
+        let staleNames = try staleFieldNames(
+            for: operation,
+            scopeID: identity.id,
+            incarnation: liveIncarnation,
+            in: db
+        )
+        guard staleNames.isEmpty else {
+            return try recordFailure(
+                .staleFields(staleNames),
+                operationID: operation.operationID,
+                digest: digest,
+                in: db
+            )
+        }
+        guard revision < maximumJSONInteger else {
+            return try recordFailure(.invalidOperation, operationID: operation.operationID, digest: digest, in: db)
+        }
+
+        return try commitPreferenceOperation(
+            operation,
+            digest: digest,
+            identity: identity,
+            currentIncarnation: liveIncarnation,
+            revision: revision,
+            in: db
+        )
+    }
+
+    private func replayPreferenceOperation(
+        _ operation: PreferenceOperation,
+        digest: String,
+        in db: Database
+    ) throws -> Result<PreferenceSnapshot, PreferenceStoreError>? {
+        guard let receipt = try PreferenceMutationReceiptRecord.where({ $0.id.eq(operation.operationID) })
+            .fetchOne(db)
+        else {
+            return nil
+        }
+        guard receipt.operationKind == "preference",
+              receipt.requestDigest.utf8.elementsEqual(digest.utf8)
+        else {
+            throw PreferenceStoreError.operationIDReused
+        }
+
+        if let resultJSON = receipt.resultJSON,
+           let snapshot = try? JSONDecoder().decode(PreferenceSnapshot.self, from: Data(resultJSON.utf8)) {
+            return .success(snapshot)
+        }
+        if let errorJSON = receipt.errorJSON,
+           let failure = try? JSONDecoder().decode(StoredPreferenceFailure.self, from: Data(errorJSON.utf8)) {
+            return .failure(failure.error)
+        }
+        throw PreferenceStoreError.invalidOperation
+    }
+
+    private func scopeError(
+        for current: PreferenceScopeRecord?,
+        identity: (id: String, json: String)
+    ) -> PreferenceStoreError? {
+        guard let current, !current.isDeleted else {
+            return nil
+        }
+        guard current.scopeJSON?.utf8.elementsEqual(identity.json.utf8) ?? false else {
+            return .invalidScope
+        }
+
+        return nil
+    }
+
+    private func targetError(
+        for current: PreferenceScopeRecord?,
+        liveIncarnation: String?,
+        operation: PreferenceOperation
+    ) -> PreferenceStoreError? {
+        if let current, current.isDeleted {
+            if operation.target.expected == nil, operation.baseRevision < current.revision {
+                return .targetChanged
+            }
+            if operation.target.expected != nil {
+                return .targetChanged
+            }
+            if operation.target.scope.kind == .theme {
+                return .themeRetired
+            }
+        }
+        if current == nil {
+            if operation.target.expected != nil {
+                return .targetChanged
+            }
+            if operation.target.scope.kind == .theme {
+                return .invalidOperation
+            }
+        }
+        guard sameUTF8(liveIncarnation, operation.target.expected) else {
+            return .targetChanged
+        }
+
+        return nil
+    }
+
+    private func staleFieldNames(
+        for operation: PreferenceOperation,
+        scopeID: String,
+        incarnation: String?,
+        in db: Database
+    ) throws -> [String] {
+        let fieldRows = try incarnation.map { try readFieldRows(scopeID: scopeID, incarnation: $0, in: db) } ?? []
+        if operation.action == .delete {
+            return fieldRows.filter { $0.revision > operation.baseRevision }.map(\.name).sorted()
+        }
+        let editedNames = Set(operation.edits.keys)
+        return fieldRows
+            .filter { editedNames.contains($0.name) && $0.revision > operation.baseRevision }
+            .map(\.name)
+            .sorted()
+    }
+
+    private func commitPreferenceOperation(
+        _ operation: PreferenceOperation,
+        digest: String,
+        identity: (id: String, json: String),
+        currentIncarnation: String?,
+        revision: Int,
+        in db: Database
+    ) throws -> Result<PreferenceSnapshot, PreferenceStoreError> {
+        let nextRevision = revision + 1
+        let incarnation = currentIncarnation ?? operation.operationID
+        let isDeleted = operation.action == .delete
+        try upsertScope(
+            id: identity.id,
+            scopeJSON: isDeleted ? nil : identity.json,
+            kind: operation.target.scope.kind.rawValue,
+            incarnation: incarnation,
+            revision: nextRevision,
+            isDeleted: isDeleted,
+            in: db
+        )
+        if isDeleted {
+            try clearFieldValues(scopeID: identity.id, incarnation: incarnation, in: db)
+        }
+
+        if operation.action == .edit {
+            for (name, value) in operation.edits {
+                let encodedValue = try value == .null ? nil : String(decoding: canonicalJSON(value), as: UTF8.self)
+                try upsertField(
+                    id: fieldStorageID(scopeID: identity.id, incarnation: incarnation, name: name),
+                    scopeID: identity.id,
+                    incarnation: incarnation,
+                    name: name,
+                    valueJSON: encodedValue,
+                    revision: nextRevision,
+                    in: db
+                )
+            }
+        }
+        try setRevision(nextRevision, in: db)
+
+        let fields = isDeleted ? [:] : try readFields(scopeID: identity.id, incarnation: incarnation, in: db)
+        let snapshot = PreferenceSnapshot(
+            revision: nextRevision,
+            scope: operation.target.scope,
+            incarnation: isDeleted ? nil : incarnation,
+            fields: fields,
+            operationID: operation.operationID
+        )
+        try recordSuccess(snapshot, operationID: operation.operationID, digest: digest, in: db)
+        return .success(snapshot)
+    }
+
     private func validate(_ operation: PreferenceOperation) throws {
-        guard operation.version == 1 else { throw PreferenceStoreError.unsupportedVersion(operation.version) }
+        guard operation.version == 1 else {
+            throw PreferenceStoreError.unsupportedVersion(operation.version)
+        }
         guard (0 ... maximumJSONInteger).contains(operation.baseRevision),
               UUID(uuidString: operation.operationID) != nil
         else {
             throw PreferenceStoreError.invalidOperation
         }
+
         let kind = operation.target.scope.kind
         if kind == .global || kind == .device {
-            guard operation.target.expected == kind.rawValue else { throw PreferenceStoreError.invalidOperation }
+            guard operation.target.expected == kind.rawValue else {
+                throw PreferenceStoreError.invalidOperation
+            }
         } else if let expected = operation.target.expected {
-            guard UUID(uuidString: expected) != nil else { throw PreferenceStoreError.invalidOperation }
+            guard UUID(uuidString: expected) != nil else {
+                throw PreferenceStoreError.invalidOperation
+            }
         }
 
         switch operation.action {
@@ -206,6 +288,7 @@ public final class PreferenceStore: @unchecked Sendable {
             else {
                 throw PreferenceStoreError.invalidOperation
             }
+
         case .delete:
             guard operation.edits.isEmpty, operation.target.expected != nil,
                   kind != .global, kind != .device, kind != .theme
@@ -219,26 +302,49 @@ public final class PreferenceStore: @unchecked Sendable {
         let site = kind == .domain || kind == .host || kind == .section || kind == .page
         let owned: Bool
         switch field {
-        case "paused": owned = kind == .device
-        case "activation": owned = kind == .device || site
-        case "useMyTheme": owned = site
-        case "theme": owned = kind == .global || site
-        case "mode", "text", "link", "background", "brightness", "contrast", "saturation", "warmth", "imageDimming":
+        case "paused":
+            owned = kind == .device
+        case "activation":
+            owned = kind == .device || site
+        case "useMyTheme":
+            owned = site
+        case "theme":
+            owned = kind == .global || site
+        case "mode",
+             "text",
+             "link",
+             "background",
+             "brightness",
+             "contrast",
+             "saturation",
+             "warmth",
+             "imageDimming":
             owned = kind != .device
         default:
             return false
         }
-        guard owned, value != .null else { return owned }
+        guard owned, value != .null else {
+            return owned
+        }
+
         return switch (field, value) {
-        case ("paused", .bool), ("useMyTheme", .bool): true
+        case ("paused", .bool),
+             ("useMyTheme", .bool):
+            true
         case let ("activation", .string(mode)):
             ["on", "off", "follow-system"].contains(mode) || (kind == .device && mode == "schedule")
-        case let ("mode", .string(mode)): mode == "adaptive" || mode == "palette"
-        case let ("theme", .string(identifier)): PreferenceScope.isThemeID(identifier)
-        case let ("text", .string(text)), let ("link", .string(text)), let ("background", .string(text)):
+        case let ("mode", .string(mode)):
+            mode == "adaptive" || mode == "palette"
+        case let ("theme", .string(identifier)):
+            PreferenceScope.isThemeID(identifier)
+        case let ("text", .string(text)),
+             let ("link", .string(text)),
+             let ("background", .string(text)):
             hasContentAfterECMAScriptTrim(text)
-        case let ("brightness", .number(number)), let ("contrast", .number(number)),
-             let ("saturation", .number(number)), let ("warmth", .number(number)),
+        case let ("brightness", .number(number)),
+             let ("contrast", .number(number)),
+             let ("saturation", .number(number)),
+             let ("warmth", .number(number)),
              let ("imageDimming", .number(number)):
             number.isFinite
         default:
@@ -250,22 +356,30 @@ public final class PreferenceStore: @unchecked Sendable {
         guard let row = try PreferenceStoreRevisionRecord.find(1).fetchOne(db), row.revision >= 0 else {
             throw PreferenceStoreError.invalidOperation
         }
+
         return row.revision
     }
 
-    func readFieldRows(scopeID: String, incarnation: String, in db: Database) throws -> [PreferenceFieldRevisionRecord] {
+    func readFieldRows(
+        scopeID: String,
+        incarnation: String,
+        in db: Database
+    ) throws -> [PreferenceFieldRevisionRecord] {
         try PreferenceFieldRevisionRecord.where { $0.scopeID.eq(scopeID) && $0.incarnation.eq(incarnation) }
             .fetchAll(db)
     }
 
     func readFields(scopeID: String, incarnation: String, in db: Database) throws -> [String: PreferenceValue] {
         try readFieldRows(scopeID: scopeID, incarnation: incarnation, in: db).reduce(into: [:]) { fields, row in
-            guard let valueJSON = row.valueJSON else { return }
+            guard let valueJSON = row.valueJSON else {
+                return
+            }
             guard let value = try? JSONDecoder().decode(PreferenceValue.self, from: Data(valueJSON.utf8)),
                   value != .null
             else {
                 throw PreferenceStoreError.invalidOperation
             }
+
             fields[row.name] = value
         }
     }
@@ -319,7 +433,11 @@ public final class PreferenceStore: @unchecked Sendable {
 
     func clearFieldValues(scopeID: String, incarnation: String, in db: Database) throws {
         try #sql(
-            "UPDATE preference_field_revisions SET value_json = NULL WHERE scope_id = \(bind: scopeID) AND incarnation = \(bind: incarnation)"
+            """
+            UPDATE preference_field_revisions
+            SET value_json = NULL
+            WHERE scope_id = \(bind: scopeID) AND incarnation = \(bind: incarnation)
+            """
         ).execute(db)
     }
 
@@ -327,11 +445,11 @@ public final class PreferenceStore: @unchecked Sendable {
         _ error: PreferenceStoreError,
         operationID: String,
         digest: String,
-        operationKind: String = "preference",
-        in db: Database
+        in db: Database,
+        operationKind: String = "preference"
     ) throws -> Result<Value, PreferenceStoreError> {
         let failure = StoredPreferenceFailure(error)
-        let errorJSON = String(decoding: try canonicalJSON(failure), as: UTF8.self)
+        let errorJSON = try String(decoding: canonicalJSON(failure), as: UTF8.self)
         try #sql(
             """
             INSERT INTO preference_mutation_receipts (id, operation_kind, request_digest, result_json, error_json)
@@ -345,10 +463,10 @@ public final class PreferenceStore: @unchecked Sendable {
         _ receipt: Value,
         operationID: String,
         digest: String,
-        operationKind: String = "preference",
-        in db: Database
+        in db: Database,
+        operationKind: String = "preference"
     ) throws {
-        let resultJSON = String(decoding: try canonicalJSON(receipt), as: UTF8.self)
+        let resultJSON = try String(decoding: canonicalJSON(receipt), as: UTF8.self)
         try #sql(
             """
             INSERT INTO preference_mutation_receipts (id, operation_kind, request_digest, result_json, error_json)
@@ -364,38 +482,79 @@ struct StoredPreferenceFailure: Codable {
 
     init(_ error: PreferenceStoreError) {
         switch error {
-        case .futureRevision: code = "futureRevision"; fields = []
-        case .targetChanged: code = "targetChanged"; fields = []
-        case let .staleFields(names): code = "staleFields"; fields = names
-        case .invalidScope: code = "invalidScope"; fields = []
-        case .invalidOperation: code = "invalidOperation"; fields = []
-        case let .unsupportedVersion(version): code = "unsupportedVersion:\(version)"; fields = []
-        case .operationIDReused: code = "operationIDReused"; fields = []
-        case .duplicateThemeName: code = "duplicateThemeName"; fields = []
-        case .themeNotFound: code = "themeNotFound"; fields = []
-        case .themeRetired: code = "themeRetired"; fields = []
-        case .themeChanged: code = "themeChanged"; fields = []
-        case .invalidThemeName: code = "invalidThemeName"; fields = []
-        case .invalidReplacement: code = "invalidReplacement"; fields = []
-        case .replacementCycle: code = "replacementCycle"; fields = []
+        case .futureRevision:
+            code = "futureRevision"
+            fields = []
+        case .targetChanged:
+            code = "targetChanged"
+            fields = []
+        case let .staleFields(names):
+            code = "staleFields"
+            fields = names
+        case .invalidScope:
+            code = "invalidScope"
+            fields = []
+        case .invalidOperation:
+            code = "invalidOperation"
+            fields = []
+        case let .unsupportedVersion(version):
+            code = "unsupportedVersion:\(version)"
+            fields = []
+        case .operationIDReused:
+            code = "operationIDReused"
+            fields = []
+        case .duplicateThemeName:
+            code = "duplicateThemeName"
+            fields = []
+        case .themeNotFound:
+            code = "themeNotFound"
+            fields = []
+        case .themeRetired:
+            code = "themeRetired"
+            fields = []
+        case .themeChanged:
+            code = "themeChanged"
+            fields = []
+        case .invalidThemeName:
+            code = "invalidThemeName"
+            fields = []
+        case .invalidReplacement:
+            code = "invalidReplacement"
+            fields = []
+        case .replacementCycle:
+            code = "replacementCycle"
+            fields = []
         }
     }
 
     var error: PreferenceStoreError {
         switch code {
-        case "futureRevision": .futureRevision
-        case "targetChanged": .targetChanged
-        case "staleFields": .staleFields(fields)
-        case "invalidScope": .invalidScope
-        case "operationIDReused": .operationIDReused
-        case "duplicateThemeName": .duplicateThemeName
-        case "themeNotFound": .themeNotFound
-        case "themeRetired": .themeRetired
-        case "themeChanged": .themeChanged
-        case "invalidThemeName": .invalidThemeName
-        case "invalidReplacement": .invalidReplacement
-        case "replacementCycle": .replacementCycle
-        default: .invalidOperation
+        case "futureRevision":
+            .futureRevision
+        case "targetChanged":
+            .targetChanged
+        case "staleFields":
+            .staleFields(fields)
+        case "invalidScope":
+            .invalidScope
+        case "operationIDReused":
+            .operationIDReused
+        case "duplicateThemeName":
+            .duplicateThemeName
+        case "themeNotFound":
+            .themeNotFound
+        case "themeRetired":
+            .themeRetired
+        case "themeChanged":
+            .themeChanged
+        case "invalidThemeName":
+            .invalidThemeName
+        case "invalidReplacement":
+            .invalidReplacement
+        case "replacementCycle":
+            .replacementCycle
+        default:
+            .invalidOperation
         }
     }
 }

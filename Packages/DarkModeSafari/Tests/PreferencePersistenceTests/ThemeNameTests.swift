@@ -15,7 +15,9 @@ final class ThemeNameTests: XCTestCase {
         for (lineNumber, rawLine) in fixture.split(separator: "\n").enumerated() {
             let content = rawLine.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first ?? ""
             let tokens = content.split(whereSeparator: \.isWhitespace)
-            guard !tokens.isEmpty else { continue }
+            guard !tokens.isEmpty else {
+                continue
+            }
 
             var expectedClusters: [String] = []
             var current: [Unicode.Scalar] = []
@@ -27,7 +29,7 @@ final class ThemeNameTests: XCTestCase {
                     }
                 } else if token != "×" {
                     let codePoint = try XCTUnwrap(UInt32(token, radix: 16))
-                    current.append(try XCTUnwrap(Unicode.Scalar(codePoint)))
+                    try current.append(XCTUnwrap(Unicode.Scalar(codePoint)))
                 }
             }
             if !current.isEmpty {
@@ -85,8 +87,8 @@ final class ThemeNameTests: XCTestCase {
     }
 }
 
-private extension String {
-    func repeating(_ count: Int) -> String {
+extension String {
+    fileprivate func repeating(_ count: Int) -> String {
         String(repeating: self, count: count)
     }
 }

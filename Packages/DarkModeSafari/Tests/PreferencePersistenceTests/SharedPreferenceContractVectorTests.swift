@@ -130,7 +130,7 @@ final class SharedPreferenceContractVectorTests: XCTestCase {
         let secondReplacement = try XCTUnwrap(vectors.retirement.replacementChain[secondTheme.id])
         _ = try store.apply(ThemeCatalogOperation(
             operationID: operationID(),
-            baseRevision: try store.read(.global).revision,
+            baseRevision: store.read(.global).revision,
             themeID: secondTheme.id,
             expectedIncarnation: secondState.incarnation,
             action: .delete(replacement: .replace(with: secondReplacement))
@@ -141,7 +141,10 @@ final class SharedPreferenceContractVectorTests: XCTestCase {
         XCTAssertEqual(actual.fields["theme"], .string(vectors.retirement.expected.savedReference))
         XCTAssertEqual(actual.fields["link"], .string(vectors.retirement.expected.link))
         XCTAssertEqual(actual.fields["brightness"], .number(vectors.retirement.expected.brightness))
-        XCTAssertEqual(try store.resolveThemeReference(vectors.retirement.expected.savedReference), vectors.retirement.expected.resolvedTheme)
+        XCTAssertEqual(
+            try store.resolveThemeReference(vectors.retirement.expected.savedReference),
+            vectors.retirement.expected.resolvedTheme
+        )
         XCTAssertEqual(try store.readThemeCatalog().revision, vectors.retirement.expected.revision)
 
         for fallback in vectors.retirement.fallbackCases {
@@ -192,12 +195,16 @@ final class SharedPreferenceContractVectorTests: XCTestCase {
         XCTAssertEqual(result.incarnation, vectors.mutation.expectedIncarnationAfterCommit)
         XCTAssertEqual(result.fields, vectors.mutation.edits)
         XCTAssertEqual(digest, vectors.mutation.expectedDigest)
-        XCTAssertEqual(identity.json, String(decoding: try canonicalJSON(vectors.mutation.scope), as: UTF8.self))
+        XCTAssertEqual(identity.json, try String(decoding: canonicalJSON(vectors.mutation.scope), as: UTF8.self))
     }
 
     private func loadVectors() throws -> SharedContractVectors {
         let url = try XCTUnwrap(
-            Bundle.module.url(forResource: "preference-contract-vectors", withExtension: "json", subdirectory: "Fixtures")
+            Bundle.module.url(
+                forResource: "preference-contract-vectors",
+                withExtension: "json",
+                subdirectory: "Fixtures"
+            )
         )
         return try JSONDecoder().decode(SharedContractVectors.self, from: Data(contentsOf: url))
     }

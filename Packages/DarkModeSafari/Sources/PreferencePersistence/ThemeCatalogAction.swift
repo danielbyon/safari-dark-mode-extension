@@ -24,6 +24,7 @@ public enum ThemeCatalogReplacement: Equatable, Sendable, Codable {
                     debugDescription: "Inheritance has no replacement theme"
                 )
             }
+
             self = .inherit
         default:
             throw DecodingError.dataCorruptedError(
@@ -60,7 +61,11 @@ public enum ThemeCatalogAction: Equatable, Sendable, Codable {
     case delete(replacement: ThemeCatalogReplacement)
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
-        case kind, name, appearance, sourceThemeID, replacement
+        case kind
+        case name
+        case appearance
+        case sourceThemeID
+        case replacement
     }
 
     /// Decodes an action and rejects fields that do not belong to its kind.
@@ -69,10 +74,14 @@ public enum ThemeCatalogAction: Equatable, Sendable, Codable {
         let kind = try values.decode(String.self, forKey: .kind)
         let members: Set<String>
         switch kind {
-        case "create": members = ["kind", "name", "appearance"]
-        case "duplicate": members = ["kind", "sourceThemeID", "name"]
-        case "rename": members = ["kind", "name"]
-        case "delete": members = ["kind", "replacement"]
+        case "create":
+            members = ["kind", "name", "appearance"]
+        case "duplicate":
+            members = ["kind", "sourceThemeID", "name"]
+        case "rename":
+            members = ["kind", "name"]
+        case "delete":
+            members = ["kind", "replacement"]
         default:
             throw DecodingError.dataCorruptedError(
                 forKey: .kind,
@@ -92,9 +101,15 @@ public enum ThemeCatalogAction: Equatable, Sendable, Codable {
                 sourceThemeID: values.decode(String.self, forKey: .sourceThemeID),
                 name: values.decode(String.self, forKey: .name)
             )
-        case "rename": self = try .rename(name: values.decode(String.self, forKey: .name))
-        case "delete": self = try .delete(replacement: values.decode(ThemeCatalogReplacement.self, forKey: .replacement))
-        default: preconditionFailure("The action kind was checked above")
+        case "rename":
+            self = try .rename(name: values.decode(String.self, forKey: .name))
+        case "delete":
+            self = try .delete(replacement: values.decode(
+                ThemeCatalogReplacement.self,
+                forKey: .replacement
+            ))
+        default:
+            preconditionFailure("The action kind was checked above")
         }
     }
 
@@ -153,7 +168,12 @@ public struct ThemeCatalogOperation: Equatable, Sendable, Codable {
     }
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
-        case version, operationID, baseRevision, themeID, expectedIncarnation, action
+        case version
+        case operationID
+        case baseRevision
+        case themeID
+        case expectedIncarnation
+        case action
     }
 
     /// Decodes the complete catalog request.

@@ -8,7 +8,8 @@ struct DatabaseFixture {
     let databaseURL: URL
 
     init() throws {
-        directory = FileManager.default.temporaryDirectory
+        directory = FileManager.default
+            .temporaryDirectory
             .appendingPathComponent("PreferencePersistence-\(UUID().uuidString)", isDirectory: true)
         databaseURL = directory.appendingPathComponent("preferences.sqlite")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -145,14 +146,14 @@ final class PreferenceMutationTests: XCTestCase {
 
         let identity = try scopeStorageID(page)
         let retainedPayload = try store.database.read { db in
-            (
-                try #sql(
+            try (
+                #sql(
                     "SELECT count(*) FROM preference_scopes WHERE id = \(bind: identity.id) AND scope_json IS NOT NULL",
                     as: Int.self
                 ).fetchOne(db),
-                try #sql(
+                #sql(
                     "SELECT count(*) FROM preference_field_revisions WHERE scope_id = \(bind: identity.id) " +
-                "AND incarnation = \(bind: originalIncarnation) AND value_json IS NOT NULL",
+                        "AND incarnation = \(bind: originalIncarnation) AND value_json IS NOT NULL",
                     as: Int.self
                 ).fetchOne(db)
             )
@@ -317,12 +318,12 @@ final class PreferenceMutationTests: XCTestCase {
         XCTAssertNil(try store.read(page).incarnation)
         XCTAssertEqual(try store.read(page).revision, 0)
         let (revision, receiptCount, scopeCount) = try store.database.read { db in
-            (
-                try #sql("SELECT revision FROM preference_store_revisions WHERE id = 1", as: Int.self)
+            try (
+                #sql("SELECT revision FROM preference_store_revisions WHERE id = 1", as: Int.self)
                     .fetchOne(db),
-                try #sql("SELECT count(*) FROM preference_mutation_receipts", as: Int.self)
+                #sql("SELECT count(*) FROM preference_mutation_receipts", as: Int.self)
                     .fetchOne(db),
-                try #sql(
+                #sql(
                     "SELECT count(*) FROM preference_scopes WHERE scope_json LIKE '%example.com%'",
                     as: Int.self
                 ).fetchOne(db)
@@ -346,15 +347,15 @@ final class PreferenceMutationTests: XCTestCase {
     }
 }
 
-private extension PreferenceSnapshot {
-    var asReadSnapshot: PreferenceSnapshot {
+extension PreferenceSnapshot {
+    fileprivate var asReadSnapshot: PreferenceSnapshot {
         PreferenceSnapshot(
-            version: version,
-            operationID: nil,
             revision: revision,
             scope: scope,
             incarnation: incarnation,
-            fields: fields
+            fields: fields,
+            version: version,
+            operationID: nil
         )
     }
 }

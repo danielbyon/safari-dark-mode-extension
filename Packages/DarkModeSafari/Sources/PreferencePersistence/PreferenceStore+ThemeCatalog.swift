@@ -23,14 +23,18 @@ extension PreferenceStore {
                     isDeleted: row.isDeleted,
                     replacement: replacement(for: row)
                 )
-            }.sorted { $0.themeID.utf8.lexicographicallyPrecedes($1.themeID.utf8) }
+            }
+            .sorted { $0.themeID.utf8.lexicographicallyPrecedes($1.themeID.utf8) }
             return ThemeCatalogSnapshot(revision: revision, themes: entries)
         }
     }
 
     /// Resolves a saved ID through retirement records without rewriting the saved reference.
     public func resolveThemeReference(_ themeID: String) throws -> String? {
-        guard PreferenceScope.isThemeID(themeID) else { return nil }
+        guard PreferenceScope.isThemeID(themeID) else {
+            return nil
+        }
+
         return try database.read { db in
             var currentID = themeID
             var visited = Set<Data>()
@@ -39,13 +43,16 @@ extension PreferenceStore {
                     return currentID
                 }
                 let identity = Data(currentID.utf8)
-                guard visited.insert(identity).inserted else { return nil }
+                guard visited.insert(identity).inserted else {
+                    return nil
+                }
                 guard let row = try PreferenceThemeCatalogRecord
                     .where({ $0.id.eq(themeStorageID(currentID)) })
                     .fetchOne(db), row.themeID.utf8.elementsEqual(currentID.utf8)
                 else {
                     return nil
                 }
+
                 if !row.isDeleted {
                     let scope = try PreferenceScope(kind: .theme, themeID: currentID)
                     let scopeID = try scopeStorageID(scope)
@@ -56,10 +63,16 @@ extension PreferenceStore {
                     else {
                         return nil
                     }
+
                     return currentID
                 }
-                if row.inheritsTheme { return nil }
-                guard let replacementID = row.replacementID else { return nil }
+                if row.inheritsTheme {
+                    return nil
+                }
+                guard let replacementID = row.replacementID else {
+                    return nil
+                }
+
                 currentID = replacementID
             }
         }
@@ -73,13 +86,13 @@ extension PreferenceStore {
                 sourceName = builtInName
             } else if let row = try PreferenceThemeCatalogRecord
                 .where({ $0.id.eq(themeStorageID(themeID)) })
-                .fetchOne(db), row.themeID.utf8.elementsEqual(themeID.utf8)
-            {
+                .fetchOne(db), row.themeID.utf8.elementsEqual(themeID.utf8) {
                 sourceName = row.requestedName
             } else {
                 sourceName = themeID
             }
-            let activeNames = try PreferenceThemeCatalogRecord.all.fetchAll(db)
+            let activeNames = try PreferenceThemeCatalogRecord.all
+                .fetchAll(db)
                 .filter { !$0.isDeleted }
                 .map(\.requestedName)
             let names = builtInThemes.values + activeNames
@@ -93,7 +106,10 @@ func themeStorageID(_ themeID: String) -> String {
 }
 
 func builtInAppearance(_ themeID: String) -> [String: PreferenceValue] {
-    guard themeID.utf8.elementsEqual("ocean".utf8) else { return [:] }
+    guard themeID.utf8.elementsEqual("ocean".utf8) else {
+        return [:]
+    }
+
     return [
         "mode": .string("palette"),
         "background": .string("#102030"),
@@ -103,7 +119,12 @@ func builtInAppearance(_ themeID: String) -> [String: PreferenceValue] {
 }
 
 private func replacement(for row: PreferenceThemeCatalogRecord) -> ThemeCatalogReplacement? {
-    guard row.isDeleted else { return nil }
-    if row.inheritsTheme { return .inherit }
+    guard row.isDeleted else {
+        return nil
+    }
+
+    if row.inheritsTheme {
+        return .inherit
+    }
     return row.replacementID.map(ThemeCatalogReplacement.replace(with:))
 }

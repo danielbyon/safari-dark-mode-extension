@@ -1,5 +1,5 @@
-import Darwin
 import CryptoKit
+import Darwin
 import Foundation
 
 /// A JSON primitive stored as one explicit preference override.
@@ -31,10 +31,14 @@ public enum PreferenceValue: Equatable, Sendable, Codable {
     public func encode(to encoder: any Encoder) throws {
         var value = encoder.singleValueContainer()
         switch self {
-        case let .string(string): try value.encode(string)
-        case let .number(number): try value.encode(number)
-        case let .bool(boolean): try value.encode(boolean)
-        case .null: try value.encodeNil()
+        case let .string(string):
+            try value.encode(string)
+        case let .number(number):
+            try value.encode(number)
+        case let .bool(boolean):
+            try value.encode(boolean)
+        case .null:
+            try value.encodeNil()
         }
     }
 }
@@ -105,9 +109,9 @@ public struct PreferenceScope: Equatable, Hashable, Sendable, Codable {
             psl == nil ? nil : "psl",
             themeID == nil ? nil : "themeID",
         ].compactMap { $0 }),
-        host.map(Self.isCanonicalHost) ?? true,
-        path.map(Self.isSerializedPath) ?? true,
-        themeID.map(Self.isThemeID) ?? true
+            host.map(Self.isCanonicalHost) ?? true,
+            path.map(Self.isSerializedPath) ?? true,
+            themeID.map(Self.isThemeID) ?? true
         else {
             throw PreferenceStoreError.invalidScope
         }
@@ -123,22 +127,27 @@ public struct PreferenceScope: Equatable, Hashable, Sendable, Codable {
     }
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
-        case kind, host, path, psl, themeID
+        case kind
+        case host
+        case path
+        case psl
+        case themeID
     }
 
     /// Decodes a scope while rejecting missing and extra components.
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        let kind = try values.decode(Kind.self, forKey: .kind)
+        let decodedKind = try values.decode(Kind.self, forKey: .kind)
         let keys = try decoder.container(keyedBy: WireKey.self).allKeys
-        guard Set(keys.map(\.stringValue)) == Self.members(of: kind) else {
+        guard Set(keys.map(\.stringValue)) == Self.members(of: decodedKind) else {
             throw DecodingError.dataCorrupted(.init(
                 codingPath: decoder.codingPath,
                 debugDescription: "Unexpected or missing preference scope member"
             ))
         }
+
         try self.init(
-            kind: kind,
+            kind: decodedKind,
             host: values.decodeIfPresent(String.self, forKey: .host),
             path: values.decodeIfPresent(String.self, forKey: .path),
             psl: values.decodeIfPresent(String.self, forKey: .psl),
@@ -177,11 +186,18 @@ public struct PreferenceScope: Equatable, Hashable, Sendable, Codable {
 
     private static func members(of kind: Kind) -> Set<String> {
         switch kind {
-        case .global, .device: ["kind"]
-        case .theme: ["kind", "themeID"]
-        case .domain: ["kind", "host", "psl"]
-        case .host: ["kind", "host"]
-        case .section, .page: ["kind", "host", "path"]
+        case .global,
+             .device:
+            ["kind"]
+        case .theme:
+            ["kind", "themeID"]
+        case .domain:
+            ["kind", "host", "psl"]
+        case .host:
+            ["kind", "host"]
+        case .section,
+             .page:
+            ["kind", "host", "path"]
         }
     }
 
@@ -189,11 +205,15 @@ public struct PreferenceScope: Equatable, Hashable, Sendable, Codable {
         if host.hasPrefix("["), host.hasSuffix("]") {
             let literal = String(host.dropFirst().dropLast())
             var address = in6_addr()
-            guard inet_pton(AF_INET6, literal, &address) == 1 else { return false }
+            guard inet_pton(AF_INET6, literal, &address) == 1 else {
+                return false
+            }
+
             var buffer = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
             guard inet_ntop(AF_INET6, &address, &buffer, socklen_t(buffer.count)) != nil else {
                 return false
             }
+
             var spelling = String(decoding: buffer.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
             if spelling.contains("."), let colon = spelling.lastIndex(of: ":") {
                 let lastGroups = withUnsafeBytes(of: address) { bytes in
@@ -215,9 +235,13 @@ public struct PreferenceScope: Equatable, Hashable, Sendable, Codable {
         else {
             return false
         }
+
         if last.allSatisfy(\.isNumber) || (last.hasPrefix("0x") && last.dropFirst(2).allSatisfy(\.isHexDigit)) {
             return labels.count == 4 && labels.allSatisfy { label in
-                guard let value = UInt8(label) else { return false }
+                guard let value = UInt8(label) else {
+                    return false
+                }
+
                 return String(value) == label
             }
         }
@@ -225,15 +249,23 @@ public struct PreferenceScope: Equatable, Hashable, Sendable, Codable {
     }
 
     private static func isSerializedPath(_ path: String) -> Bool {
-        guard path.hasPrefix("/") else { return false }
+        guard path.hasPrefix("/") else {
+            return false
+        }
+
         let forbidden = Set("\"#<>?\\{}\u{60}".utf8)
         var bytes = path.utf8.makeIterator()
         while let byte = bytes.next() {
-            guard (33 ... 126).contains(byte), !forbidden.contains(byte) else { return false }
+            guard (33 ... 126).contains(byte), !forbidden.contains(byte) else {
+                return false
+            }
+
             if byte == 37 {
                 guard let high = bytes.next(), let low = bytes.next(), high < 128, low < 128,
                       Character(UnicodeScalar(high)).isHexDigit, Character(UnicodeScalar(low)).isHexDigit
-                else { return false }
+                else {
+                    return false
+                }
             }
         }
         return path.split(separator: "/").allSatisfy { segment in
@@ -305,7 +337,14 @@ public struct PreferenceOperation: Equatable, Sendable, Codable {
         action: PreferenceAction,
         edits: [String: PreferenceValue]
     ) {
-        self.init(version: 1, operationID: operationID, baseRevision: baseRevision, target: target, action: action, edits: edits)
+        self.init(
+            version: 1,
+            operationID: operationID,
+            baseRevision: baseRevision,
+            target: target,
+            action: action,
+            edits: edits
+        )
     }
 
     /// Creates an operation with an explicit version for validation.
@@ -326,7 +365,12 @@ public struct PreferenceOperation: Equatable, Sendable, Codable {
     }
 
     private enum CodingKeys: String, CodingKey, CaseIterable {
-        case version, operationID, baseRevision, target, action, edits
+        case version
+        case operationID
+        case baseRevision
+        case target
+        case action
+        case edits
     }
 
     /// Decodes the complete operation envelope and rejects missing or unfamiliar members.
@@ -370,12 +414,12 @@ public struct PreferenceSnapshot: Equatable, Sendable, Codable {
 
     /// Creates a snapshot returned by a read or mutation.
     public init(
-        version: Int = 1,
-        operationID: String? = nil,
         revision: Int,
         scope: PreferenceScope,
         incarnation: String?,
-        fields: [String: PreferenceValue]
+        fields: [String: PreferenceValue],
+        version: Int = 1,
+        operationID: String? = nil
     ) {
         self.version = version
         self.operationID = operationID
@@ -433,9 +477,17 @@ public enum PreferenceStoreError: Error, Equatable, Sendable {
 
 private struct WireKey: CodingKey {
     let stringValue: String
-    var intValue: Int? { nil }
-    init?(stringValue: String) { self.stringValue = stringValue }
-    init?(intValue: Int) { return nil }
+    var intValue: Int? {
+        nil
+    }
+
+    init?(stringValue: String) {
+        self.stringValue = stringValue
+    }
+
+    init?(intValue _: Int) {
+        return nil
+    }
 }
 
 func requireMembers(_ expected: Set<String>, in decoder: any Decoder) throws {
@@ -461,17 +513,25 @@ func sha256(_ data: Data) -> String {
 
 func sameUTF8(_ lhs: String?, _ rhs: String?) -> Bool {
     switch (lhs, rhs) {
-    case (nil, nil): true
-    case let (.some(lhs), .some(rhs)): lhs.utf8.elementsEqual(rhs.utf8)
-    default: false
+    case (nil, nil):
+        true
+    case let (.some(lhs), .some(rhs)):
+        lhs.utf8.elementsEqual(rhs.utf8)
+    default:
+        false
     }
 }
 
 func hasContentAfterECMAScriptTrim(_ text: String) -> Bool {
     text.unicodeScalars.contains { scalar in
         switch scalar {
-        case "\t" ... "\r", "\u{2028}", "\u{2029}", "\u{FEFF}": false
-        default: scalar.properties.generalCategory != .spaceSeparator
+        case "\t" ... "\r",
+             "\u{2028}",
+             "\u{2029}",
+             "\u{FEFF}":
+            false
+        default:
+            scalar.properties.generalCategory != .spaceSeparator
         }
     }
 }

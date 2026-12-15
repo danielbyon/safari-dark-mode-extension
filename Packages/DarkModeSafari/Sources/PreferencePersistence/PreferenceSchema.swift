@@ -147,7 +147,8 @@ enum PreferenceSchema {
                         revision: 0,
                         isDeleted: false
                     )
-                }.execute(db)
+                }
+                .execute(db)
             }
         }
         try migrator.migrate(database)

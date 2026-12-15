@@ -51,7 +51,10 @@ final class ThemeCatalogTests: XCTestCase {
             XCTAssertEqual(error as? PreferenceStoreError, .operationIDReused)
         }
         XCTAssertEqual(try store.read(.global).revision, original.revision)
-        XCTAssertEqual(try store.read(PreferenceScope(kind: .theme, themeID: "forest")).fields, ["link": .string("green")])
+        XCTAssertEqual(
+            try store.read(PreferenceScope(kind: .theme, themeID: "forest")).fields,
+            ["link": .string("green")]
+        )
     }
 
     func testRetirementKeepsStableReferencesAndUnrelatedOverridesWhileResolverUsesReplacement() throws {
@@ -329,7 +332,10 @@ final class ThemeCatalogTests: XCTestCase {
         let retiredEntry = try XCTUnwrap(catalog.themes.first { $0.themeID == retiredID })
         let liveEntry = try XCTUnwrap(catalog.themes.first { $0.themeID == liveID })
         let copyRetiredEntry = try XCTUnwrap(catalog.themes.first { $0.themeID == copyRetiredID })
-        XCTAssertEqual(ThemeName.comparisonKey(retiredEntry.requestedName), ThemeName.comparisonKey(liveEntry.requestedName))
+        XCTAssertEqual(
+            ThemeName.comparisonKey(retiredEntry.requestedName),
+            ThemeName.comparisonKey(liveEntry.requestedName)
+        )
         XCTAssertLessThan(retiredID, liveID)
         XCTAssertTrue(retiredEntry.isDeleted)
         XCTAssertEqual(retiredEntry.displayName, "Straße")

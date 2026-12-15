@@ -15,7 +15,7 @@ extension PreferenceStore {
     /// Applies one catalog operation in the same transaction as its appearance and receipt changes.
     public func apply(_ operation: ThemeCatalogOperation) throws -> ThemeCatalogReceipt {
         try validate(operation)
-        let digest = sha256(try canonicalJSON(operation))
+        let digest = try sha256(canonicalJSON(operation))
         let target = try PreferenceScope(kind: .theme, themeID: operation.themeID)
         let identity = try scopeStorageID(target)
         let outcome = try database.write { db -> Result<ThemeCatalogReceipt, PreferenceStoreError> in
@@ -27,14 +27,13 @@ extension PreferenceStore {
                 else {
                     throw PreferenceStoreError.operationIDReused
                 }
+
                 if let resultJSON = receipt.resultJSON,
-                   let stored = try? JSONDecoder().decode(ThemeCatalogReceipt.self, from: Data(resultJSON.utf8))
-                {
+                   let stored = try? JSONDecoder().decode(ThemeCatalogReceipt.self, from: Data(resultJSON.utf8)) {
                     return .success(stored)
                 }
                 if let errorJSON = receipt.errorJSON,
-                   let failure = try? JSONDecoder().decode(StoredPreferenceFailure.self, from: Data(errorJSON.utf8))
-                {
+                   let failure = try? JSONDecoder().decode(StoredPreferenceFailure.self, from: Data(errorJSON.utf8)) {
                     return .failure(failure.error)
                 }
                 throw PreferenceStoreError.invalidOperation
@@ -46,8 +45,8 @@ extension PreferenceStore {
                     .futureRevision,
                     operationID: operation.operationID,
                     digest: digest,
-                    operationKind: "catalog",
-                    in: db
+                    in: db,
+                    operationKind: "catalog"
                 )
             }
             guard revision < maximumJSONInteger else {
@@ -55,8 +54,8 @@ extension PreferenceStore {
                     .invalidOperation,
                     operationID: operation.operationID,
                     digest: digest,
-                    operationKind: "catalog",
-                    in: db
+                    in: db,
+                    operationKind: "catalog"
                 )
             }
 
@@ -67,20 +66,19 @@ extension PreferenceStore {
                     .invalidScope,
                     operationID: operation.operationID,
                     digest: digest,
-                    operationKind: "catalog",
-                    in: db
+                    in: db,
+                    operationKind: "catalog"
                 )
             }
             let scopeRecord = try PreferenceScopeRecord.where { $0.id.eq(identity.id) }.fetchOne(db)
             if let scopeRecord, !scopeRecord.isDeleted,
-               !(scopeRecord.scopeJSON?.utf8.elementsEqual(identity.json.utf8) ?? false)
-            {
+               !(scopeRecord.scopeJSON?.utf8.elementsEqual(identity.json.utf8) ?? false) {
                 return try recordFailure(
                     .invalidScope,
                     operationID: operation.operationID,
                     digest: digest,
-                    operationKind: "catalog",
-                    in: db
+                    in: db,
+                    operationKind: "catalog"
                 )
             }
 
@@ -98,17 +96,25 @@ extension PreferenceStore {
     }
 
     private func validate(_ operation: ThemeCatalogOperation) throws {
-        guard operation.version == 1 else { throw PreferenceStoreError.unsupportedVersion(operation.version) }
+        guard operation.version == 1 else {
+            throw PreferenceStoreError.unsupportedVersion(operation.version)
+        }
         guard (0 ... maximumJSONInteger).contains(operation.baseRevision),
               UUID(uuidString: operation.operationID) != nil,
               (try? PreferenceScope(kind: .theme, themeID: operation.themeID)) != nil
         else {
             throw PreferenceStoreError.invalidOperation
         }
+
         switch operation.action {
-        case .create, .duplicate:
-            guard operation.expectedIncarnation == nil else { throw PreferenceStoreError.invalidOperation }
-        case .rename, .delete:
+        case .create,
+             .duplicate:
+            guard operation.expectedIncarnation == nil else {
+                throw PreferenceStoreError.invalidOperation
+            }
+
+        case .rename,
+             .delete:
             guard let incarnation = operation.expectedIncarnation, UUID(uuidString: incarnation) != nil else {
                 throw PreferenceStoreError.invalidOperation
             }
@@ -139,12 +145,15 @@ extension PreferenceStore {
     ) throws -> Result<ThemeCatalogReceipt, PreferenceStoreError> {
         let prepared: (name: String, comparisonKey: String)
         switch try prepareThemeCreation(name, context: context, in: db) {
-        case let .success(value): prepared = value
-        case let .failure(error): return .failure(error)
+        case let .success(value):
+            prepared = value
+        case let .failure(error):
+            return .failure(error)
         }
         guard validAppearance(appearance) else {
             return try catalogFailure(.invalidOperation, context.operation, context.digest, in: db)
         }
+
         return try commitTheme(
             context.operation,
             context: context,
@@ -164,8 +173,10 @@ extension PreferenceStore {
         let operation = context.operation
         let prepared: (name: String, comparisonKey: String)
         switch try prepareThemeCreation(name, context: context, in: db) {
-        case let .success(value): prepared = value
-        case let .failure(error): return .failure(error)
+        case let .success(value):
+            prepared = value
+        case let .failure(error):
+            return .failure(error)
         }
         let source: [String: PreferenceValue]
         if builtInThemes.keys.contains(where: { $0.utf8.elementsEqual(sourceThemeID.utf8) }) {
@@ -184,11 +195,13 @@ extension PreferenceStore {
             else {
                 return try catalogFailure(.themeChanged, operation, context.digest, in: db)
             }
+
             source = try readFields(scopeID: sourceIdentity.id, incarnation: sourceIncarnation, in: db)
         }
         guard validAppearance(source) else {
             return try catalogFailure(.invalidOperation, operation, context.digest, in: db)
         }
+
         return try commitTheme(
             operation,
             context: context,
@@ -208,6 +221,7 @@ extension PreferenceStore {
         guard operation.expectedIncarnation == nil else {
             return try catalogFailure(.targetChanged, operation, context.digest, in: db)
         }
+
         if context.catalog?.isDeleted == true {
             return try catalogFailure(.themeRetired, operation, context.digest, in: db)
         }
@@ -219,10 +233,12 @@ extension PreferenceStore {
         guard let normalizedName = ThemeName.normalized(name) else {
             return try catalogFailure(.invalidThemeName, operation, context.digest, in: db)
         }
+
         let comparisonKey = ThemeName.comparisonKey(normalizedName)
         guard try !themeNameIsOccupied(comparisonKey, excluding: nil, in: db) else {
             return try catalogFailure(.duplicateThemeName, operation, context.digest, in: db)
         }
+
         return .success((normalizedName, comparisonKey))
     }
 
@@ -248,10 +264,12 @@ extension PreferenceStore {
         guard let normalizedName = ThemeName.normalized(name) else {
             return try catalogFailure(.invalidThemeName, operation, context.digest, in: db)
         }
+
         let comparisonKey = ThemeName.comparisonKey(normalizedName)
         guard try !themeNameIsOccupied(comparisonKey, excluding: operation.themeID, in: db) else {
             return try catalogFailure(.duplicateThemeName, operation, context.digest, in: db)
         }
+
         let next = context.revision + 1
         try updateThemeName(id: row.id, name: normalizedName, comparisonKey: comparisonKey, revision: next, in: db)
         try upsertScope(
@@ -285,11 +303,13 @@ extension PreferenceStore {
                 in: db
             )
         }
+
         let oldFields = try readFieldRows(scopeID: context.identity.id, incarnation: incarnation, in: db)
         let staleFields = oldFields.filter { $0.revision > operation.baseRevision }.map(\.name).sorted()
         guard staleFields.isEmpty else {
             return try catalogFailure(.staleFields(staleFields), operation, context.digest, in: db)
         }
+
         let replacementID: String?
         let inherits: Bool
         switch replacement {
@@ -298,10 +318,16 @@ extension PreferenceStore {
             inherits = true
         case let .replace(with: identifier):
             guard !identifier.utf8.elementsEqual(operation.themeID.utf8),
-                  try isLiveReplacement(identifier, observedAt: operation.baseRevision, replacing: operation.themeID, in: db)
+                  try isLiveReplacement(
+                      identifier,
+                      observedAt: operation.baseRevision,
+                      replacing: operation.themeID,
+                      in: db
+                  )
             else {
                 return try catalogFailure(.invalidReplacement, operation, context.digest, in: db)
             }
+
             replacementID = identifier
             inherits = false
         }
@@ -347,8 +373,12 @@ extension PreferenceStore {
         in db: Database
     ) throws -> Result<ThemeCatalogReceipt, PreferenceStoreError> {
         try setRevision(revision, in: db)
-        let receipt = ThemeCatalogReceipt(operationID: operation.operationID, revision: revision, themeID: operation.themeID)
-        try recordSuccess(receipt, operationID: operation.operationID, digest: digest, operationKind: "catalog", in: db)
+        let receipt = ThemeCatalogReceipt(
+            operationID: operation.operationID,
+            revision: revision,
+            themeID: operation.themeID
+        )
+        try recordSuccess(receipt, operationID: operation.operationID, digest: digest, in: db, operationKind: "catalog")
         return .success(receipt)
     }
 
@@ -368,6 +398,7 @@ extension PreferenceStore {
         else {
             return nil
         }
+
         return (incarnation, catalog)
     }
 
@@ -375,7 +406,11 @@ extension PreferenceStore {
         fields.allSatisfy { accepts($0.key, value: $0.value, kind: .theme) }
     }
 
-    private func themeNameIsOccupied(_ comparisonKey: String, excluding themeID: String?, in db: Database) throws -> Bool {
+    private func themeNameIsOccupied(
+        _ comparisonKey: String,
+        excluding themeID: String?,
+        in db: Database
+    ) throws -> Bool {
         if builtInThemes.values.contains(where: { ThemeName.comparisonKey($0) == comparisonKey }) {
             return true
         }
@@ -413,20 +448,29 @@ extension PreferenceStore {
             in: db
         )
         for field in appearance.keys.sorted() {
-            guard let value = appearance[field], value != .null else { continue }
+            guard let value = appearance[field], value != .null else {
+                continue
+            }
+
             try upsertField(
                 id: fieldStorageID(scopeID: identity.id, incarnation: incarnation, name: field),
                 scopeID: identity.id,
                 incarnation: incarnation,
                 name: field,
-                valueJSON: String(decoding: try canonicalJSON(value), as: UTF8.self),
+                valueJSON: String(decoding: canonicalJSON(value), as: UTF8.self),
                 revision: revision,
                 in: db
             )
         }
     }
 
-    private func updateThemeName(id: String, name: String, comparisonKey: String, revision: Int, in db: Database) throws {
+    private func updateThemeName(
+        id: String,
+        name: String,
+        comparisonKey: String,
+        revision: Int,
+        in db: Database
+    ) throws {
         try db.execute(
             sql: "UPDATE preference_theme_catalog SET requested_name = ?, comparison_key = ?, revision = ? WHERE id = ?",
             arguments: [name, comparisonKey, revision, id]
@@ -471,19 +515,28 @@ extension PreferenceStore {
         if builtInThemes.keys.contains(where: { $0.utf8.elementsEqual(replacementID.utf8) }) {
             return true
         }
-        guard let replacementScope = try? PreferenceScope(kind: .theme, themeID: replacementID) else { return false }
+        guard let replacementScope = try? PreferenceScope(kind: .theme, themeID: replacementID) else {
+            return false
+        }
+
         let identity = try scopeStorageID(replacementScope)
-        guard let row = try PreferenceThemeCatalogRecord.where({ $0.id.eq(themeStorageID(replacementID)) }).fetchOne(db),
-              row.themeID.utf8.elementsEqual(replacementID.utf8), !row.isDeleted,
-              let record = try PreferenceScopeRecord.where({ $0.id.eq(identity.id) }).fetchOne(db),
-              !record.isDeleted, record.incarnation != nil,
-              sameUTF8(row.incarnation, record.incarnation),
-              record.scopeJSON?.utf8.elementsEqual(identity.json.utf8) == true
+        guard let row = try PreferenceThemeCatalogRecord.where({ $0.id.eq(themeStorageID(replacementID)) })
+            .fetchOne(db),
+            row.themeID.utf8.elementsEqual(replacementID.utf8), !row.isDeleted,
+            let record = try PreferenceScopeRecord.where({ $0.id.eq(identity.id) }).fetchOne(db),
+            !record.isDeleted, record.incarnation != nil,
+            sameUTF8(row.incarnation, record.incarnation),
+            record.scopeJSON?.utf8.elementsEqual(identity.json.utf8) == true
         else {
             return false
         }
-        if row.themeID.utf8.elementsEqual(themeID.utf8) { return false }
-        if row.revision > baseRevision { return false }
+
+        if row.themeID.utf8.elementsEqual(themeID.utf8) {
+            return false
+        }
+        if row.revision > baseRevision {
+            return false
+        }
         return true
     }
 
@@ -497,8 +550,8 @@ extension PreferenceStore {
             error,
             operationID: operation.operationID,
             digest: digest,
-            operationKind: "catalog",
-            in: db
+            in: db,
+            operationKind: "catalog"
         )
     }
 }
