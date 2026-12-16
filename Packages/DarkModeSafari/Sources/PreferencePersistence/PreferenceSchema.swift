@@ -64,8 +64,22 @@ struct PreferenceThemeCatalogRecord: Identifiable, Hashable {
     var revision: Int
 }
 
+@Table("preference_sync_recovery_journal")
+struct PreferenceSyncRecoveryEntryRecord: Identifiable, Hashable {
+    let id: String
+    @Column("partition_id")
+    var partitionID: String
+    @Column("scope_id")
+    var scopeID: String
+    var incarnation: String
+    @Column("field_name")
+    var fieldName: String
+    var revision: Int
+    var intent: String
+}
+
 enum PreferenceSchema {
-    static func migrate(_ database: any DatabaseWriter) throws {
+    static func migrate(_ database: any DatabaseWriter, enableRecoveryJournal: Bool = false) throws {
         var migrator = DatabaseMigrator()
         migrator.registerMigration("preference-persistence-v1") { db in
             try #sql(
@@ -149,6 +163,30 @@ enum PreferenceSchema {
                     )
                 }
                 .execute(db)
+            }
+        }
+        if enableRecoveryJournal {
+            migrator.registerMigration("preference-persistence-v2-recovery-journal") { db in
+                try #sql(
+                    """
+                    CREATE TABLE preference_sync_recovery_journal (
+                        id TEXT PRIMARY KEY COLLATE BINARY NOT NULL,
+                        partition_id TEXT NOT NULL COLLATE BINARY CHECK (length(partition_id) > 0),
+                        scope_id TEXT NOT NULL COLLATE BINARY,
+                        incarnation TEXT NOT NULL COLLATE BINARY,
+                        field_name TEXT NOT NULL COLLATE BINARY,
+                        revision INTEGER NOT NULL CHECK (revision >= 0),
+                        intent TEXT NOT NULL CHECK (intent IN ('set', 'clear')),
+                        UNIQUE (partition_id, scope_id, incarnation, field_name)
+                    ) STRICT
+                    """
+                ).execute(db)
+                try #sql(
+                    """
+                    CREATE INDEX preference_sync_recovery_partition
+                    ON preference_sync_recovery_journal(partition_id COLLATE BINARY, scope_id COLLATE BINARY)
+                    """
+                ).execute(db)
             }
         }
         try migrator.migrate(database)

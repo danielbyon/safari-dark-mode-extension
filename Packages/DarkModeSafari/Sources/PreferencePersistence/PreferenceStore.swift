@@ -10,11 +10,26 @@ let maximumJSONInteger = 9_007_199_254_740_991
 /// not start synchronization or choose a database location for an application.
 public final class PreferenceStore: @unchecked Sendable {
     let database: any DatabaseWriter
+    private let recoveryPartitionID: String?
 
     /// Opens the supplied writer and applies only this package's local schema migrations.
-    public init(writer: any DatabaseWriter) throws {
+    public convenience init(writer: any DatabaseWriter) throws {
+        try self.init(writer: writer, recoveryPartitionID: nil)
+    }
+
+    private init(writer: any DatabaseWriter, recoveryPartitionID: String?) throws {
         database = writer
-        try PreferenceSchema.migrate(writer)
+        self.recoveryPartitionID = recoveryPartitionID
+        try PreferenceSchema.migrate(writer, enableRecoveryJournal: recoveryPartitionID != nil)
+    }
+
+    /// Opens the journal only for isolated synthetic recovery tests.
+    static func forRecoveryTesting(
+        writer: any DatabaseWriter,
+        partitionID: String
+    ) throws -> PreferenceStore {
+        guard !partitionID.isEmpty else { throw PreferenceStoreError.invalidOperation }
+        return try PreferenceStore(writer: writer, recoveryPartitionID: partitionID)
     }
 
     /// Opens a database at a caller-selected path. The containing app supplies its App Group path.
@@ -50,6 +65,27 @@ public final class PreferenceStore: @unchecked Sendable {
                 scope: scope,
                 incarnation: incarnation,
                 fields: fields
+            )
+        }
+    }
+
+    /// Reads each durable intent with its current value from one database snapshot.
+    func pendingRecoveryChanges() throws -> [PreferenceRecoveryChange] {
+        guard let recoveryPartitionID else { return [] }
+        return try database.read { db in
+            try PreferenceSyncRecoveryJournal.pendingChanges(partitionID: recoveryPartitionID, in: db)
+        }
+    }
+
+    /// Removes an intent only when its scope, incarnation, field, and revision still match.
+    @discardableResult
+    func acknowledgeRecoveryChange(_ change: PreferenceRecoveryChange) throws -> Bool {
+        guard let recoveryPartitionID else { return false }
+        return try database.write { db in
+            try PreferenceSyncRecoveryJournal.acknowledge(
+                change,
+                partitionID: recoveryPartitionID,
+                in: db
             )
         }
     }
@@ -219,6 +255,13 @@ public final class PreferenceStore: @unchecked Sendable {
         let nextRevision = revision + 1
         let incarnation = currentIncarnation ?? operation.operationID
         let isDeleted = operation.action == .delete
+        if let recoveryPartitionID, currentIncarnation == nil || isDeleted {
+            try PreferenceSyncRecoveryJournal.removeEntries(
+                partitionID: recoveryPartitionID,
+                scopeID: identity.id,
+                in: db
+            )
+        }
         try upsertScope(
             id: identity.id,
             scopeJSON: isDeleted ? nil : identity.json,
@@ -234,9 +277,11 @@ public final class PreferenceStore: @unchecked Sendable {
 
         if operation.action == .edit {
             for (name, value) in operation.edits {
+                let fieldID = fieldStorageID(scopeID: identity.id, incarnation: incarnation, name: name)
+                let previousField = try PreferenceFieldRevisionRecord.where { $0.id.eq(fieldID) }.fetchOne(db)
                 let encodedValue = try value == .null ? nil : String(decoding: canonicalJSON(value), as: UTF8.self)
                 try upsertField(
-                    id: fieldStorageID(scopeID: identity.id, incarnation: incarnation, name: name),
+                    id: fieldID,
                     scopeID: identity.id,
                     incarnation: incarnation,
                     name: name,
@@ -244,6 +289,19 @@ public final class PreferenceStore: @unchecked Sendable {
                     revision: nextRevision,
                     in: db
                 )
+                if let recoveryPartitionID, let currentIncarnation {
+                    try PreferenceSyncRecoveryJournal.record(
+                        partitionID: recoveryPartitionID,
+                        scope: operation.target.scope,
+                        scopeID: identity.id,
+                        incarnation: currentIncarnation,
+                        fieldName: name,
+                        revision: nextRevision,
+                        previousValueJSON: previousField?.valueJSON,
+                        valueJSON: encodedValue,
+                        in: db
+                    )
+                }
             }
         }
         try setRevision(nextRevision, in: db)
