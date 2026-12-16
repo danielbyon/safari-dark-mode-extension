@@ -2,7 +2,11 @@
 
 ## Current decision
 
-No framework is selected. Selection requires matched appearance and behavior evidence from a real macOS Safari toolbar popup, including platform-rendered controls. The popup was not loaded in Safari, so that gate remains open. Only the Owner may reduce the approved evidence requirement.
+The Owner selected Preact for the #34 framework evaluation (receipt `Sentinel_01e08eb7d6dc81918cb3b4cab0fa4f39`). This is the final framework choice for #34. It does not authorize production implementation, publication, or merge, and it does not waive applicable pre-merge checks.
+
+The choice favors Preact's smaller framework output and straightforward glue. The four-build manual Safari report supports smoke-level appearance and control parity. The fixed-viewport WebKit page comparison found no measured speed winner. Exact focus behavior, VoiceOver, controlled browser async failure, extension CSP/preload behavior, offline startup, and oldest-runtime behavior remain unverified or deferred in the [evidence matrix](../evidence/local-qualification.md#selection-evidence-matrix).
+
+The Owner's choice does not waive checks that remain required before production merge. The supported floors remain macOS 14/Safari 17 and iOS/iPadOS 17; runtime checks on those oldest versions remain deferred to release. The full production lifecycle and runtime matrix remains downstream in #12. Only the Owner may reduce the approved evidence requirement.
 
 ## Matched comparison
 
@@ -14,17 +18,9 @@ Each framework's own component testing library runs the shared eight-case suite.
 
 ## Native Safari qualification
 
-For each candidate and the HTML reference, record light and dark appearance, system accent color, native control rendering, pointer interaction, focus behavior, accessibility-tree labels and announcements, and the matched async states. Record Safari Advanced “Press Tab to highlight each item” and macOS Keyboard Navigation as found. Do not change shared settings. Apple's webpage keyboard behavior is a confound and does not establish toolbar-popup behavior.
+The Owner reported that all four builds looked and behaved alike in a manual run in the dedicated modern Safari guest, including the requested native-control, Tab, Save, and reset checks (receipt `Sentinel_b04a668a8cf881918aa2c80dc52a76c5`). The report is smoke evidence; it does not record exact focus order, keyboard settings as found, VoiceOver results, controlled async failure, or per-variant captures.
 
-Repeat startup measurements with five fresh popup opens per candidate in this order:
-
-1. React, Preact, Svelte, Reference
-2. Preact, Svelte, Reference, React
-3. Svelte, Reference, React, Preact
-4. Reference, React, Preact, Svelte
-5. Reference, Svelte, Preact, React
-
-After each open, record the ready marker's `data-evaluation-ready-at-ms` value from Safari Web Inspector. The checked-in summarizer reports median, minimum, maximum, and range for each candidate. Record actual offline startup and CSP behavior separately. Neither the marker nor a local bundle inspection proves offline behavior.
+The fixed-viewport comparison loaded the hash-verified pages in WKWebView and observed the shared `data-evaluation-ready="true"` marker. It did not exercise a Safari toolbar popup. Per the Owner's evidence direction, platform-only native focus and VoiceOver behavior remain unverified optional smoke; page results do not count as proof or failure. Actual extension CSP/preload behavior and offline startup remain separate checks before production merge. Oldest-platform runtime remains deferred to release.
 
 ## Host route and boundary
 
@@ -48,20 +44,28 @@ React Aria Components reports Apache-2.0 licensing and React 19 peer support. Bi
 
 The Vite builds emit an HTML page, JavaScript, CSS, and a Safari manifest for each candidate. The latest local build produced these sizes:
 
-| Candidate | JavaScript | CSS | JavaScript and CSS, gzip level 9 |
-| --- | ---: | ---: | ---: |
-| React | 225,150 bytes | 986 bytes | 69,794 bytes |
-| Preact | 19,615 bytes | 986 bytes | 8,126 bytes |
-| Svelte | 46,123 bytes | 986 bytes | 18,144 bytes |
-| HTML reference | 8,702 bytes | 986 bytes | 3,302 bytes |
+| Candidate | JavaScript | CSS | JS and CSS, gzip level 9 | Page-ready median | Observed range |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| React | 225,150 bytes | 986 bytes | 69,794 bytes | 48 ms | 48–121 ms |
+| Preact | 19,615 bytes | 986 bytes | 8,126 bytes | 49 ms | 45–54 ms |
+| Svelte | 46,123 bytes | 986 bytes | 18,144 bytes | 47 ms | 44–47 ms |
+| HTML reference | 8,702 bytes | 986 bytes | 3,302 bytes | 42 ms | 42–43 ms |
 
-The gzip column adds separate level 9 gzip sizes for JavaScript and CSS. These are generated build outputs, not Safari runtime measurements. Static target and dependency evidence is separate from runtime evidence in [the platform-floor inventory](../evidence/dependency-floor.md).
+The gzip column adds separate level 9 gzip sizes for JavaScript and CSS. The 20 page samples use five loads per build in the checked-in balanced order, a 336×600 WKWebView viewport, the default 40 ms fixture, and one document-start observer. The run was on macOS 27.2.1 with WebKit 22625 and an estimated 1 ms timer increment. Framework medians differ by at most 2 ms; React and Svelte ranges are separated by 1 ms, while the other framework ranges overlap. The HTML reference was faster in this run but is not a framework candidate. Five samples per build at this timer resolution do not establish a reliable framework speed ranking. This is page document-to-controls-ready time, not Safari toolbar-open time, first paint, or extension startup. Raw rows, summary, runtime metadata, and artifact hashes are retained in task-local scratch outside the checkout. These sizes and timings do not qualify Safari extension CSP or offline behavior. Static target and dependency evidence is separate from runtime evidence in [the platform-floor inventory](../evidence/dependency-floor.md).
 
 The comparison uses platform-rendered native controls where suitable. It omits custom selects and CSS `appearance: base-select`; Safari 27's customizable select treatment would test a different control and does not establish the minimum OS floor. Production popup code, app manifest, Swift persistence, Xcode integration, shared resolver, existing workflows, and #33 files remain outside this task.
 
 ## Readiness gates and ownership
 
-Before a draft is published, the local scope, local checks, and independent Standards and Spec review must be complete. The exact candidate must then pass required pull-request CI before readiness. Standards and Spec review has not been obtained in this Implementor session because no authorized independent non-authoring reviewer is available. No PR has been published, so PR-triggered CI is not run.
+Before a draft is published, the local scope, local checks, and independent Standards and Spec review of the implementation candidate must be complete. The exact candidate must then pass required pull-request CI before readiness. A review of this documentation update does not replace implementation review. No PR has been published, so PR-triggered CI is not run.
+
+## First integration slice
+
+The Preact choice is an input to the separate #42 popup implementation. That work must consume the admitted #34/F3 and #36/F4 outputs. #36 remains open, and its interface depends on #33. This #34 decision does not define the #36 interface, change #33 persistence or schema, or authorize #42 implementation or publication.
+
+Before production merge, retain the non-waived checks in the [evidence matrix](../evidence/local-qualification.md#selection-evidence-matrix), including controlled browser async errors and actual extension CSP/offline evidence. The page comparison records no speed winner and does not call for another toolbar-opening campaign. Platform-only native semantics remain optional smoke under the Owner's evidence direction. Keep the static floor and wrapper-build evidence separate from runtime; macOS 14/Safari 17 and iOS/iPadOS 17 runtime checks remain deferred to release. Use a separate hash-recorded test-only manifest set if the unchanged builds cannot expose controlled loading or error states. Complete applicable implementation review and collect required CI for the exact draft candidate before readiness.
+
+The current inputs are candidate `6fc9c4100e26540a68c1a75dd9136abe682f60b8`, tree `331daf71472b05921b1845d9d4290fd211e3c288`, the matched popup outputs, the Owner-reported modern Safari smoke, and the verified floor-wrapper build and hash records linked from the [evidence matrix](../evidence/local-qualification.md#selection-evidence-matrix).
 
 This record follows the approved Issue #34 plan and amendment. The scoped authorization and assurance are recorded in the [execution exception](https://github.com/danielbyon/safari-dark-mode-extension/issues/34#issuecomment-7718815108), [initial qualification contract](https://github.com/danielbyon/safari-dark-mode-extension/issues/34#issuecomment-7717061662), and [manual workflow exception](https://github.com/danielbyon/safari-dark-mode-extension/issues/34#issuecomment-7719833007).
 

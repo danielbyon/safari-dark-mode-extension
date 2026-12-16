@@ -107,6 +107,12 @@ export function definePopupCases(
     expect(document.querySelector('[data-saved-scope]')).toHaveTextContent(
       'This website',
     );
+    expect(document.querySelector('[data-saved-brightness]')).toHaveTextContent(
+      '75%',
+    );
+    expect(document.querySelector('[data-saved-link-color]')).toHaveTextContent(
+      '#2458a6',
+    );
 
     await user.click(screen.getByRole('button', { name: 'Save preferences' }));
 

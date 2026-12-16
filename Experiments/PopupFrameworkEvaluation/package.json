@@ -22,7 +22,7 @@
     "test:svelte": "vitest run --config vitest.svelte.config.ts",
     "test:reference": "vitest run --config vitest.reference.config.ts",
     "typecheck": "tsc --noEmit && svelte-check --tsconfig ./tsconfig.json",
-    "lint": "biome check src/shared src/react src/preact src/svelte/main.ts src/reference scripts tests *.config.ts svelte.config.js tsconfig.json package.json biome.json --error-on-warnings",
+    "lint": "biome check src/shared src/react src/preact src/svelte/main.ts src/reference scripts tests *.config.ts vite.shared.ts svelte.config.js tsconfig.json package.json biome.json --error-on-warnings",
     "check": "npm run typecheck && npm run lint && npm test && npm run build"
   },
   "dependencies": {

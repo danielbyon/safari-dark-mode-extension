@@ -2,7 +2,7 @@
 
 This experiment compares React, Preact, and Svelte in isolated Safari toolbar popups. A plain HTML popup provides an unreset reference control set. Each page uses the same fixture, labels, control order, layout, preview, and asynchronous states.
 
-Native macOS Safari appearance and behavior are required selection evidence. No framework can be selected until all four popups have been observed in a real Safari toolbar popup.
+The Owner selected Preact for #34 (decision receipt `Sentinel_01e08eb7d6dc81918cb3b4cab0fa4f39`). This records the framework choice for the evaluation. It does not waive applicable pre-merge checks or authorize the separate #42 implementation.
 
 ## Scope
 
@@ -35,14 +35,10 @@ Apple's documented local extension route may require Safari's shared Developer s
 
 ## Safari measurements
 
-The toolbar popup, theme/accent appearance, native focus behavior, accessibility tree, and actual offline/CSP startup remain unqualified. If an approved isolated Safari session becomes available, follow the fixed 20-open sequence and record each popup's `data-evaluation-ready-at-ms` value in `evidence/startup-times-template.csv`. Copy the template to `evidence/startup-times.csv`, fill in the values from Safari Web Inspector, then run:
+The Owner reports that all four builds looked and behaved alike in a modern Safari guest smoke for appearance, native controls, Tab, Save, and reset. The fixed 20-load WKWebView page comparison recorded these medians and ranges: React 48 ms (48–121), Preact 49 ms (45–54), Svelte 47 ms (44–47), and the HTML reference 42 ms (42–43). It used five loads per build at 336×600 and a document-start observer for `data-evaluation-ready="true"`. The observed timer increment was about 1 ms, so the small differences do not establish a speed winner.
 
-```sh
-npm run summarize:startups -- evidence/startup-times.csv
-```
-
-The summarizer checks the order and five samples per candidate, then reports median, minimum, maximum, and range. These measurements are page-load-to-controls-ready values from `performance.now()`, not end-to-end timings from opening the toolbar button.
+The WebKit comparison measures document-to-controls-ready page time. It does not measure Safari toolbar-open time, first paint, or extension startup. Exact Safari focus behavior, accessibility-tree output, VoiceOver, runtime extension CSP/preload behavior, offline startup, and oldest-platform runtime remain unverified or deferred. The [qualification record](evidence/local-qualification.md) keeps these checks separate.
 
 ## Decision and evidence
 
-The current decision is no selection. See [the decision record](docs/decision.md), [local qualification](evidence/local-qualification.md), and [the static platform-floor inventory](evidence/dependency-floor.md). Safari 27.2 installation on this Mac does not prove the oldest supported Safari or OS runtime.
+The Owner's Preact choice does not implement #42 or define the #36/F4 interface. #42 must use the admitted #34/F3 and #36/F4 outputs; #36 remains open and its interface depends on #33. Applicable checks before production merge remain in the [decision record](docs/decision.md) and [qualification record](evidence/local-qualification.md). Oldest-platform runtime checks remain deferred to release; an installed newer Safari does not prove floor support.
