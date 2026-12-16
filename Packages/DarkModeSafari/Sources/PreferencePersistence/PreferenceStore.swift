@@ -28,7 +28,10 @@ public final class PreferenceStore: @unchecked Sendable {
         writer: any DatabaseWriter,
         partitionID: String
     ) throws -> PreferenceStore {
-        guard !partitionID.isEmpty else { throw PreferenceStoreError.invalidOperation }
+        guard !partitionID.isEmpty else {
+            throw PreferenceStoreError.invalidOperation
+        }
+
         return try PreferenceStore(writer: writer, recoveryPartitionID: partitionID)
     }
 
@@ -71,7 +74,10 @@ public final class PreferenceStore: @unchecked Sendable {
 
     /// Reads each durable intent with its current value from one database snapshot.
     func pendingRecoveryChanges() throws -> [PreferenceRecoveryChange] {
-        guard let recoveryPartitionID else { return [] }
+        guard let recoveryPartitionID else {
+            return []
+        }
+
         return try database.read { db in
             try PreferenceSyncRecoveryJournal.pendingChanges(partitionID: recoveryPartitionID, in: db)
         }
@@ -80,7 +86,10 @@ public final class PreferenceStore: @unchecked Sendable {
     /// Removes an intent only when its scope, incarnation, field, and revision still match.
     @discardableResult
     func acknowledgeRecoveryChange(_ change: PreferenceRecoveryChange) throws -> Bool {
-        guard let recoveryPartitionID else { return false }
+        guard let recoveryPartitionID else {
+            return false
+        }
+
         return try database.write { db in
             try PreferenceSyncRecoveryJournal.acknowledge(
                 change,
