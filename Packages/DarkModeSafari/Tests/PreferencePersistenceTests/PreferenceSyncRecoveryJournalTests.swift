@@ -314,8 +314,8 @@ struct PreferenceSyncRecoveryJournalTests {
             try writeJSONObject(
                 [
                     "scenario": mode,
-                    "candidate": "faa5e0bdc6b51889b87ac84dfc19ba90d2ab6f56",
-                    "tree": "09da9fd9561e5e338c5b78cf011b596e9289ff04",
+                    "startingCommit": "faa5e0bdc6b51889b87ac84dfc19ba90d2ab6f56",
+                    "startingTree": "09da9fd9561e5e338c5b78cf011b596e9289ff04",
                     "writerPID": parentPID,
                     "crashProcessPID": crash.processID,
                     "interruptedReplayPID": interruptedReplay.processID,
