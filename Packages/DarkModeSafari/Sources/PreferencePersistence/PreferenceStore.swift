@@ -287,7 +287,13 @@ public final class PreferenceStore: @unchecked Sendable {
         if operation.action == .edit {
             for (name, value) in operation.edits {
                 let fieldID = fieldStorageID(scopeID: identity.id, incarnation: incarnation, name: name)
-                let previousField = try PreferenceFieldRevisionRecord.where { $0.id.eq(fieldID) }.fetchOne(db)
+                let previousField: PreferenceFieldRevisionRecord? = if recoveryPartitionID != nil,
+                    currentIncarnation != nil
+                {
+                    try PreferenceFieldRevisionRecord.where { $0.id.eq(fieldID) }.fetchOne(db)
+                } else {
+                    nil
+                }
                 let encodedValue = try value == .null ? nil : String(decoding: canonicalJSON(value), as: UTF8.self)
                 try upsertField(
                     id: fieldID,

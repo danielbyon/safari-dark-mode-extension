@@ -736,6 +736,96 @@ struct PreferenceSyncRecoveryJournalTests {
     }
 
     @Test
+    func sameValueEditsDoNotCreateOrDuplicateRecoveryIntents() throws {
+        guard ProcessInfo.processInfo.environment["PREFERENCE_RECOVERY_CHILD_MODE"] == nil else {
+            return
+        }
+
+        let runDirectory = try makeRunDirectory(root: qualificationRoot(), label: "same-value-intent")
+        let fixture = try RecoveryDatabaseFixture(directory: runDirectory)
+        let store = try fixture.openStore(partitionID: recoveryPartitionA)
+        let initial = try store.read(.global)
+        let firstWrite = try store.apply(edit(
+            id: "same-value-first-write",
+            baseRevision: initial.revision,
+            scope: .global,
+            incarnation: initial.incarnation,
+            edits: ["mode": .string("adaptive")]
+        ))
+        let firstIntent = try #require(store.pendingRecoveryChanges().first)
+        #expect(firstIntent.revision == firstWrite.revision)
+        #expect(try fixture.recoveryEntryCount(partitionID: recoveryPartitionA) == 1)
+        #expect(try store.acknowledgeRecoveryChange(firstIntent))
+        #expect(try fixture.recoveryEntryCount(partitionID: recoveryPartitionA) == 0)
+
+        let sameValueWithoutPendingIntent = try store.apply(edit(
+            id: "same-value-without-pending-intent",
+            baseRevision: firstWrite.revision,
+            scope: .global,
+            incarnation: firstWrite.incarnation,
+            edits: ["mode": .string("adaptive")]
+        ))
+        #expect(sameValueWithoutPendingIntent.revision > firstWrite.revision)
+        #expect(try store.pendingRecoveryChanges().isEmpty)
+        #expect(try fixture.recoveryEntryCount(partitionID: recoveryPartitionA) == 0)
+
+        let setWrite = try store.apply(edit(
+            id: "same-value-set-write",
+            baseRevision: sameValueWithoutPendingIntent.revision,
+            scope: .global,
+            incarnation: sameValueWithoutPendingIntent.incarnation,
+            edits: ["mode": .string("palette")]
+        ))
+        let pendingSetIntent = try #require(store.pendingRecoveryChanges().first)
+        let sameValueSetRefresh = try store.apply(edit(
+            id: "same-value-set-refresh",
+            baseRevision: setWrite.revision,
+            scope: .global,
+            incarnation: setWrite.incarnation,
+            edits: ["mode": .string("palette")]
+        ))
+        let refreshedSetIntent = try #require(store.pendingRecoveryChanges().first)
+        #expect(try store.pendingRecoveryChanges().count == 1)
+        #expect(try fixture.recoveryEntryCount(partitionID: recoveryPartitionA) == 1)
+        #expect(refreshedSetIntent.id == pendingSetIntent.id)
+        #expect(refreshedSetIntent.revision == sameValueSetRefresh.revision)
+        #expect(refreshedSetIntent.intent == .set)
+        #expect(refreshedSetIntent.value == .string("palette"))
+        #expect(try store.acknowledgeRecoveryChange(pendingSetIntent) == false)
+        #expect(try store.pendingRecoveryChanges().count == 1)
+        #expect(try store.acknowledgeRecoveryChange(refreshedSetIntent))
+        #expect(try fixture.recoveryEntryCount(partitionID: recoveryPartitionA) == 0)
+
+        let clearWrite = try store.apply(edit(
+            id: "same-value-clear-write",
+            baseRevision: sameValueSetRefresh.revision,
+            scope: .global,
+            incarnation: sameValueSetRefresh.incarnation,
+            edits: ["mode": .null]
+        ))
+        let pendingClearIntent = try #require(store.pendingRecoveryChanges().first)
+        let sameValueClearRefresh = try store.apply(edit(
+            id: "same-value-clear-refresh",
+            baseRevision: clearWrite.revision,
+            scope: .global,
+            incarnation: clearWrite.incarnation,
+            edits: ["mode": .null]
+        ))
+        let refreshedClearIntent = try #require(store.pendingRecoveryChanges().first)
+        #expect(try store.pendingRecoveryChanges().count == 1)
+        #expect(try fixture.recoveryEntryCount(partitionID: recoveryPartitionA) == 1)
+        #expect(refreshedClearIntent.id == pendingClearIntent.id)
+        #expect(refreshedClearIntent.revision == sameValueClearRefresh.revision)
+        #expect(refreshedClearIntent.intent == .clear)
+        #expect(refreshedClearIntent.value == nil)
+        #expect(try store.acknowledgeRecoveryChange(pendingClearIntent) == false)
+        #expect(try store.pendingRecoveryChanges().count == 1)
+        #expect(try store.acknowledgeRecoveryChange(refreshedClearIntent))
+        #expect(try store.pendingRecoveryChanges().isEmpty)
+        #expect(try fixture.recoveryEntryCount(partitionID: recoveryPartitionA) == 0)
+    }
+
+    @Test
     func existingThemeAppearanceSetAndClearReplaysAndAcknowledgesWithoutRemovingSibling() throws {
         guard ProcessInfo.processInfo.environment["PREFERENCE_RECOVERY_CHILD_MODE"] == nil else {
             return
