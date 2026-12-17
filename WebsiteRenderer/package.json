@@ -18,7 +18,7 @@
     "verify:artifacts": "node scripts/verify-artifact-digests.mjs"
   },
   "devDependencies": {
-    "eslint": "10.16.0",
-    "jsdom": "31.0.1"
+    "eslint": "10.17.0",
+    "jsdom": "31.3.0"
   }
 }
