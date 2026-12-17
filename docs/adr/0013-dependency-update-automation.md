@@ -31,6 +31,8 @@ There is no SwiftPM entry. The production package and Xcode workspace `Package.r
 
 Dark Reader’s pinned revision and custom version or archive-checksum declarations, including the Swift tooling checksum, remain manual. This stage does not change versions, pins, lockfiles, alert settings, repository permissions, secrets, or workflow behavior.
 
+The Preference Contracts Web package’s `tldts` dependency and `tldts-previous` npm alias also remain manual. Domain-scope keys carry the parser labels `tldts-7.6.4` and `tldts-6.1.86`; an isolated dependency update could leave either label out of step with the parser it identifies. Re-enable these packages only through a coordinated update that changes both parser pins, their labels, and the migration and conformance evidence together.
+
 ## Review and qualification
 
 Dependabot pull requests use the normal review process and applicable existing workflows. For Dependabot-triggered `pull_request` workflows, GitHub documents a read-only `GITHUB_TOKEN`; ordinary Actions secrets are unavailable. The current workflows do not reference Actions secrets. The `storekit-access-integration.yml` workflow is manual-only, so its action steps are not exercised by an ordinary pull request run; no automatic qualification is claimed for that workflow.
