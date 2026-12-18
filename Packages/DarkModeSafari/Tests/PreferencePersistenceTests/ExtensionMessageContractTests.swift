@@ -124,6 +124,32 @@ final class ExtensionMessageContractTests: XCTestCase {
         XCTAssertEqual(try store.read(.global).revision, applyVector["expectedRevision"] as? Int)
     }
 
+    func testSemanticPreferenceFailuresUseNativeCodesWithoutMutation() throws {
+        let url = try XCTUnwrap(Bundle.module.url(
+            forResource: "preference-contract-vectors",
+            withExtension: "json",
+            subdirectory: "Fixtures"
+        ))
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        let messages = try XCTUnwrap(root["messages"] as? [String: Any])
+        let cases = try XCTUnwrap(messages["semanticPreferenceFailures"] as? [String: [String: Any]])
+        let fixture = try DatabaseFixture()
+        defer { try? fixture.remove() }
+        let store = try fixture.openStore()
+        let dispatcher = ExtensionMessageDispatcher(preferences: store)
+
+        for (name, vector) in cases {
+            let payload = vector.filter { !["expectedError", "expectedResponse"].contains($0.key) }
+            let request = try JSONDecoder().decode(ExtensionMessageRequest.self, from: requestData(payload))
+            let operation = try XCTUnwrap(request.preference)
+            let reply = dispatcher.dispatch(request)
+            XCTAssertEqual(reply, try response(XCTUnwrap(vector["expectedResponse"])), name)
+            XCTAssertEqual(reply.error, vector["expectedError"] as? String, name)
+            XCTAssertEqual(try store.read(operation.target.scope).revision, 0, name)
+            XCTAssertNil(try store.read(operation.target.scope).incarnation, name)
+        }
+    }
+
     func testAdmittedStoreEnforcesIncarnationRevisionReplayReceiptAndNoMutationOnRejection() throws {
         let vectorsURL = try XCTUnwrap(Bundle.module.url(
             forResource: "preference-contract-vectors",

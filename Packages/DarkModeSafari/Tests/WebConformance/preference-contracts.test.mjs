@@ -14,6 +14,33 @@ const vectorURL = new URL("../PreferencePersistenceTests/Fixtures/preference-con
 const vectors = JSON.parse(readFileSync(vectorURL, "utf8"));
 const wireCopy = value => JSON.parse(JSON.stringify(value));
 
+test("message shape checks require own scope and preference members", async () => {
+  const inheritedScope = Object.create({ kind: "global" });
+  inheritedScope.unexpected = true;
+  const inheritedPreference = Object.assign(Object.create({ baseRevision: 0 }), {
+    version: 1,
+    operationID: "60000000-0000-4000-8000-000000000034",
+    unexpected: true,
+    target: { scope: { kind: "page", host: "example.com", path: "/settings/" }, expected: null },
+    action: "edit",
+    edits: { link: "blue" },
+  });
+  const malformed = [
+    { version: 1, requestID: "inherited-scope-member", operation: "read", scope: inheritedScope },
+    { version: 1, requestID: "inherited-preference-member", operation: "apply", preference: inheritedPreference },
+  ];
+
+  for (const envelope of malformed) {
+    let reachedNative = false;
+    const reply = await dispatch(envelope, async () => {
+      reachedNative = true;
+      return {};
+    });
+    assert.equal(reply.error, "invalid-request", envelope.requestID);
+    assert.equal(reachedNative, false, envelope.requestID);
+  }
+});
+
 test("production extension messages follow shared version and failure vectors", async () => {
   const cases = vectors.messages;
   assert.equal(validateMessage({ ...cases.read, version: cases.version }).requestID, cases.read.requestID);
@@ -71,6 +98,18 @@ test("production extension messages follow shared version and failure vectors", 
     const reply = await dispatch(envelope, async () => { reachedNative = true; throw new Error("malformed message must not reach native"); });
     assert.equal(reply.error, expectedError, item.requestID);
     assert.equal(reachedNative, false, item.requestID);
+  }
+  for (const vector of Object.values(cases.semanticPreferenceFailures)) {
+    const { expectedError, expectedResponse, ...envelope } = vector;
+    let reachedNative = false;
+    const reply = await dispatch(envelope, async message => {
+      reachedNative = true;
+      assert.deepEqual(message, envelope, vector.requestID);
+      return wireCopy(expectedResponse);
+    });
+    assert.equal(reachedNative, true, vector.requestID);
+    assert.equal(reply.error, expectedError, vector.requestID);
+    assert.deepEqual(reply, expectedResponse);
   }
   const mismatched = await dispatch({ ...cases.read, version: cases.version }, async () => ({ version: 1, requestID: "other", status: "success" }));
   assert.equal(mismatched.error, "correlation-mismatch");

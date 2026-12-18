@@ -15,8 +15,16 @@ export type Reply = {
 };
 export type NativePort = (message: Message) => Promise<unknown>;
 
+const swiftIntegerLimit = 2 ** 63;
+
+function isSwiftInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) &&
+    value >= -swiftIntegerLimit && value < swiftIntegerLimit;
+}
+
 function hasExactKeys(value: Record<string, unknown>, keys: string[]): boolean {
-  return Object.keys(value).length === keys.length && keys.every(key => key in value);
+  return Object.keys(value).length === keys.length &&
+    keys.every(key => Object.prototype.hasOwnProperty.call(value, key));
 }
 
 function isCanonicalHost(host: string): boolean {
@@ -59,7 +67,9 @@ function isScope(value: unknown): boolean {
     domain: ["kind", "host", "psl"], host: ["kind", "host"],
     section: ["kind", "host", "path"], page: ["kind", "host", "path"],
   };
-  const keys = fields[scope.kind as string];
+  const kind = scope.kind;
+  if (typeof kind !== "string" || !Object.prototype.hasOwnProperty.call(fields, kind)) return false;
+  const keys = fields[kind];
   if (!keys || !hasExactKeys(scope, keys)) return false;
   if ("host" in scope && (typeof scope.host !== "string" || !isCanonicalHost(scope.host))) return false;
   if ("path" in scope && (typeof scope.path !== "string" || !isSerializedPath(scope.path))) return false;
@@ -75,8 +85,8 @@ function isPreferenceOperation(value: unknown): boolean {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const operation = value as Record<string, unknown>;
   if (!hasExactKeys(operation, ["version", "operationID", "baseRevision", "target", "action", "edits"]) ||
-      operation.version !== 1 || typeof operation.operationID !== "string" ||
-      !Number.isSafeInteger(operation.baseRevision) || (operation.baseRevision as number) < 0 ||
+      !isSwiftInteger(operation.version) || typeof operation.operationID !== "string" ||
+      !isSwiftInteger(operation.baseRevision) ||
       (operation.action !== "edit" && operation.action !== "delete")) return false;
   const target = operation.target;
   if (!target || typeof target !== "object" || Array.isArray(target)) return false;
