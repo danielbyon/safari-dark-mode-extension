@@ -15,7 +15,81 @@ export type Reply = {
 };
 export type NativePort = (message: Message) => Promise<unknown>;
 
-/** Validates only the outer envelope; the native contract validates canonical scopes and operations. */
+function hasExactKeys(value: Record<string, unknown>, keys: string[]): boolean {
+  return Object.keys(value).length === keys.length && keys.every(key => key in value);
+}
+
+function isCanonicalHost(host: string): boolean {
+  if (host.startsWith("[") && host.endsWith("]")) {
+    try { return new URL(`http://${host}/`).hostname === host; }
+    catch { return false; }
+  }
+  const name = host.endsWith(".") ? host.slice(0, -1) : host;
+  const labels = name.split(".");
+  if (name.length > 253 || labels.some(label => label.length < 1 || label.length > 63 ||
+      !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(label))) return false;
+  const last = labels[labels.length - 1];
+  if (/^\d+$/.test(last) || /^0x[0-9a-f]*$/.test(last)) {
+    return labels.length === 4 && labels.every(label => {
+      if (!/^\d+$/.test(label)) return false;
+      const value = Number(label);
+      return value <= 255 && String(value) === label;
+    });
+  }
+  return true;
+}
+
+function isSerializedPath(path: string): boolean {
+  if (!path.startsWith("/") || /[^\x21-\x7e]|["#<>?\\{}\x60]/.test(path) || /%(?![0-9a-f]{2})/i.test(path)) return false;
+  return path.split("/").every(segment => {
+    const dots = segment.replace(/%2e/gi, ".");
+    return dots !== "." && dots !== "..";
+  });
+}
+
+function isThemeID(value: string): boolean {
+  return value.trim().length > 0 && !value.includes("\0");
+}
+
+function isScope(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const scope = value as Record<string, unknown>;
+  const fields: Record<string, string[]> = {
+    global: ["kind"], device: ["kind"], theme: ["kind", "themeID"],
+    domain: ["kind", "host", "psl"], host: ["kind", "host"],
+    section: ["kind", "host", "path"], page: ["kind", "host", "path"],
+  };
+  const keys = fields[scope.kind as string];
+  if (!keys || !hasExactKeys(scope, keys)) return false;
+  if ("host" in scope && (typeof scope.host !== "string" || !isCanonicalHost(scope.host))) return false;
+  if ("path" in scope && (typeof scope.path !== "string" || !isSerializedPath(scope.path))) return false;
+  if ("themeID" in scope && (typeof scope.themeID !== "string" || !isThemeID(scope.themeID))) return false;
+  if (scope.kind !== "domain") return true;
+  const host = scope.host as string;
+  const labels = (host.endsWith(".") ? host.slice(0, -1) : host).split(".");
+  return scope.psl === "tldts-7.6.4" && !host.startsWith("[") && labels.length >= 2 &&
+    !/^\d+$/.test(labels[labels.length - 1]);
+}
+
+function isPreferenceOperation(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const operation = value as Record<string, unknown>;
+  if (!hasExactKeys(operation, ["version", "operationID", "baseRevision", "target", "action", "edits"]) ||
+      operation.version !== 1 || typeof operation.operationID !== "string" ||
+      !Number.isSafeInteger(operation.baseRevision) || (operation.baseRevision as number) < 0 ||
+      (operation.action !== "edit" && operation.action !== "delete")) return false;
+  const target = operation.target;
+  if (!target || typeof target !== "object" || Array.isArray(target)) return false;
+  const targetRecord = target as Record<string, unknown>;
+  if (!hasExactKeys(targetRecord, ["scope", "expected"]) || !isScope(targetRecord.scope) ||
+      (targetRecord.expected !== null && typeof targetRecord.expected !== "string")) return false;
+  const edits = operation.edits;
+  if (!edits || typeof edits !== "object" || Array.isArray(edits)) return false;
+  return Object.values(edits).every(item => item === null || typeof item === "string" || typeof item === "boolean" ||
+    (typeof item === "number" && Number.isFinite(item)));
+}
+
+/** Checks envelope types, negotiates the version, then validates the selected operation shape. */
 export function validateMessage(value: unknown): Message {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("invalid-request");
   const message = value as Record<string, unknown>;
@@ -23,11 +97,12 @@ export function validateMessage(value: unknown): Message {
   if (Object.keys(message).some(key => !allowed.has(key)) ||
       !Number.isInteger(message.version) || typeof message.requestID !== "string" || message.requestID.length === 0 ||
       typeof message.operation !== "string") throw new Error("invalid-request");
+  if (message.version !== 1) throw new Error("unsupported-version");
   if (message.operation === "read") {
-    if (!("scope" in message) || message.scope === null || message.scope === undefined ||
+    if (!("scope" in message) || !isScope(message.scope) ||
         ("preference" in message && message.preference !== null && message.preference !== undefined)) throw new Error("invalid-request");
   } else if (message.operation === "apply") {
-    if (!("preference" in message) || message.preference === null || message.preference === undefined ||
+    if (!("preference" in message) || !isPreferenceOperation(message.preference) ||
         ("scope" in message && message.scope !== null && message.scope !== undefined)) throw new Error("invalid-request");
   } else if (message.operation === "access" &&
       (("scope" in message && message.scope !== null && message.scope !== undefined) ||
@@ -61,7 +136,6 @@ export async function dispatch(value: unknown, nativePort: NativePort): Promise<
   let message: Message;
   try { message = validateMessage(value); }
   catch (error) { return failure(requestID, error instanceof Error ? error.message : "invalid-request"); }
-  if (message.version !== 1) return failure(message.requestID, "unsupported-version");
   try {
     const reply = await nativePort(message);
     if (!reply || typeof reply !== "object" || Array.isArray(reply)) return failure(message.requestID, "unavailable");

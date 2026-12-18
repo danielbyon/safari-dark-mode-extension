@@ -1,9 +1,10 @@
 import { readFile, writeFile, mkdir } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
 const root = new URL(".", import.meta.url);
 const output = new URL("Generated/background.js", root);
-const result = await build({ entryPoints: [new URL("src/background.ts", root).pathname], bundle: true, write: false,
+const result = await build({ entryPoints: [fileURLToPath(new URL("src/background.ts", root))], bundle: true, write: false,
   format: "iife", platform: "browser", target: "safari17", minify: true, charset: "ascii" });
 const generated = result.outputFiles[0].text;
 if (process.argv.includes("--check")) {

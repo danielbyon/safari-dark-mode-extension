@@ -65,6 +65,13 @@ test("production extension messages follow shared version and failure vectors", 
     if (item.expectedResponse) assert.deepEqual(reply, item.expectedResponse);
     assert.equal(reachedNative, false);
   }
+  for (const item of Object.values(cases.malformedPayloads)) {
+    let reachedNative = false;
+    const { expectedError, expectedResponse: _expectedResponse, ...envelope } = item;
+    const reply = await dispatch(envelope, async () => { reachedNative = true; throw new Error("malformed message must not reach native"); });
+    assert.equal(reply.error, expectedError, item.requestID);
+    assert.equal(reachedNative, false, item.requestID);
+  }
   const mismatched = await dispatch({ ...cases.read, version: cases.version }, async () => ({ version: 1, requestID: "other", status: "success" }));
   assert.equal(mismatched.error, "correlation-mismatch");
   const malformedReply = await dispatch({ ...cases.read, version: cases.version }, async message => ({
