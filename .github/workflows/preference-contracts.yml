@@ -22,8 +22,13 @@ jobs:
         with:
           node-version: '26'
           cache: npm
-          cache-dependency-path: Experiments/PreferenceContracts/Web/package-lock.json
+          cache-dependency-path: |
+            Experiments/PreferenceContracts/Web/package-lock.json
+            SafariWebExtension/Resources/package-lock.json
       - run: npm ci
+      - name: Verify production extension bundle
+        working-directory: SafariWebExtension/Resources
+        run: npm ci && npm run check-generated
       - run: npm run lint
       - run: npm run typecheck
       - run: npm run coverage

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { dispatch, validateMessage } from "../../../../SafariWebExtension/Resources/src/native-messages.ts";
 import { evaluate } from "../../../../Experiments/PreferenceContracts/Web/src/resolver.ts";
 import {
   copyThemeName,
@@ -11,6 +12,83 @@ import {
 
 const vectorURL = new URL("../PreferencePersistenceTests/Fixtures/preference-contract-vectors.json", import.meta.url);
 const vectors = JSON.parse(readFileSync(vectorURL, "utf8"));
+const wireCopy = value => JSON.parse(JSON.stringify(value));
+
+test("production extension messages follow shared version and failure vectors", async () => {
+  const cases = vectors.messages;
+  assert.equal(validateMessage({ ...cases.read, version: cases.version }).requestID, cases.read.requestID);
+  let calls = 0;
+  const accessEnvelope = { version: cases.version, requestID: cases.access.requestID, operation: cases.access.operation };
+  const access = await dispatch(accessEnvelope, async message => {
+    calls += 1;
+    return wireCopy(cases.access.expectedResponse);
+  });
+  assert.deepEqual(access, cases.access.expectedResponse);
+  assert.equal(calls, 1, "access authority is supplied by native, never inferred in browser code");
+
+  const applyRequest = { version: cases.version, requestID: cases.apply.requestID,
+    operation: cases.apply.operation, preference: cases.apply.preference };
+  const applied = await dispatch(applyRequest, async message => {
+    calls += 1;
+    return wireCopy(cases.apply.expectedResponse);
+  });
+  assert.deepEqual(applied, cases.apply.expectedResponse);
+  assert.equal(applied.requestID, cases.apply.requestID);
+  assert.equal(applied.snapshot.revision, cases.apply.expectedRevision);
+  assert.equal(applied.snapshot.incarnation, cases.apply.expectedIncarnation);
+  assert.equal(applied.snapshot.operationID, cases.apply.preference.operationID);
+
+  for (const vector of Object.values(cases.invariants)) {
+    const envelope = { version: cases.version, requestID: vector.requestID,
+      operation: vector.operation, preference: vector.preference };
+    const expectedResponse = vector.expectedResponse;
+    const forwarded = await dispatch(envelope, async message => {
+      assert.deepEqual(message, envelope, `${vector.requestID} reaches native without mutation of its contract`);
+      return wireCopy(expectedResponse);
+    });
+    assert.deepEqual(forwarded, expectedResponse);
+  }
+
+  const invalidScope = cases.invalidScope;
+  const scopeReply = await dispatch(Object.fromEntries(Object.entries(invalidScope).filter(([key]) => !["expectedError", "expectedResponse"].includes(key))), async message => {
+    assert.deepEqual(message.scope, invalidScope.scope);
+    return wireCopy(invalidScope.expectedResponse);
+  });
+  assert.deepEqual(scopeReply, invalidScope.expectedResponse);
+
+  for (const item of [cases.unsupportedVersion, cases.malformed]) {
+    let reachedNative = false;
+    const envelope = Object.fromEntries(["version", "requestID", "operation", "scope", "preference"]
+      .filter(key => key in item).map(key => [key, item[key]]));
+    const reply = await dispatch(envelope, async () => { reachedNative = true; throw new Error("must not reach native"); });
+    assert.equal(reply.error, item.expectedError);
+    if (item.expectedResponse) assert.deepEqual(reply, item.expectedResponse);
+    assert.equal(reachedNative, false);
+  }
+  const mismatched = await dispatch({ ...cases.read, version: cases.version }, async () => ({ version: 1, requestID: "other", status: "success" }));
+  assert.equal(mismatched.error, "correlation-mismatch");
+  const malformedReply = await dispatch({ ...cases.read, version: cases.version }, async message => ({
+    version: 1, requestID: message.requestID, status: "success", snapshot: { revision: 0 },
+  }));
+  assert.equal(malformedReply.error, "invalid-response");
+
+  const unknownVector = cases.unsupportedOperation;
+  let unknownReachedNative = false;
+  const unknown = await dispatch(Object.fromEntries(Object.entries(unknownVector).filter(([key]) => !["expectedError", "expectedResponse"].includes(key))), async () => {
+    unknownReachedNative = true;
+    throw new Error("unsupported operation must be rejected before forwarding");
+  });
+  assert.equal(unknown.error, cases.unsupportedOperation.expectedError);
+  assert.deepEqual(unknown, unknownVector.expectedResponse);
+  assert.equal(unknownReachedNative, false);
+  let emptyIDReachedNative = false;
+  const emptyID = await dispatch({ version: 1, requestID: "", operation: "access" }, async () => {
+    emptyIDReachedNative = true;
+    return {};
+  });
+  assert.equal(emptyID.error, "invalid-request");
+  assert.equal(emptyIDReachedNative, false);
+});
 
 test("browser theme naming matches the shared Unicode 16 vectors", () => {
   assert.equal(vectors.unicodeVersion, "16.0.0");

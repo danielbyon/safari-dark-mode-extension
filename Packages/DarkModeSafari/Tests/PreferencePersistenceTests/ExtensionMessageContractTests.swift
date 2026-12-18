@@ -1,0 +1,186 @@
+import Foundation
+import SafariServices
+import XCTest
+@testable import PreferencePersistence
+
+private struct TestNativeAccessAuthority: NativeAccessAuthority {
+    let value: String
+    func accessResult() -> String { value }
+}
+
+/// Exercises the Safari message envelope without installing or activating an extension handler.
+private enum SafariMessageFixture {
+    static func exchange(_ payload: [String: Any], dispatcher: ExtensionMessageDispatcher) throws -> [String: Any] {
+        let request = NSExtensionItem()
+        request.userInfo = [SFExtensionMessageKey: payload]
+        let received = try XCTUnwrap(request.userInfo?[SFExtensionMessageKey] as? [String: Any])
+        let requestData = try JSONSerialization.data(withJSONObject: received)
+        let decoded = try JSONDecoder().decode(ExtensionMessageRequest.self, from: requestData)
+        let responseData = try JSONEncoder().encode(dispatcher.dispatch(decoded))
+        let responsePayload = try XCTUnwrap(JSONSerialization.jsonObject(with: responseData) as? [String: Any])
+        let response = NSExtensionItem()
+        response.userInfo = [SFExtensionMessageKey: responsePayload]
+        return try XCTUnwrap(response.userInfo?[SFExtensionMessageKey] as? [String: Any])
+    }
+}
+
+final class ExtensionMessageContractTests: XCTestCase {
+    private func requestData(_ object: [String: Any]) throws -> Data {
+        try JSONSerialization.data(withJSONObject: object)
+    }
+
+    private func response(_ object: Any) throws -> ExtensionMessageResponse {
+        let dictionary = try XCTUnwrap(object as? [String: Any])
+        return try JSONDecoder().decode(ExtensionMessageResponse.self, from: requestData(dictionary))
+    }
+
+    func testSharedVectorsPreserveVersionCorrelationAndNativeAccessFailure() throws {
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "preference-contract-vectors", withExtension: "json", subdirectory: "Fixtures"))
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        let vectors = try XCTUnwrap(root["messages"] as? [String: Any])
+        let fixture = try DatabaseFixture()
+        defer { try? fixture.remove() }
+        let store = try fixture.openStore()
+        let dispatcher = ExtensionMessageDispatcher(preferences: store, authority: UnavailableNativeAccessAuthority())
+        let access = try XCTUnwrap(vectors["access"] as? [String: Any])
+        let accessRequest = try JSONDecoder().decode(ExtensionMessageRequest.self, from: requestData([
+            "version": vectors["version"]!, "requestID": access["requestID"]!, "operation": access["operation"]!,
+        ]))
+        let accessReply = dispatcher.dispatch(accessRequest)
+        XCTAssertEqual(accessReply, try response(access["expectedResponse"]!))
+        XCTAssertEqual(accessReply.requestID, accessRequest.requestID)
+        XCTAssertEqual(accessReply.error, vectors["accessUnavailable"] as? String)
+
+        let applyVector = try XCTUnwrap(vectors["apply"] as? [String: Any])
+        let applyPayload = ["version": vectors["version"]!, "requestID": applyVector["requestID"]!,
+                            "operation": applyVector["operation"]!, "preference": applyVector["preference"]!]
+        let applyRequest = try JSONDecoder().decode(ExtensionMessageRequest.self, from: requestData(applyPayload))
+        let applyReply = dispatcher.dispatch(applyRequest)
+        XCTAssertEqual(applyReply, try response(applyVector["expectedResponse"]!))
+        XCTAssertEqual(applyReply.requestID, applyVector["requestID"] as? String)
+        XCTAssertEqual(applyReply.status, "success")
+        XCTAssertEqual(applyReply.snapshot?.revision, applyVector["expectedRevision"] as? Int)
+        XCTAssertEqual(applyReply.snapshot?.incarnation, applyVector["expectedIncarnation"] as? String)
+        XCTAssertEqual(applyReply.snapshot?.operationID, applyRequest.preference?.operationID)
+
+        let unsupported = try XCTUnwrap(vectors["unsupportedVersion"] as? [String: Any])
+        let request = try JSONDecoder().decode(ExtensionMessageRequest.self, from: requestData(unsupported.filter { !["expectedError", "expectedResponse"].contains($0.key) }))
+        let unsupportedReply = dispatcher.dispatch(request)
+        XCTAssertEqual(unsupportedReply, try response(unsupported["expectedResponse"]!))
+
+        let unknownOperation = try XCTUnwrap(vectors["unsupportedOperation"] as? [String: Any])
+        let unknownPayload = unknownOperation.filter { !["expectedError", "expectedResponse"].contains($0.key) }
+        let unknownRequest = try JSONDecoder().decode(ExtensionMessageRequest.self, from: requestData(unknownPayload))
+        XCTAssertEqual(dispatcher.dispatch(unknownRequest), try response(unknownOperation["expectedResponse"]!))
+        XCTAssertEqual(try store.read(.global).revision, applyVector["expectedRevision"] as? Int)
+    }
+
+    func testAdmittedStoreEnforcesIncarnationRevisionReplayReceiptAndNoMutationOnRejection() throws {
+        let vectorsURL = try XCTUnwrap(Bundle.module.url(forResource: "preference-contract-vectors", withExtension: "json", subdirectory: "Fixtures"))
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: vectorsURL)) as? [String: Any])
+        let messageVectors = try XCTUnwrap(root["messages"] as? [String: Any])
+        let invariantVectors = try XCTUnwrap(messageVectors["invariants"] as? [String: [String: Any]])
+        let fixture = try DatabaseFixture()
+        defer { try? fixture.remove() }
+        let store = try fixture.openStore()
+        var dispatcher = ExtensionMessageDispatcher(preferences: store)
+
+        func request(_ vector: [String: Any]) throws -> ExtensionMessageRequest {
+            try JSONDecoder().decode(ExtensionMessageRequest.self, from: requestData([
+                "version": 1, "requestID": vector["requestID"]!, "operation": vector["operation"]!,
+                "preference": vector["preference"]!,
+            ]))
+        }
+        func expectedResponse(_ vector: [String: Any]) throws -> ExtensionMessageResponse {
+            let object = try XCTUnwrap(vector["expectedResponse"] as? [String: Any])
+            return try JSONDecoder().decode(ExtensionMessageResponse.self, from: requestData(object))
+        }
+
+        let createVector = try XCTUnwrap(invariantVectors["create"])
+        let createRequest = try request(createVector)
+        let firstOperation = try XCTUnwrap(createRequest.preference)
+        let scope = firstOperation.target.scope
+        let initial = dispatcher.dispatch(.init(requestID: "read-0", operation: "read", scope: scope))
+        XCTAssertEqual(initial.snapshot?.revision, 0)
+        XCTAssertNil(initial.snapshot?.incarnation)
+
+        let first = dispatcher.dispatch(createRequest)
+        XCTAssertEqual(first, try expectedResponse(createVector))
+        XCTAssertEqual(first.requestID, createVector["requestID"] as? String)
+        XCTAssertEqual(first.snapshot?.revision, createVector["expectedRevision"] as? Int)
+        XCTAssertEqual(first.snapshot?.incarnation, createVector["expectedIncarnation"] as? String)
+        XCTAssertEqual(first.snapshot?.operationID, firstOperation.operationID)
+
+        let reopenedStore = try fixture.openStore()
+        dispatcher = ExtensionMessageDispatcher(preferences: reopenedStore)
+        let replayVector = try XCTUnwrap(invariantVectors["replay"])
+        let replay = dispatcher.dispatch(try request(replayVector))
+        XCTAssertEqual(replay, try expectedResponse(replayVector))
+        XCTAssertEqual(replay.requestID, replayVector["requestID"] as? String)
+        XCTAssertEqual(replay.snapshot?.operationID, replayVector["expectedOperationID"] as? String)
+        XCTAssertEqual(replay.snapshot?.revision, replayVector["expectedRevision"] as? Int)
+        XCTAssertEqual(try store.read(scope).fields, ["link": .string("blue")])
+
+        let reusedVector = try XCTUnwrap(invariantVectors["reusedID"])
+        let reuseRejected = dispatcher.dispatch(try request(reusedVector))
+        XCTAssertEqual(reuseRejected, try expectedResponse(reusedVector))
+        XCTAssertEqual(reuseRejected.requestID, reusedVector["requestID"] as? String)
+        XCTAssertEqual(reuseRejected.error, reusedVector["expectedError"] as? String)
+        XCTAssertEqual(try store.read(scope).revision, reusedVector["unchangedRevision"] as? Int)
+        XCTAssertEqual(try store.read(scope).fields, ["link": .string("blue")])
+
+        let staleVector = try XCTUnwrap(invariantVectors["staleIncarnation"])
+        let rejected = dispatcher.dispatch(try request(staleVector))
+        XCTAssertEqual(rejected, try expectedResponse(staleVector))
+        XCTAssertEqual(rejected.requestID, staleVector["requestID"] as? String)
+        XCTAssertEqual(rejected.error, staleVector["expectedError"] as? String)
+        let after = try store.read(scope)
+        XCTAssertEqual(after.revision, staleVector["unchangedRevision"] as? Int)
+        XCTAssertEqual(after.incarnation, firstOperation.operationID)
+        XCTAssertEqual(after.fields, ["link": .string("blue")])
+
+        let futureVector = try XCTUnwrap(invariantVectors["futureRevision"])
+        let futureReply = dispatcher.dispatch(try request(futureVector))
+        XCTAssertEqual(futureReply, try expectedResponse(futureVector))
+        XCTAssertEqual(futureReply.requestID, futureVector["requestID"] as? String)
+        XCTAssertEqual(futureReply.error, futureVector["expectedError"] as? String)
+        XCTAssertEqual(try store.read(scope), after)
+    }
+
+    func testInvalidCanonicalScopeAndMalformedRequestsNeverReachMutation() throws {
+        let fixture = try DatabaseFixture()
+        defer { try? fixture.remove() }
+        let store = try fixture.openStore()
+        let dispatcher = ExtensionMessageDispatcher(preferences: store)
+        let vectorsURL = try XCTUnwrap(Bundle.module.url(forResource: "preference-contract-vectors", withExtension: "json", subdirectory: "Fixtures"))
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: vectorsURL)) as? [String: Any])
+        let messages = try XCTUnwrap(root["messages"] as? [String: Any])
+        let invalidScope = try XCTUnwrap(messages["invalidScope"] as? [String: Any])
+        XCTAssertThrowsError(try JSONDecoder().decode(ExtensionMessageRequest.self, from: requestData(invalidScope.filter { !["expectedError", "expectedResponse"].contains($0.key) })))
+        XCTAssertEqual(dispatcher.dispatch(.init(requestID: "bad-shape", operation: "apply", scope: .global)).error, "invalid-request")
+        XCTAssertEqual(try store.read(.global).revision, 0)
+    }
+
+    func testSafariExtensionMessageKeyFixtureRoundTripsRequestAndCorrelatedReply() throws {
+        let fixture = try DatabaseFixture()
+        defer { try? fixture.remove() }
+        let store = try fixture.openStore()
+        let dispatcher = ExtensionMessageDispatcher(preferences: store, authority: TestNativeAccessAuthority(value: "access-denied"))
+        let reply = try SafariMessageFixture.exchange(
+            ["version": 1, "requestID": "safari-access-1", "operation": "access"],
+            dispatcher: dispatcher
+        )
+        XCTAssertEqual(reply["requestID"] as? String, "safari-access-1")
+        XCTAssertEqual(reply["status"] as? String, "failure")
+        XCTAssertEqual(reply["error"] as? String, "access-denied")
+        XCTAssertEqual(try store.read(.global).revision, 0)
+    }
+
+    func testMessageEncodingIsStableAndContainsVersionAndCorrelation() throws {
+        let request = ExtensionMessageRequest(requestID: "request-5", operation: "access")
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        XCTAssertEqual(String(decoding: try encoder.encode(request), as: UTF8.self),
+                       "{\"operation\":\"access\",\"requestID\":\"request-5\",\"version\":1}")
+    }
+}
