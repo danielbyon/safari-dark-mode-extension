@@ -1,0 +1,173 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {JSDOM} from "jsdom";
+import {DocumentRuntime} from "../../SafariWebExtension/Resources/src/runtime.ts";
+import {evaluate} from "../../Experiments/PreferenceContracts/Web/src/resolver.ts";
+import {loadRuntime} from "./runtime-helpers.mjs";
+
+const appearance = {mode:"palette",theme:"ocean",background:"#102030",text:"#e0f4ff",link:"#62d2ed",brightness:100,contrast:100,saturation:100,warmth:0,imageDimming:0};
+const identity = (overrides = {}) => ({authorized:true,tab:1,frame:0,document:"doc-1",generation:1,privateContext:"regular",...overrides});
+
+function setup(t, options = {}) {
+    let local = identity();
+    let disposed = 0;
+    const window = new JSDOM("<!doctype html><html><head></head><body><p>runtime</p></body></html>", {pretendToBeVisual:true,runScripts:"outside-only"}).window;
+    t.after(() => window.close());
+    const renderer = loadRuntime(window);
+    const darkReader = {enable(){},disable(){},auto() {}};
+    const runtime = new DocumentRuntime({
+        current: () => local,
+        read: options.read ?? (async () => ({op:"render",source:"committed",url:"https://example.com/",saved:{revision:1,records:[]}})),
+        resolve: snapshot => evaluate(snapshot),
+        apply: (resolved, isCurrent) => {
+            if (!isCurrent() || !resolved || resolved.error) throw new Error("unresolved");
+            const effect = renderer.createAppearanceEffect({document:window.document,renderer:darkReader,appearance:options.appearance ?? appearance,url:"https://example.com/",isCurrent});
+            return {dispose(){disposed++;effect.dispose();}};
+        },
+        timeoutMs: options.timeoutMs ?? 20,
+    });
+    return {runtime, setIdentity(value){local=value;}, disposed:()=>disposed, window};
+}
+
+test("composes the canonical resolver and maintained renderer behind injected mock transport", async t => {
+    const h=setup(t);
+    assert.equal(await h.runtime.refresh(),true);
+    h.runtime.disconnect();
+    assert.equal(h.disposed(),1);
+});
+
+test("rejects replies after tab, frame, document, generation, or private-context changes", async t => {
+    for (const change of [{tab:2},{frame:4},{document:"doc-2"},{generation:2},{privateContext:"private"}]) {
+        let settle;
+        const h=setup(t,{read:()=>new Promise(resolve=>{settle=resolve;})});
+        const pending=h.runtime.refresh();
+        h.setIdentity(identity(change));
+        settle({op:"render",source:"committed",url:"https://example.com/",saved:{revision:1,records:[]}});
+        assert.equal(await pending,false);
+        assert.equal(h.disposed(),0);
+        h.runtime.disconnect();
+    }
+});
+
+test("copies identity before a pending read so in-place navigation invalidates its reply", async t => {
+    const local=identity();
+    let settle;
+    const h=setup(t,{read:()=>new Promise(resolve=>{settle=resolve;})});
+    h.setIdentity(local);
+    const pending=h.runtime.refresh();
+    local.document="doc-2";
+    local.generation++;
+    settle({op:"render",source:"committed",url:"https://example.com/",saved:{revision:1,records:[]}});
+    assert.equal(await pending,false);
+    assert.equal(h.disposed(),0);
+    h.runtime.disconnect();
+});
+
+test("one authority observation decides each current check and thrown reads fail closed", async t => {
+    const local=identity();
+    let observations=0;
+    let authorizedReads=0;
+    let settle;
+    let disposed=0;
+    const unstable=new Proxy(local,{get(target,key){
+        if (key==="authorized" && ++authorizedReads===2) target.document="mutated-during-observation";
+        return target[key];
+    }});
+    const runtime=new DocumentRuntime({
+        current(){ observations++; return unstable; },
+        read:()=>new Promise(resolve=>{settle=resolve;}),
+        resolve:value=>value,
+        apply(){throw new Error("denied authority must not render");},
+    });
+    const pending=runtime.refresh();
+    settle({});
+    assert.equal(await pending,false);
+    assert.equal(observations,2);
+    runtime.disconnect();
+    const unavailable=new DocumentRuntime({current(){throw new Error("authority unavailable");},read:async()=>({}),resolve:value=>value,apply(){disposed++;return{dispose(){}};}});
+    assert.equal(await unavailable.refresh(),false);
+    assert.equal(disposed,0);
+    unavailable.disconnect();
+    let reads=0;
+    const failsAfterStart=new DocumentRuntime({current(){if(++reads>1)throw new Error("authority lost");return local;},read:async()=>({}),resolve:value=>value,apply(){disposed++;return{dispose(){}};}});
+    assert.equal(await failsAfterStart.refresh(),false);
+    assert.equal(disposed,0);
+    failsAfterStart.disconnect();
+});
+
+test("rejects missing or invalid tab, frame, document, generation, and private context", async t => {
+    for (const invalid of [{tab:""},{tab:-1},{frame:NaN},{document:""},{generation:-1},{privateContext:""}]) {
+        const h=setup(t);
+        h.setIdentity(identity(invalid));
+        assert.equal(await h.runtime.refresh(),false);
+        h.runtime.disconnect();
+    }
+});
+
+test("fails closed on denied or unavailable browser authority, resolver errors, transport errors, and timeout", async t => {
+    for (const read of [async()=>{throw Error("native-error");},async()=>({op:"bad"}),()=>new Promise(()=>{})]) {
+        const h=setup(t,{read,timeoutMs:5});
+        assert.equal(await h.runtime.refresh(),false);
+        h.runtime.disconnect();
+    }
+    const h=setup(t);
+    h.setIdentity(identity({authorized:false}));
+    assert.equal(await h.runtime.refresh(),false);
+    h.runtime.disconnect();
+    const unknown=setup(t);
+    unknown.setIdentity(undefined);
+    assert.equal(await unknown.runtime.refresh(),false);
+    unknown.runtime.disconnect();
+});
+
+test("a newer evaluation and teardown retire the previous renderer lifetime", async t => {
+    const h=setup(t);
+    // One active lifetime is replaced before a second response is accepted.
+    assert.equal(await h.runtime.refresh(),true);
+    assert.equal(await h.runtime.refresh(),true);
+    assert.equal(h.disposed(),1);
+    h.runtime.disconnect();
+    assert.equal(h.disposed(),2);
+    assert.equal(await h.runtime.refresh(),false);
+});
+
+test("reentrant refresh during abort retirement prevents the older call from starting transport", async () => {
+    let identityReads=0;
+    let transportReads=0;
+    let reenter;
+    let active;
+    const runtime=new DocumentRuntime({
+        current(){identityReads++;return identity();},
+        read(_identity,signal){
+            transportReads++;
+            if (transportReads===1) {
+                signal.addEventListener("abort",()=>{reenter=runtime.refresh();},{once:true});
+                return new Promise(()=>{});
+            }
+            return Promise.resolve({});
+        },
+        resolve:value=>value,
+        apply:()=>{active={dispose(){active=undefined;}};return active;},
+        timeoutMs:100,
+    });
+    const original=runtime.refresh();
+    const replacement=runtime.refresh();
+    assert.equal(await original,false);
+    assert.equal(await replacement,false);
+    assert.equal(await reenter,true);
+    assert.equal(transportReads,2);
+    runtime.disconnect();
+});
+
+test("disconnect from current authority prevents the initial transport read", async () => {
+    let transportReads=0;
+    let runtime;
+    runtime=new DocumentRuntime({
+        current(){runtime.disconnect();return identity();},
+        read:async()=>{transportReads++;return {};},
+        resolve:value=>value,
+        apply:()=>({dispose(){}}),
+    });
+    assert.equal(await runtime.refresh(),false);
+    assert.equal(transportReads,0);
+});
