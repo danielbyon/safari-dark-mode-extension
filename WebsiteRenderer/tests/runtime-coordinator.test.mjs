@@ -189,6 +189,27 @@ test("disconnect from current authority prevents the initial transport read", as
     assert.equal(transportReads,0);
 });
 
+test("reentrant refresh from current authority prevents the older call from dispatching", async () => {
+    let runtime;
+    let calls=0;
+    let transportReads=0;
+    let nested;
+    runtime=new DocumentRuntime({
+        current(){
+            calls++;
+            if(calls===1) nested=runtime.refresh();
+            return identity();
+        },
+        read:async()=>{transportReads++;return {};},
+        resolve:value=>value,
+        apply:()=>({dispose(){}}),
+    });
+    assert.equal(await runtime.refresh(),false);
+    assert.equal(await nested,true);
+    assert.equal(transportReads,1);
+    runtime.disconnect();
+});
+
 test("disconnect stays closed when effect disposal reenters refresh", async () => {
     let runtime;
     let disposed=0;
