@@ -79,7 +79,8 @@ export class DocumentRuntime<T, R, E extends { dispose(): void }> {
             if (this.#closed || this.#work !== work || work.signal.aborted) return false;
             try {
                 const current = captureIdentity(this.#options.current());
-                return sameIdentity(current, identity);
+                return !this.#closed && this.#work === work && !work.signal.aborted &&
+                    sameIdentity(current, identity);
             } catch {
                 return false;
             }

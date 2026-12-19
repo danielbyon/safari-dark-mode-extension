@@ -210,6 +210,25 @@ test("reentrant refresh from current authority prevents the older call from disp
     runtime.disconnect();
 });
 
+test("reentrant disconnect during post-read authority check prevents resolution and rendering", async () => {
+    let runtime;
+    let readResolve;
+    let resolveCalls=0;
+    let applyCalls=0;
+    let currentCalls=0;
+    runtime=new DocumentRuntime({
+        current(){currentCalls++;if(currentCalls===2)runtime.disconnect();return identity();},
+        read:()=>new Promise(resolve=>{readResolve=resolve;}),
+        resolve:value=>{resolveCalls++;return value;},
+        apply:()=>{applyCalls++;return{dispose(){}};},
+    });
+    const pending=runtime.refresh();
+    readResolve({});
+    assert.equal(await pending,false);
+    assert.equal(resolveCalls,0);
+    assert.equal(applyCalls,0);
+});
+
 test("disconnect stays closed when effect disposal reenters refresh", async () => {
     let runtime;
     let disposed=0;
