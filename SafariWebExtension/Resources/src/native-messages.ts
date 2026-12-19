@@ -81,6 +81,12 @@ function isScope(value: unknown): boolean {
     !/^\d+$/.test(labels[labels.length - 1]);
 }
 
+/** Matches the JSON primitives accepted by Swift's PreferenceValue decoder. */
+function isPreferenceValue(value: unknown): boolean {
+  return value === null || typeof value === "string" || typeof value === "boolean" ||
+    (typeof value === "number" && Number.isFinite(value));
+}
+
 function isPreferenceOperation(value: unknown): boolean {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const operation = value as Record<string, unknown>;
@@ -95,8 +101,7 @@ function isPreferenceOperation(value: unknown): boolean {
       (targetRecord.expected !== null && typeof targetRecord.expected !== "string")) return false;
   const edits = operation.edits;
   if (!edits || typeof edits !== "object" || Array.isArray(edits)) return false;
-  return Object.values(edits).every(item => item === null || typeof item === "string" || typeof item === "boolean" ||
-    (typeof item === "number" && Number.isFinite(item)));
+  return Object.values(edits).every(isPreferenceValue);
 }
 
 /** Checks envelope types, negotiates the version, then validates the selected operation shape. */
@@ -132,11 +137,12 @@ function isSnapshot(value: unknown): boolean {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const snapshot = value as Record<string, unknown>;
   return !Object.keys(snapshot).some(key => !["version", "operationID", "revision", "scope", "incarnation", "fields"].includes(key)) &&
-    Number.isInteger(snapshot.version) && Number.isSafeInteger(snapshot.revision) &&
-    (snapshot.revision as number) >= 0 && !!snapshot.scope && typeof snapshot.scope === "object" &&
-    !Array.isArray(snapshot.scope) && (snapshot.incarnation === null || typeof snapshot.incarnation === "string") &&
+    isSwiftInteger(snapshot.version) && Number.isSafeInteger(snapshot.revision) &&
+    (snapshot.revision as number) >= 0 && isScope(snapshot.scope) &&
+    (!("incarnation" in snapshot) || snapshot.incarnation === null || typeof snapshot.incarnation === "string") &&
     !!snapshot.fields && typeof snapshot.fields === "object" && !Array.isArray(snapshot.fields) &&
-    (!("operationID" in snapshot) || typeof snapshot.operationID === "string");
+    Object.values(snapshot.fields as Record<string, unknown>).every(isPreferenceValue) &&
+    (!("operationID" in snapshot) || snapshot.operationID === null || typeof snapshot.operationID === "string");
 }
 
 /** Forwards every valid request to native and checks version and correlation on its reply. */

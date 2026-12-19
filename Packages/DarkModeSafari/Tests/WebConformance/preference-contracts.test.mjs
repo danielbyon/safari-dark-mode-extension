@@ -136,6 +136,34 @@ test("production extension messages follow shared version and failure vectors", 
   assert.equal(emptyIDReachedNative, false);
 });
 
+test("native reply snapshots match the shared Swift Codable shape", async () => {
+  const cases = vectors.messages.responseValidation;
+  for (const vector of Object.values(cases)) {
+    const request = {
+      version: 1,
+      requestID: vector.response.requestID,
+      operation: "read",
+      scope: { kind: "global" },
+    };
+    let reachedNative = false;
+    const reply = await dispatch(request, async () => {
+      reachedNative = true;
+      return wireCopy(vector.response);
+    });
+    assert.equal(reachedNative, true, vector.response.requestID);
+    if (vector.valid) {
+      assert.deepEqual(reply, vector.response, vector.response.requestID);
+    } else {
+      assert.deepEqual(reply, {
+        version: 1,
+        requestID: vector.response.requestID,
+        status: "failure",
+        error: "invalid-response",
+      }, vector.response.requestID);
+    }
+  }
+});
+
 test("browser theme naming matches the shared Unicode 16 vectors", () => {
   assert.equal(vectors.unicodeVersion, "16.0.0");
   for (const vector of vectors.themeNames) {

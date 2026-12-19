@@ -36,6 +36,47 @@ final class ExtensionMessageContractTests: XCTestCase {
         return try JSONDecoder().decode(ExtensionMessageResponse.self, from: requestData(dictionary))
     }
 
+    func testSharedResponseVectorsMatchSwiftCodableSnapshotShape() throws {
+        let url = try XCTUnwrap(Bundle.module.url(
+            forResource: "preference-contract-vectors",
+            withExtension: "json",
+            subdirectory: "Fixtures"
+        ))
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        let messages = try XCTUnwrap(root["messages"] as? [String: Any])
+        let cases = try XCTUnwrap(messages["responseValidation"] as? [String: [String: Any]])
+
+        for (name, vector) in cases {
+            let wireResponse = try XCTUnwrap(vector["response"])
+            let isValid = try XCTUnwrap(vector["valid"] as? Bool)
+            if isValid {
+                let decoded = try response(wireResponse)
+                let responseObject = try XCTUnwrap(wireResponse as? [String: Any])
+                let snapshotObject = try XCTUnwrap(responseObject["snapshot"] as? [String: Any])
+                let scopeObject = try XCTUnwrap(snapshotObject["scope"] as? [String: Any])
+                let fieldsObject = try XCTUnwrap(snapshotObject["fields"] as? [String: Any])
+                let expectedScope = try JSONDecoder().decode(
+                    PreferenceScope.self,
+                    from: requestData(scopeObject)
+                )
+                let expectedFields = try JSONDecoder().decode(
+                    [String: PreferenceValue].self,
+                    from: requestData(fieldsObject)
+                )
+                let snapshot = try XCTUnwrap(decoded.snapshot, name)
+                XCTAssertEqual(decoded.status, "success", name)
+                XCTAssertEqual(snapshot.version, snapshotObject["version"] as? Int, name)
+                XCTAssertEqual(snapshot.revision, snapshotObject["revision"] as? Int, name)
+                XCTAssertEqual(snapshot.scope, expectedScope, name)
+                XCTAssertEqual(snapshot.fields, expectedFields, name)
+                XCTAssertEqual(snapshot.operationID, snapshotObject["operationID"] as? String, name)
+                XCTAssertEqual(snapshot.incarnation, snapshotObject["incarnation"] as? String, name)
+            } else {
+                XCTAssertThrowsError(try response(wireResponse), name)
+            }
+        }
+    }
+
     func testSharedVectorsPreserveVersionCorrelationAndNativeAccessFailure() throws {
         let url = try XCTUnwrap(Bundle.module.url(
             forResource: "preference-contract-vectors",
