@@ -5,7 +5,6 @@ import {DocumentRuntime} from "../../SafariWebExtension/Resources/src/runtime.ts
 import {evaluate} from "../../Experiments/PreferenceContracts/Web/src/resolver.ts";
 import {loadRuntime} from "./runtime-helpers.mjs";
 
-const appearance = {mode:"palette",theme:"ocean",background:"#102030",text:"#e0f4ff",link:"#62d2ed",brightness:100,contrast:100,saturation:100,warmth:0,imageDimming:0};
 const identity = (overrides = {}) => ({authorized:true,tab:1,frame:0,document:"doc-1",generation:1,privateContext:"regular",...overrides});
 
 function setup(t, options = {}) {
@@ -14,26 +13,37 @@ function setup(t, options = {}) {
     const window = new JSDOM("<!doctype html><html><head></head><body><p>runtime</p></body></html>", {pretendToBeVisual:true,runScripts:"outside-only"}).window;
     t.after(() => window.close());
     const renderer = loadRuntime(window);
-    const darkReader = {enable(){},disable(){},auto() {}};
+    const configurations=[];
+    const darkReader = {enable(theme,fixes){configurations.push({theme,fixes});},disable(){},auto() {}};
     const runtime = new DocumentRuntime({
         current: () => local,
         read: options.read ?? (async () => ({op:"render",source:"committed",url:"https://example.com/",saved:{revision:1,records:[]}})),
         resolve: snapshot => evaluate(snapshot),
         apply: (resolved, isCurrent) => {
             if (!isCurrent() || !resolved || resolved.error) throw new Error("unresolved");
-            const effect = renderer.createAppearanceEffect({document:window.document,renderer:darkReader,appearance:options.appearance ?? appearance,url:"https://example.com/",isCurrent});
+            if (!resolved.appearance || resolved.error) throw new Error("unresolved appearance");
+            const effect = renderer.createAppearanceEffect({document:window.document,renderer:darkReader,appearance:resolved.appearance,url:"https://example.com/",isCurrent});
             return {dispose(){disposed++;effect.dispose();}};
         },
         timeoutMs: options.timeoutMs ?? 20,
     });
-    return {runtime, setIdentity(value){local=value;}, disposed:()=>disposed, window};
+    return {runtime, setIdentity(value){local=value;}, disposed:()=>disposed, configurations, window};
 }
 
 test("composes the canonical resolver and maintained renderer behind injected mock transport", async t => {
-    const h=setup(t);
-    assert.equal(await h.runtime.refresh(),true);
-    h.runtime.disconnect();
-    assert.equal(h.disposed(),1);
+    const makeRead=link=>async()=>({op:"render",url:"https://example.com/",saved:{revision:1,records:[{scope:{kind:"host",host:"example.com"},fields:{theme:"ocean",link}}]}});
+    const first=setup(t,{read:makeRead("#f00")});
+    const second=setup(t,{read:makeRead("#00f")});
+    assert.equal(await first.runtime.refresh(),true);
+    assert.equal(await second.runtime.refresh(),true);
+    assert.equal(first.configurations[0].theme.darkSchemeBackgroundColor,"#102030");
+    assert.notDeepEqual(first.configurations[0],second.configurations[0]);
+    assert.match(first.configurations[0].fixes.css,/#f00/);
+    assert.match(second.configurations[0].fixes.css,/#00f/);
+    first.runtime.disconnect();
+    second.runtime.disconnect();
+    assert.equal(first.disposed(),1);
+    assert.equal(second.disposed(),1);
 });
 
 test("rejects replies after tab, frame, document, generation, or private-context changes", async t => {
@@ -77,7 +87,7 @@ test("copies identity before a pending read so in-place navigation invalidates i
     h.runtime.disconnect();
 });
 
-test("one authority observation decides each current check and thrown reads fail closed", async t => {
+test("one authority observation decides each current check and thrown reads fail closed", async () => {
     const local=identity();
     let observations=0;
     let authorizedReads=0;
@@ -146,26 +156,29 @@ test("a newer evaluation and teardown retire the previous renderer lifetime", as
 });
 
 test("reentrant refresh during abort retirement prevents the older call from starting transport", async () => {
-    let identityReads=0;
     let transportReads=0;
     let reenter;
-    let active;
+    let resolveNew;
     const runtime=new DocumentRuntime({
-        current(){identityReads++;return identity();},
+        current(){return identity();},
         read(_identity,signal){
             transportReads++;
             if (transportReads===1) {
-                signal.addEventListener("abort",()=>{reenter=runtime.refresh();},{once:true});
-                return new Promise(()=>{});
+                return new Promise((_,reject)=>{
+                    signal.addEventListener("abort",()=>{reenter=runtime.refresh();reject(new Error("superseded"));},{once:true});
+                });
             }
-            return new Promise(resolve=>{resolveNew=resolve;});
+            return new Promise((resolve,reject)=>{
+                resolveNew=resolve;
+                signal.addEventListener("abort",()=>reject(new Error("superseded")),{once:true});
+            });
         },
         resolve:value=>value,
-        apply:()=>{active={dispose(){active=undefined;}};return active;},
-        timeoutMs:100,
+        apply:()=>({dispose(){}}),
+        timeoutMs:5000,
     });
-    let resolveNew;
     const original=runtime.refresh();
+    await Promise.resolve();
     const replacement=runtime.refresh();
     assert.equal(await original,false);
     assert.equal(await replacement,false);
