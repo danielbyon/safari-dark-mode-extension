@@ -22,8 +22,14 @@ regression controls and are excluded from the production graph.
 
 Edit shared build settings in Configuration/Shared.xcconfig and platform
 settings in the corresponding platform file. The bundle identifiers are
-local placeholders. Keep product membership and embedding in the Xcode
-project. Coordinate changes to those files with the package and browser
+local placeholders. Debug uses the `.debug` app identifier suffix, and each
+embedded extension appends `.Extension` to its containing app identifier.
+Release retains the shared placeholder identifier. This keeps local Debug
+installs distinct while leaving the production identity to be selected before
+distribution. The future #39 shared app/extension store requires a matching
+App Group entitlement on both targets; this project does not enable that
+capability or configure a group. Keep product membership and embedding in the
+Xcode project. Coordinate changes to those files with the package and browser
 maintainers before adding dependencies or generated resources.
 
 ## 2. Local checks
