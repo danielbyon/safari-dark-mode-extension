@@ -75,13 +75,17 @@ export class DocumentRuntime<T, R, E extends { dispose(): void }> {
         if (this.#closed || requestGeneration !== this.#requestGeneration || !identity) return false;
         const work = new AbortController();
         this.#work = work;
+        let authorityLost = false;
         const isCurrent = () => {
-            if (this.#closed || this.#work !== work || work.signal.aborted) return false;
+            if (authorityLost || this.#closed || this.#work !== work || work.signal.aborted) return false;
             try {
                 const current = captureIdentity(this.#options.current());
-                return !this.#closed && this.#work === work && !work.signal.aborted &&
+                const currentDecision = !this.#closed && this.#work === work && !work.signal.aborted &&
                     sameIdentity(current, identity);
+                if (!currentDecision) authorityLost = true;
+                return currentDecision;
             } catch {
+                authorityLost = true;
                 return false;
             }
         };
@@ -100,6 +104,10 @@ export class DocumentRuntime<T, R, E extends { dispose(): void }> {
             if (!isCurrent()) return false;
             const effect = this.#options.apply(resolved, isCurrent);
             if (!isCurrent()) {
+                effect.dispose();
+                return false;
+            }
+            if (this.#closed || this.#work !== work || work.signal.aborted || authorityLost) {
                 effect.dispose();
                 return false;
             }

@@ -242,6 +242,33 @@ test("reentrant disconnect during post-read authority check prevents resolution 
     assert.equal(applyCalls,0);
 });
 
+test("authority loss during effect creation is terminal for that request but a fresh request can recover", async () => {
+    let authorityReads=0;
+    let applyCalls=0;
+    let disposed=0;
+    const runtime=new DocumentRuntime({
+        current(){
+            authorityReads++;
+            if(authorityReads===4) throw new Error("temporary authority failure");
+            return identity();
+        },
+        read:async()=>({}),
+        resolve:value=>value,
+        apply(_value,isCurrent){
+            applyCalls++;
+            if(applyCalls===1) assert.equal(isCurrent(),false);
+            return {dispose(){disposed++;}};
+        },
+    });
+    assert.equal(await runtime.refresh(),false);
+    assert.equal(applyCalls,1);
+    assert.equal(disposed,1);
+    assert.equal(await runtime.refresh(),true);
+    assert.equal(applyCalls,2);
+    runtime.disconnect();
+    assert.equal(disposed,2);
+});
+
 test("disconnect stays closed when effect disposal reenters refresh", async () => {
     let runtime;
     let disposed=0;
