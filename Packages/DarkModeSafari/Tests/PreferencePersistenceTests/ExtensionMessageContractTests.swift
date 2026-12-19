@@ -115,9 +115,9 @@ final class ExtensionMessageContractTests: XCTestCase {
             where name != "unsupportedVersionUnknownOperation" && name != "invalidVersionType" {
             let payload = vector.filter { !["expectedError", "expectedResponse"].contains($0.key) }
             if vector["expectedResponse"] != nil {
-                let request = try JSONDecoder().decode(ExtensionMessageRequest.self, from: requestData(payload))
+                let decodedRequest = try JSONDecoder().decode(ExtensionMessageRequest.self, from: requestData(payload))
                 XCTAssertEqual(
-                    dispatcher.dispatch(request),
+                    dispatcher.dispatch(decodedRequest),
                     try response(XCTUnwrap(vector["expectedResponse"])),
                     name
                 )
