@@ -77,11 +77,14 @@ test("production extension messages follow shared version and failure vectors", 
   }
 
   const invalidScope = cases.invalidScope;
+  let invalidScopeReachedNative = false;
   const scopeReply = await dispatch(Object.fromEntries(Object.entries(invalidScope).filter(([key]) => !["expectedError", "expectedResponse"].includes(key))), async message => {
+    invalidScopeReachedNative = true;
     assert.deepEqual(message.scope, invalidScope.scope);
     return wireCopy(invalidScope.expectedResponse);
   });
   assert.deepEqual(scopeReply, invalidScope.expectedResponse);
+  assert.equal(invalidScopeReachedNative, false);
 
   for (const item of [cases.unsupportedVersion, cases.malformed]) {
     let reachedNative = false;

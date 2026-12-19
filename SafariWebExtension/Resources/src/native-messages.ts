@@ -24,7 +24,7 @@ function isSwiftInteger(value: unknown): value is number {
 
 function hasExactKeys(value: Record<string, unknown>, keys: string[]): boolean {
   return Object.keys(value).length === keys.length &&
-    keys.every(key => Object.prototype.hasOwnProperty.call(value, key));
+    keys.every(key => Object.hasOwn(value, key));
 }
 
 function isCanonicalHost(host: string): boolean {
@@ -68,7 +68,7 @@ function isScope(value: unknown): boolean {
     section: ["kind", "host", "path"], page: ["kind", "host", "path"],
   };
   const kind = scope.kind;
-  if (typeof kind !== "string" || !Object.prototype.hasOwnProperty.call(fields, kind)) return false;
+  if (typeof kind !== "string" || !Object.hasOwn(fields, kind)) return false;
   const keys = fields[kind];
   if (!keys || !hasExactKeys(scope, keys)) return false;
   if ("host" in scope && (typeof scope.host !== "string" || !isCanonicalHost(scope.host))) return false;
