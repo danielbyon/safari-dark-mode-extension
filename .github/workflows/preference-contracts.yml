@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   web:
-    runs-on: ubuntu-latest
+    runs-on: xcode-27
     outputs:
       resolver_sha256: ${{ steps.digest.outputs.sha256 }}
     defaults:
@@ -36,7 +36,7 @@ jobs:
         run: node --test ../../../Packages/DarkModeSafari/Tests/WebConformance/preference-contracts.test.mjs
       - name: Record the resolver evaluated by Node
         id: digest
-        run: echo "sha256=$(sha256sum dist/resolver.js | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+        run: echo "sha256=$(shasum -a 256 dist/resolver.js | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
   native:
     needs: web
