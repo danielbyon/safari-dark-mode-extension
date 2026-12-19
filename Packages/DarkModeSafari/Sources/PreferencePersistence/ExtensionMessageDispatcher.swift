@@ -1,0 +1,212 @@
+import Foundation
+
+/// A decoded request sent from the browser extension to its native message receiver.
+public struct ExtensionMessageRequest: Codable, Equatable, Sendable {
+    /// Protocol version requested by the sender.
+    public let version: Int
+    /// Opaque correlation identifier echoed in the response.
+    public let requestID: String
+    /// Requested action: `read`, `apply`, or `access`.
+    public let operation: String
+    /// Scope for a read request.
+    public let scope: PreferenceScope?
+    /// Mutation carried by an apply request.
+    public let preference: PreferenceOperation?
+
+    private enum CodingKeys: String, CodingKey, CaseIterable { case version, requestID, operation, scope, preference }
+    private struct AnyCodingKey: CodingKey {
+        let stringValue: String
+        let intValue: Int? = nil
+        init?(stringValue: String) {
+            self.stringValue = stringValue
+        }
+
+        init?(intValue _: Int) {
+            return nil
+        }
+    }
+
+    /// Creates a request envelope, defaulting to protocol version one.
+    public init(
+        requestID: String,
+        operation: String,
+        scope: PreferenceScope? = nil,
+        preference: PreferenceOperation? = nil,
+        version: Int = 1
+    ) {
+        self.version = version
+        self.requestID = requestID
+        self.operation = operation
+        self.scope = scope
+        self.preference = preference
+    }
+
+    /// Decodes the envelope and rejects fields outside the versioned message contract.
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        let keys = try decoder.container(keyedBy: AnyCodingKey.self).allKeys
+        guard Set(keys.map { $0.stringValue }).isSubset(of: Set(CodingKeys.allCases.map { $0.rawValue })) else {
+            throw DecodingError.dataCorrupted(.init(
+                codingPath: decoder.codingPath,
+                debugDescription: "Unknown extension message member"
+            ))
+        }
+
+        version = try values.decode(Int.self, forKey: .version)
+        requestID = try values.decode(String.self, forKey: .requestID)
+        operation = try values.decode(String.self, forKey: .operation)
+        if version == 1 {
+            scope = try values.decodeIfPresent(PreferenceScope.self, forKey: .scope)
+            preference = try values.decodeIfPresent(PreferenceOperation.self, forKey: .preference)
+        } else {
+            // The dispatcher rejects unsupported versions before v1 payload decoding.
+            scope = nil
+            preference = nil
+        }
+    }
+}
+
+/// A versioned result correlated with the request that produced it.
+public struct ExtensionMessageResponse: Codable, Equatable, Sendable {
+    /// Protocol version used by the response.
+    public let version: Int
+    /// Identifier copied from the request.
+    public let requestID: String
+    /// `success` for a completed read or mutation; otherwise `failure`.
+    public let status: String
+    /// Read result or durable mutation receipt on success.
+    public let snapshot: PreferenceSnapshot?
+    /// Stable error code on failure.
+    public let error: String?
+
+    /// Creates a response envelope, defaulting to protocol version one.
+    public init(
+        requestID: String,
+        status: String,
+        snapshot: PreferenceSnapshot? = nil,
+        error: String? = nil,
+        version: Int = 1
+    ) {
+        self.version = version
+        self.requestID = requestID
+        self.status = status
+        self.snapshot = snapshot
+        self.error = error
+    }
+}
+
+/// The admitted local preference operations used by the message dispatcher.
+public protocol PreferenceMessagePort: Sendable {
+    /// Reads one canonical preference scope.
+    func read(_ scope: PreferenceScope) throws -> PreferenceSnapshot
+    /// Applies one versioned mutation and returns its stored receipt.
+    func apply(_ operation: PreferenceOperation) throws -> PreferenceSnapshot
+}
+
+extension PreferenceStore: PreferenceMessagePort {}
+
+/// Supplies the native access decision without granting authority to browser code.
+public protocol NativeAccessAuthority: Sendable {
+    /// Returns the stable access result code.
+    func accessResult() -> String
+}
+
+/// Access provider used until an approved native provider is injected.
+public struct UnavailableNativeAccessAuthority: NativeAccessAuthority {
+    /// Creates the fail-closed provider.
+    public init() {}
+
+    /// Reports that native access has not been provided.
+    public func accessResult() -> String {
+        "access-unavailable"
+    }
+}
+
+/// Validates message intent and delegates preference work to injected native dependencies.
+public struct ExtensionMessageDispatcher: Sendable {
+    private let preferences: any PreferenceMessagePort
+    private let authority: any NativeAccessAuthority
+
+    /// Creates a dispatcher with an admitted preference port and a fail-closed access provider.
+    public init(
+        preferences: any PreferenceMessagePort,
+        authority: any NativeAccessAuthority = UnavailableNativeAccessAuthority()
+    ) {
+        self.preferences = preferences
+        self.authority = authority
+    }
+
+    /// Dispatches a supported message and preserves its correlation identifier in the result.
+    public func dispatch(_ request: ExtensionMessageRequest) -> ExtensionMessageResponse {
+        guard !request.requestID.isEmpty else {
+            return .init(requestID: request.requestID, status: "failure", error: "invalid-request")
+        }
+        guard request.version == 1 else {
+            return .init(requestID: request.requestID, status: "failure", error: "unsupported-version")
+        }
+
+        do {
+            switch request.operation {
+            case "read":
+                guard let scope = request.scope, request.preference == nil else {
+                    return .init(requestID: request.requestID, status: "failure", error: "invalid-request")
+                }
+
+                let snapshot = try preferences.read(scope)
+                return .init(requestID: request.requestID, status: "success", snapshot: snapshot)
+            case "apply":
+                guard request.scope == nil, let operation = request.preference else {
+                    return .init(requestID: request.requestID, status: "failure", error: "invalid-request")
+                }
+
+                let snapshot = try preferences.apply(operation)
+                return .init(requestID: request.requestID, status: "success", snapshot: snapshot)
+            case "access":
+                guard request.scope == nil, request.preference == nil else {
+                    return .init(requestID: request.requestID, status: "failure", error: "invalid-request")
+                }
+
+                return .init(requestID: request.requestID, status: "failure", error: authority.accessResult())
+            default:
+                return .init(requestID: request.requestID, status: "failure", error: "unsupported-operation")
+            }
+        } catch let error as PreferenceStoreError {
+            return .init(requestID: request.requestID, status: "failure", error: Self.wireCode(for: error))
+        } catch {
+            return .init(requestID: request.requestID, status: "failure", error: "unavailable")
+        }
+    }
+
+    private static func wireCode(for error: PreferenceStoreError) -> String {
+        switch error {
+        case .invalidScope:
+            "invalid-scope"
+        case .invalidOperation:
+            "invalid-operation"
+        case .unsupportedVersion:
+            "unsupported-version"
+        case .futureRevision:
+            "future-revision"
+        case .targetChanged:
+            "target-changed"
+        case .staleFields:
+            "stale-fields"
+        case .operationIDReused:
+            "operation-id-reused"
+        case .duplicateThemeName:
+            "duplicate-theme-name"
+        case .themeNotFound:
+            "theme-not-found"
+        case .themeRetired:
+            "theme-retired"
+        case .themeChanged:
+            "theme-changed"
+        case .invalidThemeName:
+            "invalid-theme-name"
+        case .invalidReplacement:
+            "invalid-replacement"
+        case .replacementCycle:
+            "replacement-cycle"
+        }
+    }
+}

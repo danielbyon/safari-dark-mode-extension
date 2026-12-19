@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   website-renderer:
-    runs-on: ubuntu-latest
+    runs-on: xcode-27
     timeout-minutes: 20
     defaults:
       run:
