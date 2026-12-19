@@ -122,9 +122,9 @@ export class DocumentRuntime<T, R, E extends { dispose(): void }> {
     #retire(): void {
         const work = this.#work;
         this.#work = undefined;
-        try { work?.abort(); } catch { /* Teardown continues after adapter errors. */ }
         const effect = this.#effect;
         this.#effect = undefined;
+        try { work?.abort(); } catch { /* Teardown continues after adapter errors. */ }
         try { effect?.dispose(); } catch { /* Teardown remains fail-closed. */ }
     }
 }

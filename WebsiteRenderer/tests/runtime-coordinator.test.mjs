@@ -49,6 +49,20 @@ test("rejects replies after tab, frame, document, generation, or private-context
     }
 });
 
+test("keeps separate runtime instances isolated across regular and private contexts", async t => {
+    const regular=setup(t);
+    const privatePage=setup(t);
+    regular.setIdentity(identity({tab:10,privateContext:"regular"}));
+    privatePage.setIdentity(identity({tab:10,privateContext:"private"}));
+    assert.equal(await regular.runtime.refresh(),true);
+    assert.equal(await privatePage.runtime.refresh(),true);
+    regular.runtime.disconnect();
+    assert.equal(regular.disposed(),1);
+    assert.equal(privatePage.disposed(),0);
+    privatePage.runtime.disconnect();
+    assert.equal(privatePage.disposed(),1);
+});
+
 test("copies identity before a pending read so in-place navigation invalidates its reply", async t => {
     const local=identity();
     let settle;
@@ -144,16 +158,19 @@ test("reentrant refresh during abort retirement prevents the older call from sta
                 signal.addEventListener("abort",()=>{reenter=runtime.refresh();},{once:true});
                 return new Promise(()=>{});
             }
-            return Promise.resolve({});
+            return new Promise(resolve=>{resolveNew=resolve;});
         },
         resolve:value=>value,
         apply:()=>{active={dispose(){active=undefined;}};return active;},
         timeoutMs:100,
     });
+    let resolveNew;
     const original=runtime.refresh();
     const replacement=runtime.refresh();
     assert.equal(await original,false);
     assert.equal(await replacement,false);
+    assert.equal(transportReads,2);
+    resolveNew({});
     assert.equal(await reenter,true);
     assert.equal(transportReads,2);
     runtime.disconnect();
@@ -170,4 +187,21 @@ test("disconnect from current authority prevents the initial transport read", as
     });
     assert.equal(await runtime.refresh(),false);
     assert.equal(transportReads,0);
+});
+
+test("disconnect stays closed when effect disposal reenters refresh", async () => {
+    let runtime;
+    let disposed=0;
+    let reentrant;
+    runtime=new DocumentRuntime({
+        current:()=>identity(),
+        read:async()=>({}),
+        resolve:value=>value,
+        apply:()=>({dispose(){disposed++;reentrant=runtime.refresh();}}),
+    });
+    assert.equal(await runtime.refresh(),true);
+    runtime.disconnect();
+    assert.equal(disposed,1);
+    assert.equal(await reentrant,false);
+    assert.equal(await runtime.refresh(),false);
 });
