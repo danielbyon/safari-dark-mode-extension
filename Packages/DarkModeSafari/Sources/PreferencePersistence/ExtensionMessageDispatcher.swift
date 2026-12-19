@@ -55,8 +55,14 @@ public struct ExtensionMessageRequest: Codable, Equatable, Sendable {
         version = try values.decode(Int.self, forKey: .version)
         requestID = try values.decode(String.self, forKey: .requestID)
         operation = try values.decode(String.self, forKey: .operation)
-        scope = try values.decodeIfPresent(PreferenceScope.self, forKey: .scope)
-        preference = try values.decodeIfPresent(PreferenceOperation.self, forKey: .preference)
+        if version == 1 {
+            scope = try values.decodeIfPresent(PreferenceScope.self, forKey: .scope)
+            preference = try values.decodeIfPresent(PreferenceOperation.self, forKey: .preference)
+        } else {
+            // The dispatcher rejects unsupported versions before v1 payload decoding.
+            scope = nil
+            preference = nil
+        }
     }
 }
 
@@ -132,11 +138,11 @@ public struct ExtensionMessageDispatcher: Sendable {
 
     /// Dispatches a supported message and preserves its correlation identifier in the result.
     public func dispatch(_ request: ExtensionMessageRequest) -> ExtensionMessageResponse {
-        guard request.version == 1 else {
-            return .init(requestID: request.requestID, status: "failure", error: "unsupported-version")
-        }
         guard !request.requestID.isEmpty else {
             return .init(requestID: request.requestID, status: "failure", error: "invalid-request")
+        }
+        guard request.version == 1 else {
+            return .init(requestID: request.requestID, status: "failure", error: "unsupported-version")
         }
 
         do {

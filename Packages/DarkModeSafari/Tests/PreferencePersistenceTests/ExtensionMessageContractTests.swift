@@ -113,13 +113,20 @@ final class ExtensionMessageContractTests: XCTestCase {
         ))
         for (name, vector) in malformedPayloads
             where name != "unsupportedVersionUnknownOperation" && name != "invalidVersionType" {
-            XCTAssertThrowsError(
-                try JSONDecoder().decode(
-                    ExtensionMessageRequest.self,
-                    from: requestData(vector.filter { !["expectedError", "expectedResponse"].contains($0.key) })
-                ),
-                name
-            )
+            let payload = vector.filter { !["expectedError", "expectedResponse"].contains($0.key) }
+            if vector["expectedResponse"] != nil {
+                let request = try JSONDecoder().decode(ExtensionMessageRequest.self, from: requestData(payload))
+                XCTAssertEqual(
+                    dispatcher.dispatch(request),
+                    try response(XCTUnwrap(vector["expectedResponse"])),
+                    name
+                )
+            } else {
+                XCTAssertThrowsError(
+                    try JSONDecoder().decode(ExtensionMessageRequest.self, from: requestData(payload)),
+                    name
+                )
+            }
         }
         XCTAssertEqual(try store.read(.global).revision, applyVector["expectedRevision"] as? Int)
     }

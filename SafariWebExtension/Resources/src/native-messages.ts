@@ -105,7 +105,7 @@ export function validateMessage(value: unknown): Message {
   const message = value as Record<string, unknown>;
   const allowed = new Set(["version", "requestID", "operation", "scope", "preference"]);
   if (Object.keys(message).some(key => !allowed.has(key)) ||
-      !Number.isInteger(message.version) || typeof message.requestID !== "string" || message.requestID.length === 0 ||
+      !isSwiftInteger(message.version) || typeof message.requestID !== "string" || message.requestID.length === 0 ||
       typeof message.operation !== "string") throw new Error("invalid-request");
   if (message.version !== 1) throw new Error("unsupported-version");
   if (message.operation === "read") {
