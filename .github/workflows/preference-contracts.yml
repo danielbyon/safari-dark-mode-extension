@@ -3,7 +3,7 @@ name: Preference contracts
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, codex/issue-36-linux-bundle-diagnostic]
 
 permissions:
   contents: read
@@ -28,7 +28,42 @@ jobs:
       - run: npm ci
       - name: Verify production extension bundle
         working-directory: SafariWebExtension/Resources
-        run: npm ci && npm run check-generated
+        run: |
+          npm ci
+          if [[ "$GITHUB_REF" == "refs/heads/codex/issue-36-linux-bundle-diagnostic" ]]; then
+            node --input-type=module <<'NODE'
+          import { createHash } from "node:crypto";
+          import { readFile } from "node:fs/promises";
+          import { fileURLToPath, pathToFileURL } from "node:url";
+          import { execFileSync } from "node:child_process";
+          import { build, version } from "esbuild";
+
+          const checked = await readFile("Generated/background.js");
+          const moduleURL = pathToFileURL(`${process.cwd()}/build.mjs`);
+          const result = await build({
+            entryPoints: [fileURLToPath(new URL("src/background.ts", moduleURL))],
+            bundle: true, write: false,
+            format: "iife", platform: "browser", target: "safari17", minify: true, charset: "ascii",
+          });
+          const generated = Buffer.from(result.outputFiles[0].contents);
+          const sha = bytes => createHash("sha256").update(bytes).digest("hex");
+          let firstDifference = -1;
+          for (let i = 0; i < Math.min(checked.length, generated.length); i++) {
+            if (checked[i] !== generated[i]) { firstDifference = i; break; }
+          }
+          if (firstDifference < 0 && checked.length !== generated.length) firstDifference = Math.min(checked.length, generated.length);
+          const esbuild = JSON.parse(await readFile("node_modules/esbuild/package.json", "utf8"));
+          const binary = `@esbuild/${process.platform}-${process.arch}`;
+          const binaryPackage = JSON.parse(await readFile(`node_modules/${binary}/package.json`, "utf8"));
+          const npmVersion = execFileSync("npm", ["--version"], { encoding: "utf8" }).trim();
+          console.log(`BUNDLE_DIAGNOSTIC ${JSON.stringify({
+            platform: process.platform, architecture: process.arch, node: process.version,
+            npm: npmVersion, esbuild: version, binary, binaryVersion: binaryPackage.version,
+            checkedInSHA256: sha(checked), generatedSHA256: sha(generated), firstDifferingByte: firstDifference,
+          })}`);
+          NODE
+          fi
+          npm run check-generated
       - run: npm run lint
       - run: npm run typecheck
       - run: npm run coverage
@@ -40,6 +75,7 @@ jobs:
 
   native:
     needs: web
+    if: github.ref != 'refs/heads/codex/issue-36-linux-bundle-diagnostic'
     runs-on: xcode-27
     timeout-minutes: 45
     env:
