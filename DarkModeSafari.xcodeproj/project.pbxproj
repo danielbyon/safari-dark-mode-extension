@@ -29,6 +29,20 @@
 			sourceTree = "<group>";
 			lastKnownFileType = text.plist.xml;
 		};
+		A10000000000000000000001 = {
+			isa = PBXFileReference;
+			path = "SafariWebExtension/Resources/Generated";
+			sourceTree = "<group>";
+			lastKnownFileType = folder;
+		};
+		A10000000000000000000002 = {
+			isa = PBXBuildFile;
+			fileRef = A10000000000000000000001;
+		};
+		A10000000000000000000003 = {
+			isa = PBXBuildFile;
+			fileRef = A10000000000000000000001;
+		};
 		5352B4305EF9188341296B46 = {
 			isa = PBXFileReference;
 			path = "Configuration/Shared.xcconfig";
@@ -85,6 +99,7 @@
 			isa = PBXResourcesBuildPhase;
 			files = (
 				819C7A958AFBF1C8CF1504A0,
+				A10000000000000000000002,
 			);
 			buildActionMask = 2147483647;
 			runOnlyForDeploymentPostprocessing = 0;
@@ -309,6 +324,7 @@
 			isa = PBXResourcesBuildPhase;
 			files = (
 				19C480C193D5523904808576,
+				A10000000000000000000003,
 			);
 			buildActionMask = 2147483647;
 			runOnlyForDeploymentPostprocessing = 0;
@@ -510,6 +526,7 @@
 			children = (
 				C3FF4D023CE1223AEBA55BB9,
 				0486E1B36FF6E0190F63ADF3,
+				A10000000000000000000001,
 				B5F570BD299D160A34D811EA,
 			);
 			sourceTree = "<group>";
