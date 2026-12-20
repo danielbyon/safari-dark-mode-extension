@@ -87,6 +87,7 @@
 		DAD589836E41A500D168547A = {
 			isa = PBXFrameworksBuildPhase;
 			files = (
+				B1B29F0F4EC14E91AC6A55F1,
 			);
 			buildActionMask = 2147483647;
 			runOnlyForDeploymentPostprocessing = 0;
@@ -108,12 +109,13 @@
 			isa = XCBuildConfiguration;
 			name = Debug;
 			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Configuration/SafariWebExtension.entitlements;
 				PRODUCT_NAME = SafariWebExtension;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(APP_BUNDLE_IDENTIFIER).Extension";
 				INFOPLIST_KEY_CFBundleDisplayName = "Dark Mode for Safari";
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				SKIP_INSTALL = YES;
-				INFOPLIST_FILE = "SafariWebExtension/Info.plist";
+				INFOPLIST_FILE = "Configuration/DebugSafariWebExtensionInfo.plist";
 			};
 			baseConfigurationReference = 8EBD6320A603945D5CFD81FA;
 		};
@@ -156,6 +158,7 @@
 			dependencies = (
 			);
 			packageProductDependencies = (
+				A2D1F975AA0A4FF6811A3901,
 			);
 		};
 		123E93C31995C61813B6E840 = {
@@ -170,9 +173,45 @@
 			productName = AppFeature;
 			package = 582681C2EAE02B3F3D399C0C;
 		};
+		A2D1F975AA0A4FF6811A3901 = {
+			isa = XCSwiftPackageProductDependency;
+			productName = PreferencePersistence;
+			package = 582681C2EAE02B3F3D399C0C;
+		};
+		69C5B5C2F7B94C92A89D014E = {
+			isa = XCSwiftPackageProductDependency;
+			productName = PreferencePersistence;
+			package = 582681C2EAE02B3F3D399C0C;
+		};
+		F3104ED7B4554DCFAE647281 = {
+			isa = XCSwiftPackageProductDependency;
+			productName = PreferencePersistence;
+			package = 582681C2EAE02B3F3D399C0C;
+		};
+		C4C15BF2279B4B8CB5FE88D2 = {
+			isa = XCSwiftPackageProductDependency;
+			productName = PreferencePersistence;
+			package = 582681C2EAE02B3F3D399C0C;
+		};
 		731D514C546CF6E02965D420 = {
 			isa = PBXBuildFile;
 			productRef = 0E325CF3311E142D1406C9D1;
+		};
+		B1B29F0F4EC14E91AC6A55F1 = {
+			isa = PBXBuildFile;
+			productRef = A2D1F975AA0A4FF6811A3901;
+		};
+		C3E4D187A1AF4B94ACD1189A = {
+			isa = PBXBuildFile;
+			productRef = 69C5B5C2F7B94C92A89D014E;
+		};
+		E19E2A604D984A32B354F920 = {
+			isa = PBXBuildFile;
+			productRef = F3104ED7B4554DCFAE647281;
+		};
+		92C340B11A1C4B768ABF0D3E = {
+			isa = PBXBuildFile;
+			productRef = C4C15BF2279B4B8CB5FE88D2;
 		};
 		D001DA3E7F5829F99CF5EC97 = {
 			isa = PBXContainerItemProxy;
@@ -202,6 +241,7 @@
 			isa = PBXFrameworksBuildPhase;
 			files = (
 				731D514C546CF6E02965D420,
+				C3E4D187A1AF4B94ACD1189A,
 			);
 			buildActionMask = 2147483647;
 			runOnlyForDeploymentPostprocessing = 0;
@@ -237,8 +277,10 @@
 			isa = XCBuildConfiguration;
 			name = Debug;
 			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Configuration/DarkModeSafari.entitlements;
 				PRODUCT_NAME = DarkModeSafari;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(APP_BUNDLE_IDENTIFIER)";
+				INFOPLIST_FILE = Configuration/DebugAppInfo.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Dark Mode for Safari";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -288,6 +330,7 @@
 			);
 			packageProductDependencies = (
 				0E325CF3311E142D1406C9D1,
+				69C5B5C2F7B94C92A89D014E,
 			);
 		};
 		61BEE7D4E459E5CDB589C221 = {
@@ -312,6 +355,7 @@
 		DFB3011BFB85215DD6CE004B = {
 			isa = PBXFrameworksBuildPhase;
 			files = (
+				E19E2A604D984A32B354F920,
 			);
 			buildActionMask = 2147483647;
 			runOnlyForDeploymentPostprocessing = 0;
@@ -333,12 +377,13 @@
 			isa = XCBuildConfiguration;
 			name = Debug;
 			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Configuration/SafariWebExtension.entitlements;
 				PRODUCT_NAME = SafariWebExtension;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(APP_BUNDLE_IDENTIFIER).Extension";
 				INFOPLIST_KEY_CFBundleDisplayName = "Dark Mode for Safari";
 				APPLICATION_EXTENSION_API_ONLY = YES;
 				SKIP_INSTALL = YES;
-				INFOPLIST_FILE = "SafariWebExtension/Info.plist";
+				INFOPLIST_FILE = "Configuration/DebugSafariWebExtensionInfo.plist";
 			};
 			baseConfigurationReference = 3E321AC8D49F58BF7DE23631;
 		};
@@ -381,6 +426,7 @@
 			dependencies = (
 			);
 			packageProductDependencies = (
+				F3104ED7B4554DCFAE647281,
 			);
 		};
 		D02767C43B01E078EFE03AE4 = {
@@ -427,6 +473,7 @@
 			isa = PBXFrameworksBuildPhase;
 			files = (
 				114D64AE0EFE94D98D5553FC,
+				92C340B11A1C4B768ABF0D3E,
 			);
 			buildActionMask = 2147483647;
 			runOnlyForDeploymentPostprocessing = 0;
@@ -462,8 +509,10 @@
 			isa = XCBuildConfiguration;
 			name = Debug;
 			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Configuration/DarkModeSafari.entitlements;
 				PRODUCT_NAME = DarkModeSafari;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(APP_BUNDLE_IDENTIFIER)";
+				INFOPLIST_FILE = Configuration/DebugAppInfo.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "Dark Mode for Safari";
 			};
 			baseConfigurationReference = 3E321AC8D49F58BF7DE23631;
@@ -507,6 +556,7 @@
 			);
 			packageProductDependencies = (
 				52626A905008BDDDC0E156B7,
+				C4C15BF2279B4B8CB5FE88D2,
 			);
 		};
 		FE0A091FDBFB3E9C31B7A1BD = {

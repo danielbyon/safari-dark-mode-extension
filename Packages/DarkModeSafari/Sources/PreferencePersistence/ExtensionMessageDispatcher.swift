@@ -105,6 +105,59 @@ public protocol PreferenceMessagePort: Sendable {
 
 extension PreferenceStore: PreferenceMessagePort {}
 
+/// Limits a native message connection to the device pause value and rejects writes.
+public struct PauseEverywhereReadPort: PreferenceMessagePort {
+    private let store: PreferenceStore
+
+    public init(store: PreferenceStore) {
+        self.store = store
+    }
+
+    public func read(_ scope: PreferenceScope) throws -> PreferenceSnapshot {
+        guard scope == .device else {
+            throw PreferenceStoreError.invalidScope
+        }
+
+        let snapshot = try store.read(.device)
+        if let value = snapshot.fields["paused"] {
+            switch value {
+            case .bool, .null:
+                break
+            default:
+                throw PreferenceStoreError.invalidOperation
+            }
+        }
+        let fields = snapshot.fields["paused"].map { ["paused": $0] } ?? [:]
+        return PreferenceSnapshot(
+            revision: snapshot.revision,
+            scope: .device,
+            incarnation: snapshot.incarnation,
+            fields: fields,
+            version: snapshot.version,
+            operationID: snapshot.operationID
+        )
+    }
+
+    public func apply(_ operation: PreferenceOperation) throws -> PreferenceSnapshot {
+        throw PreferenceStoreError.invalidOperation
+    }
+}
+
+/// Limits a decoded Safari message to the access query or device-pause readback.
+public enum SafariNativeMessageAdmission {
+    public static func allows(_ request: ExtensionMessageRequest) -> Bool {
+        guard request.version == 1, !request.requestID.isEmpty else { return false }
+        switch request.operation {
+        case "access":
+            return request.scope == nil && request.preference == nil
+        case "read":
+            return request.scope == .device && request.preference == nil
+        default:
+            return false
+        }
+    }
+}
+
 /// Supplies the native access decision without granting authority to browser code.
 public protocol NativeAccessAuthority: Sendable {
     /// Returns the stable access result code.

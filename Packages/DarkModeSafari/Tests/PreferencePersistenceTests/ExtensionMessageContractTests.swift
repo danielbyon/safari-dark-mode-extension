@@ -318,6 +318,35 @@ final class ExtensionMessageContractTests: XCTestCase {
         XCTAssertEqual(try store.read(.global).revision, 0)
     }
 
+    func testSafariNativeMessageAdmissionAllowsOnlyAccessOrDevicePauseRead() {
+        let admitted = [
+            ExtensionMessageRequest(requestID: "pause-read", operation: "read", scope: .device),
+            ExtensionMessageRequest(requestID: "access-check", operation: "access"),
+        ]
+        for request in admitted {
+            XCTAssertTrue(SafariNativeMessageAdmission.allows(request), request.requestID)
+        }
+
+        let denied = [
+            ExtensionMessageRequest(requestID: "write", operation: "apply", scope: .device),
+            ExtensionMessageRequest(requestID: "global-read", operation: "read", scope: .global),
+            ExtensionMessageRequest(requestID: "read-with-preference", operation: "read", scope: .device,
+                                    preference: .init(
+                                        operationID: "60000000-0000-4000-8000-000000000044",
+                                        baseRevision: 0,
+                                        target: .init(scope: .device, expected: nil),
+                                        action: .edit,
+                                        edits: ["paused": .bool(true)]
+                                    )),
+            ExtensionMessageRequest(requestID: "unknown", operation: "relay"),
+            ExtensionMessageRequest(requestID: "future-version", operation: "read", scope: .device, version: 2),
+            ExtensionMessageRequest(requestID: "", operation: "read", scope: .device),
+        ]
+        for request in denied {
+            XCTAssertFalse(SafariNativeMessageAdmission.allows(request), request.requestID)
+        }
+    }
+
     func testMessageEncodingIsStableAndContainsVersionAndCorrelation() throws {
         let request = ExtensionMessageRequest(requestID: "request-5", operation: "access")
         let encoder = JSONEncoder()

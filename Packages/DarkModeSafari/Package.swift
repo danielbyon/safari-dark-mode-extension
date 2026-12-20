@@ -19,14 +19,14 @@ let package = Package(
             .product(name: "StructuredQueries", package: "swift-structured-queries")
         ], resources: [.process("Resources")]),
         .target(name: "AppFeature", dependencies: [
+            "PreferencePersistence",
             .product(name: "ComposableArchitecture", package: "swift-composable-architecture")
         ]),
         .testTarget(name: "PreferencePersistenceTests", dependencies: [
             "PreferencePersistence"
         ], resources: [.copy("Fixtures")]),
         .testTarget(name: "AppFeatureTests", dependencies: [
-            "AppFeature",
-            .product(name: "ComposableArchitecture", package: "swift-composable-architecture")
+            "AppFeature"
         ])
     ]
 )
