@@ -56,7 +56,7 @@ public struct AppView: View {
             } else if let failure = store.pauseRequestFailure {
                 Text(failure.message)
                     .font(.footnote)
-                if store.canRetryInitialPauseRead {
+                if store.canRetryInitialPauseRead || store.canRetryConflictReadback {
                     Button("Retry") {
                         store.send(.retryPauseReadButtonTapped)
                     }

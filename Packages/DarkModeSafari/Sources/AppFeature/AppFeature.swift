@@ -131,6 +131,7 @@ extension DependencyValues {
 
 enum PauseRequestFailure: Error, Equatable, Sendable {
     case failed
+    case conflictReadbackFailed
     case invalidResponse
     case stale
     case unavailable
@@ -139,6 +140,8 @@ enum PauseRequestFailure: Error, Equatable, Sendable {
         switch self {
         case .failed:
             "Pause Everywhere couldn't be read or updated."
+        case .conflictReadbackFailed:
+            "Pause Everywhere changed elsewhere, but its latest state couldn't be read."
         case .invalidResponse:
             "Pause Everywhere returned an invalid response."
         case .stale:
@@ -176,6 +179,10 @@ struct AppFeature {
         var canRetryInitialPauseRead: Bool {
             hasStartedPauseRead && pauseSnapshot == nil && !isPauseRequestInFlight && pauseRequestFailure == .failed
         }
+
+        var canRetryConflictReadback: Bool {
+            pauseSnapshot != nil && !isPauseRequestInFlight && pauseRequestFailure == .conflictReadbackFailed
+        }
     }
 
     enum Action {
@@ -205,12 +212,13 @@ struct AppFeature {
                     case .task:
                         !state.hasStartedPauseRead
                     default:
-                        state.canRetryInitialPauseRead
+                        state.canRetryInitialPauseRead || state.canRetryConflictReadback
                     }
                 guard mayRead, !state.isPauseRequestInFlight else {
                     return .none
                 }
 
+                let retryingConflictReadback = state.canRetryConflictReadback
                 state.hasStartedPauseRead = true
                 state.isPauseRequestInFlight = true
                 state.pauseRequestFailure = nil
@@ -220,7 +228,8 @@ struct AppFeature {
                         let snapshot = try await client.load()
                         await send(.pauseRequestCompleted(.success(.snapshot(snapshot))))
                     } catch {
-                        await send(.pauseRequestCompleted(.failure(PauseRequestFailure.from(error))))
+                        let failure = retryingConflictReadback ? .conflictReadbackFailed : PauseRequestFailure.from(error)
+                        await send(.pauseRequestCompleted(.failure(failure)))
                     }
                 }
 
@@ -295,7 +304,7 @@ struct AppFeature {
                     let latest = try await client.load()
                     return .success(latest.isPaused == isPaused ? .snapshot(latest) : .conflict(latest))
                 } catch {
-                    return .failure(PauseRequestFailure.from(error))
+                    return .failure(.conflictReadbackFailed)
                 }
             default:
                 return .failure(PauseRequestFailure.from(storeFailure))

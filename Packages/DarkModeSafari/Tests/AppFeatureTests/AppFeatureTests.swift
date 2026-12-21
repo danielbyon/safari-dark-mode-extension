@@ -7,7 +7,6 @@ import Testing
 enum PauseConflictFixture: CaseIterable, Sendable {
     case competingFirstWriteMatches
     case competingFirstWriteDiffers
-    case failedRefresh
     case staleFieldsWithReplacement
     case staleFieldsSameTarget
 
@@ -174,16 +173,15 @@ struct AppFeatureTests {
         #expect(events == [.load, .load])
     }
 
-    @Test(arguments: PauseConflictFixture.allCases)
-    func conflictingPauseIntentUsesDisplayedRevisionThenReadsWithoutRewriting(
-        _ fixture: PauseConflictFixture
-    ) async throws {
+    @Test
+    func failedConflictReadbackOffersReadOnlyRetryAndRequiresFreshIntentAfterRefresh() async throws {
+        let fixture = PauseConflictFixture.staleFieldsSameTarget
         let displayed = fixture.displayed
         let latest = fixture.latest
-        let refresh: Result<PauseEverywhereSnapshot, PreferenceStoreError> = fixture == .failedRefresh
-            ? .failure(.invalidOperation)
-            : .success(latest)
-        let trace = PauseClientTrace(loads: [refresh], saveFailure: fixture.saveFailure)
+        let trace = PauseClientTrace(
+            loads: [.failure(.invalidOperation), .failure(.invalidOperation), .success(latest)],
+            saveFailure: fixture.saveFailure
+        )
         let testStore = TestStore(initialState: AppFeature.State(hasStartedPauseRead: true, pauseSnapshot: displayed)) {
             AppFeature()
                 .dependency(\.pauseEverywhereClient, trace.client)
@@ -195,14 +193,79 @@ struct AppFeatureTests {
         }
         await testStore.receive(\.pauseRequestCompleted) {
             $0.isPauseRequestInFlight = false
-            switch fixture {
-            case .failedRefresh:
-                $0.pauseRequestFailure = .failed
-            default:
-                $0.pauseSnapshot = latest
-                if !latest.isPaused {
-                    $0.pauseRequestFailure = .stale
-                }
+            $0.pauseRequestFailure = .conflictReadbackFailed
+        }
+        #expect(testStore.state.pauseSnapshot == displayed)
+        #expect(testStore.state.canRetryConflictReadback)
+
+        await testStore.send(.retryPauseReadButtonTapped) {
+            $0.pauseRequestFailure = nil
+            $0.isPauseRequestInFlight = true
+        }
+        await testStore.receive(\.pauseRequestCompleted) {
+            $0.isPauseRequestInFlight = false
+            $0.pauseRequestFailure = .conflictReadbackFailed
+        }
+
+        await testStore.send(.retryPauseReadButtonTapped) {
+            $0.pauseRequestFailure = nil
+            $0.isPauseRequestInFlight = true
+        }
+        await testStore.receive(\.pauseRequestCompleted) {
+            $0.isPauseRequestInFlight = false
+            $0.pauseSnapshot = latest
+        }
+
+        await testStore.send(.pauseEverywhereChanged(true, displayed: displayed))
+        let eventsAfterStaleIntent = await trace.events
+        #expect(eventsAfterStaleIntent == [
+            .save(revision: displayed.revision, incarnation: displayed.incarnation),
+            .load,
+            .load,
+            .load,
+        ])
+
+        await testStore.send(.pauseEverywhereChanged(true, displayed: latest)) {
+            $0.isPauseRequestInFlight = true
+        }
+        await testStore.receive(\.pauseRequestCompleted) {
+            $0.isPauseRequestInFlight = false
+            $0.pauseSnapshot = PauseEverywhereSnapshot(
+                isPaused: true,
+                revision: latest.revision + 1,
+                incarnation: latest.incarnation,
+                operationID: "00000000-0000-0000-0000-000000000001"
+            )
+        }
+        await testStore.finish()
+        let events = await trace.events
+        #expect(events.count == 5)
+        #expect(events[0] == .save(revision: displayed.revision, incarnation: displayed.incarnation))
+        #expect(events[1...3] == [.load, .load, .load])
+        #expect(events[4] == .save(revision: latest.revision, incarnation: latest.incarnation))
+    }
+
+    @Test(arguments: PauseConflictFixture.allCases)
+    func conflictingPauseIntentUsesDisplayedRevisionThenReadsWithoutRewriting(
+        _ fixture: PauseConflictFixture
+    ) async throws {
+        let displayed = fixture.displayed
+        let latest = fixture.latest
+        let trace = PauseClientTrace(loads: [.success(latest)], saveFailure: fixture.saveFailure)
+        let testStore = TestStore(initialState: AppFeature.State(hasStartedPauseRead: true, pauseSnapshot: displayed)) {
+            AppFeature()
+                .dependency(\.pauseEverywhereClient, trace.client)
+                .dependency(\.uuid, .incrementing)
+        }
+
+        await testStore.send(.pauseEverywhereChanged(true, displayed: displayed)) {
+            $0.isPauseRequestInFlight = true
+        }
+        await testStore.receive(\.pauseRequestCompleted) {
+            $0.isPauseRequestInFlight = false
+            $0.pauseSnapshot = latest
+            if !latest.isPaused {
+                $0.pauseRequestFailure = .stale
             }
         }
         await testStore.send(.retryPauseReadButtonTapped)
