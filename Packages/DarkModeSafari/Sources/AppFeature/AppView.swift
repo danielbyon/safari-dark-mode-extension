@@ -43,27 +43,29 @@ public struct AppView: View {
             if !pauseSession.preferenceStorageAvailable {
                 Text("Shared preferences are unavailable.")
                     .font(.footnote)
-            } else if let displayed = store.pauseSnapshot {
-                Toggle("Pause Everywhere", isOn: Binding(
-                    get: { displayed.isPaused },
-                    set: { store.send(.pauseEverywhereChanged($0, displayed: displayed)) }
-                ))
-                .disabled(store.isPauseRequestInFlight)
-                if let failure = store.pauseRequestFailure {
+            } else {
+                if let displayed = store.pauseSnapshot {
+                    Toggle("Pause Everywhere", isOn: Binding(
+                        get: { displayed.isPaused },
+                        set: { store.send(.pauseEverywhereChanged($0, displayed: displayed)) }
+                    ))
+                    .disabled(store.isPauseRequestInFlight)
+                    if let failure = store.pauseRequestFailure {
+                        Text(failure.message)
+                            .font(.footnote)
+                    }
+                } else if let failure = store.pauseRequestFailure {
                     Text(failure.message)
                         .font(.footnote)
+                } else {
+                    ProgressView("Loading Pause Everywhere")
+                        .font(.footnote)
                 }
-            } else if let failure = store.pauseRequestFailure {
-                Text(failure.message)
-                    .font(.footnote)
-                if store.canRetryInitialPauseRead || store.canRetryConflictReadback {
+                if store.canRetryPauseRead {
                     Button("Retry") {
                         store.send(.retryPauseReadButtonTapped)
                     }
                 }
-            } else {
-                ProgressView("Loading Pause Everywhere")
-                    .font(.footnote)
             }
             DisclosureGroup("Application information", isExpanded: $isAppInformationExpanded) {
                 if let version {

@@ -183,6 +183,10 @@ struct AppFeature {
         var canRetryConflictReadback: Bool {
             pauseSnapshot != nil && !isPauseRequestInFlight && pauseRequestFailure == .conflictReadbackFailed
         }
+
+        var canRetryPauseRead: Bool {
+            canRetryInitialPauseRead || canRetryConflictReadback
+        }
     }
 
     enum Action {

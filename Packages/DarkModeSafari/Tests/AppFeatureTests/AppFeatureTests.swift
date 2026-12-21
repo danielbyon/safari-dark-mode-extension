@@ -135,6 +135,7 @@ struct AppFeatureTests {
             $0.pauseRequestFailure = .unavailable
         }
         #expect(!testStore.state.canRetryInitialPauseRead)
+        #expect(!testStore.state.canRetryPauseRead)
         await testStore.send(.retryPauseReadButtonTapped)
         await testStore.finish()
     }
@@ -158,11 +159,13 @@ struct AppFeatureTests {
             $0.pauseRequestFailure = .failed
         }
         #expect(testStore.state.canRetryInitialPauseRead)
+        #expect(testStore.state.canRetryPauseRead)
         await testStore.send(.task)
         await testStore.send(.retryPauseReadButtonTapped) {
             $0.pauseRequestFailure = nil
             $0.isPauseRequestInFlight = true
         }
+        #expect(!testStore.state.canRetryPauseRead)
         await testStore.receive(\.pauseRequestCompleted) {
             $0.isPauseRequestInFlight = false
             $0.pauseSnapshot = latest
@@ -197,6 +200,7 @@ struct AppFeatureTests {
         }
         #expect(testStore.state.pauseSnapshot == displayed)
         #expect(testStore.state.canRetryConflictReadback)
+        #expect(testStore.state.canRetryPauseRead)
 
         await testStore.send(.retryPauseReadButtonTapped) {
             $0.pauseRequestFailure = nil
