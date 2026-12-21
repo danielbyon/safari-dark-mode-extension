@@ -177,7 +177,7 @@ struct AppFeatureTests {
     }
 
     @Test
-    func failedConflictReadbackOffersReadOnlyRetryAndRequiresFreshIntentAfterRefresh() async throws {
+    func failedConflictReadbackOffersReadOnlyRetryAndRequiresFreshIntentAfterRefresh() async {
         let fixture = PauseConflictFixture.staleFieldsSameTarget
         let displayed = fixture.displayed
         let latest = fixture.latest
@@ -245,7 +245,7 @@ struct AppFeatureTests {
         let events = await trace.events
         #expect(events.count == 5)
         #expect(events[0] == .save(revision: displayed.revision, incarnation: displayed.incarnation))
-        #expect(events[1...3] == [.load, .load, .load])
+        #expect(events[1 ... 3] == [.load, .load, .load])
         #expect(events[4] == .save(revision: latest.revision, incarnation: latest.incarnation))
     }
 

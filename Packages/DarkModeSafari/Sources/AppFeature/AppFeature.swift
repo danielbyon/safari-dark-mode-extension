@@ -232,7 +232,9 @@ struct AppFeature {
                         let snapshot = try await client.load()
                         await send(.pauseRequestCompleted(.success(.snapshot(snapshot))))
                     } catch {
-                        let failure = retryingConflictReadback ? .conflictReadbackFailed : PauseRequestFailure.from(error)
+                        let failure = retryingConflictReadback
+                            ? .conflictReadbackFailed
+                            : PauseRequestFailure.from(error)
                         await send(.pauseRequestCompleted(.failure(failure)))
                     }
                 }
