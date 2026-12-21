@@ -1,21 +1,37 @@
 import ComposableArchitecture
 import SwiftUI
 
-/// The root view owns a separate store for each application window.
+/// One app-owned Pause Everywhere session shared by the application's windows.
+@preconcurrency
+@MainActor
+public final class PauseEverywhereSession {
+    let preferenceStorageAvailable: Bool
+    let store: StoreOf<AppFeature>
+
+    /// Creates shared pause state and read/write coordination for the supplied client.
+    public init(preferenceClient: PauseEverywhereClient) {
+        preferenceStorageAvailable = preferenceClient.isAvailable
+        store = Store(initialState: AppFeature.State()) {
+            AppFeature().dependency(\.pauseEverywhereClient, preferenceClient)
+        }
+    }
+}
+
+/// Shows the shared pause control and keeps application information local to each window.
 public struct AppView: View {
-    private let preferenceStorageAvailable: Bool
+    private let pauseSession: PauseEverywhereSession
 
     @State
-    private var store: StoreOf<AppFeature>
+    private var isAppInformationExpanded = false
 
     private let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+    private var store: StoreOf<AppFeature> {
+        pauseSession.store
+    }
 
-    /// Creates a window with its application information collapsed.
-    public init(preferenceClient: PauseEverywhereClient = .unavailable) {
-        self.preferenceStorageAvailable = preferenceClient.isAvailable
-        _store = State(initialValue: Store(initialState: AppFeature.State()) {
-            AppFeature().dependency(\.pauseEverywhereClient, preferenceClient)
-        })
+    /// Creates a window backed by the app's shared pause session.
+    public init(pauseSession: PauseEverywhereSession) {
+        self.pauseSession = pauseSession
     }
 
     /// Shows the version supplied by the containing application.
@@ -24,13 +40,13 @@ public struct AppView: View {
             Text("Dark Mode for Safari")
                 .font(.title)
                 .accessibilityAddTraits(.isHeader)
-            if !preferenceStorageAvailable {
+            if !pauseSession.preferenceStorageAvailable {
                 Text("Shared preferences are unavailable.")
                     .font(.footnote)
-            } else if let isPaused = store.isPaused {
+            } else if let displayed = store.pauseSnapshot {
                 Toggle("Pause Everywhere", isOn: Binding(
-                    get: { isPaused },
-                    set: { store.send(.pauseEverywhereChanged($0)) }
+                    get: { displayed.isPaused },
+                    set: { store.send(.pauseEverywhereChanged($0, displayed: displayed)) }
                 ))
                 .disabled(store.isPauseRequestInFlight)
                 if let failure = store.pauseRequestFailure {
@@ -40,14 +56,16 @@ public struct AppView: View {
             } else if let failure = store.pauseRequestFailure {
                 Text(failure.message)
                     .font(.footnote)
+                if store.canRetryInitialPauseRead {
+                    Button("Retry") {
+                        store.send(.retryPauseReadButtonTapped)
+                    }
+                }
             } else {
                 ProgressView("Loading Pause Everywhere")
                     .font(.footnote)
             }
-            DisclosureGroup("Application information", isExpanded: Binding(
-                get: { store.isAppInformationExpanded },
-                set: { store.send(.appInformationExpansionChanged($0)) }
-            )) {
+            DisclosureGroup("Application information", isExpanded: $isAppInformationExpanded) {
                 if let version {
                     Text("Version \(version)")
                 }

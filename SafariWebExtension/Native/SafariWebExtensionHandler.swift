@@ -35,9 +35,8 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
     }
 
     private func decodeRequest(from inputItems: [Any]) throws -> ExtensionMessageRequest {
-        guard
-            let item = inputItems.first as? NSExtensionItem,
-            let message = item.userInfo?[SFExtensionMessageKey] as? [String: Any]
+        guard let item = inputItems.first as? NSExtensionItem,
+              let message = item.userInfo?[SFExtensionMessageKey] as? [String: Any]
         else {
             throw SafariWebExtensionHandlerError.missingMessage
         }
@@ -48,11 +47,11 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
 }
 
 private struct UnavailablePreferenceMessagePort: PreferenceMessagePort {
-    func read(_ scope: PreferenceScope) throws -> PreferenceSnapshot {
+    func read(_: PreferenceScope) throws -> PreferenceSnapshot {
         throw SafariWebExtensionHandlerError.unverifiedCaller
     }
 
-    func apply(_ operation: PreferenceOperation) throws -> PreferenceSnapshot {
+    func apply(_: PreferenceOperation) throws -> PreferenceSnapshot {
         throw SafariWebExtensionHandlerError.unverifiedCaller
     }
 }

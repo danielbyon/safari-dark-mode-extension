@@ -1,150 +1,96 @@
-import Foundation
 import ComposableArchitecture
+import Foundation
 import PreferencePersistence
 import Testing
 @testable import AppFeature
 
-private final class UUIDSequence: @unchecked Sendable {
-    private let lock = NSLock()
-    private var values: [UUID]
-
-    init(_ values: [UUID]) {
-        self.values = values
-    }
-
-    func next() -> UUID {
-        lock.lock()
-        defer { lock.unlock() }
-        return values.removeFirst()
-    }
-}
-
-private final class StaleOncePauseClient: @unchecked Sendable {
-    private let lock = NSLock()
-    private var readCount = 0
-    private var operations: [(id: String, revision: Int, incarnation: String?)] = []
-
-    func load() -> PauseEverywhereSnapshot {
-        lock.lock()
-        defer { lock.unlock() }
-        readCount += 1
-        return PauseEverywhereSnapshot(
-            isPaused: false,
-            revision: readCount == 1 ? 4 : 5,
-            incarnation: "device-incarnation"
-        )
-    }
-
-    func save(
-        _ isPaused: Bool,
-        operationID: String,
-        baseRevision: Int,
-        expectedIncarnation: String?
-    ) throws -> PauseEverywhereSnapshot {
-        lock.lock()
-        defer { lock.unlock() }
-        operations.append((operationID, baseRevision, expectedIncarnation))
-        guard operations.count > 1 else {
-            throw PreferenceStoreError.staleFields(["paused"])
-        }
-        return PauseEverywhereSnapshot(
-            isPaused: isPaused,
-            revision: baseRevision + 1,
-            incarnation: expectedIncarnation,
-            operationID: operationID
-        )
-    }
-
-    var savedOperations: [(id: String, revision: Int, incarnation: String?)] {
-        lock.lock()
-        defer { lock.unlock() }
-        return operations
-    }
-}
-
-private enum PauseConflictFixture: CaseIterable, Sendable {
+enum PauseConflictFixture: CaseIterable, Sendable {
     case competingFirstWriteMatches
     case competingFirstWriteDiffers
-    case staleFieldsWithReplacement
     case failedRefresh
+    case staleFieldsWithReplacement
+    case staleFieldsSameTarget
+
+    var displayed: PauseEverywhereSnapshot {
+        .init(
+            isPaused: false,
+            revision: 4,
+            incarnation: self == .staleFieldsWithReplacement || self == .staleFieldsSameTarget ? "original" : nil
+        )
+    }
+
+    var latest: PauseEverywhereSnapshot {
+        .init(
+            isPaused: self == .competingFirstWriteMatches,
+            revision: 5,
+            incarnation: self == .staleFieldsSameTarget ? "original" : "replacement"
+        )
+    }
+
+    var saveFailure: PreferenceStoreError {
+        switch self {
+        case .staleFieldsWithReplacement,
+             .staleFieldsSameTarget:
+            .staleFields(["paused"])
+        default:
+            .targetChanged
+        }
+    }
 }
 
-private actor ConflictingPauseClient {
-    let fixture: PauseConflictFixture
-    private(set) var readCount = 0
-    private(set) var savedIncarnations: [String?] = []
-
-    init(_ fixture: PauseConflictFixture) {
-        self.fixture = fixture
+private actor PauseClientTrace {
+    enum Event: Equatable {
+        case load
+        case save(revision: Int, incarnation: String?)
     }
 
-    func load() throws -> PauseEverywhereSnapshot {
-        readCount += 1
-        if readCount == 1 {
-            return PauseEverywhereSnapshot(
-                isPaused: false,
-                revision: 4,
-                incarnation: fixture == .staleFieldsWithReplacement ? "original" : nil
-            )
-        }
-        if fixture == .failedRefresh {
+    private(set) var events: [Event] = []
+    var loads: [Result<PauseEverywhereSnapshot, PreferenceStoreError>]
+    var saveFailure: PreferenceStoreError?
+
+    init(loads: [Result<PauseEverywhereSnapshot, PreferenceStoreError>], saveFailure: PreferenceStoreError? = nil) {
+        self.loads = loads
+        self.saveFailure = saveFailure
+    }
+
+    nonisolated var client: PauseEverywhereClient {
+        PauseEverywhereClient(
+            isAvailable: true,
+            load: { try await self.load() },
+            save: { try await self.save($0, id: $1, revision: $2, incarnation: $3) }
+        )
+    }
+
+    private func load() throws -> PauseEverywhereSnapshot {
+        events.append(.load)
+        guard !loads.isEmpty else {
             throw PreferenceStoreError.invalidOperation
         }
-        return PauseEverywhereSnapshot(
-            isPaused: fixture == .competingFirstWriteMatches,
-            revision: 5,
-            incarnation: "replacement"
-        )
+
+        return try loads.removeFirst().get()
     }
 
-    func save(
+    private func save(
         _ isPaused: Bool,
-        operationID: String,
-        baseRevision: Int,
-        expectedIncarnation: String?
+        id: String,
+        revision: Int,
+        incarnation: String?
     ) throws -> PauseEverywhereSnapshot {
-        savedIncarnations.append(expectedIncarnation)
-        if savedIncarnations.count == 1 {
-            if fixture == .staleFieldsWithReplacement {
-                throw PreferenceStoreError.staleFields(["paused"])
-            }
-            throw PreferenceStoreError.targetChanged
+        events.append(.save(revision: revision, incarnation: incarnation))
+        if let failure = saveFailure {
+            saveFailure = nil
+            throw failure
         }
-        return PauseEverywhereSnapshot(
-            isPaused: isPaused,
-            revision: baseRevision + 1,
-            incarnation: expectedIncarnation,
-            operationID: operationID
-        )
+        return .init(isPaused: isPaused, revision: revision + 1, incarnation: incarnation, operationID: id)
     }
 }
 
 @MainActor
 struct AppFeatureTests {
     @Test
-    func informationStartsCollapsed() {
-        #expect(!AppFeature.State().isAppInformationExpanded)
-    }
-
-    @Test
-    func expandingAndCollapsingInformation() async {
-        let store = TestStore(initialState: AppFeature.State()) {
-            AppFeature()
-        }
-
-        await store.send(.appInformationExpansionChanged(true)) {
-            $0.isAppInformationExpanded = true
-        }
-        await store.send(.appInformationExpansionChanged(true))
-        await store.send(.appInformationExpansionChanged(false)) {
-            $0.isAppInformationExpanded = false
-        }
-        await store.finish()
-    }
-
-    @Test
     func pauseEverywhereWritesToSharedStoreAndExtensionCanReadItBack() async throws {
-        let containerURL = FileManager.default.temporaryDirectory
+        let containerURL = FileManager.default
+            .temporaryDirectory
             .appendingPathComponent("PauseEverywhere-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: containerURL, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: containerURL) }
@@ -153,27 +99,21 @@ struct AppFeatureTests {
         let appStore = try AppGroupPreferenceStore.open(groupIdentifier: groupIdentifier) { _ in containerURL }
         let extensionStore = try AppGroupPreferenceStore.open(groupIdentifier: groupIdentifier) { _ in containerURL }
         let client = PauseEverywhereClient(store: appStore)
-        let operationID = UUID(uuidString: "60000000-0000-4000-8000-000000000041")!
+        let operationID = try #require(UUID(uuidString: "60000000-0000-4000-8000-000000000041"))
         let testStore = TestStore(initialState: AppFeature.State()) {
             AppFeature()
                 .dependency(\.pauseEverywhereClient, client)
                 .dependency(\.uuid, UUIDGenerator { operationID })
         }
 
-        await testStore.send(.task) {
-            $0.isPauseRequestInFlight = true
-        }
-        await testStore.receive(\.pauseRequestCompleted) {
-            $0.isPauseRequestInFlight = false
-            $0.isPaused = false
-        }
-        await testStore.send(.pauseEverywhereChanged(true)) {
-            $0.isPauseRequestInFlight = true
-        }
-        await testStore.receive(\.pauseRequestCompleted) {
-            $0.isPauseRequestInFlight = false
-            $0.isPaused = true
-        }
+        testStore.exhaustivity = .off
+        await testStore.send(.task)
+        await testStore.receive(\.pauseRequestCompleted)
+        let displayed = try #require(testStore.state.pauseSnapshot)
+        #expect(!displayed.isPaused)
+        await testStore.send(.pauseEverywhereChanged(true, displayed: displayed))
+        await testStore.receive(\.pauseRequestCompleted)
+        #expect(testStore.state.pauseSnapshot?.isPaused == true)
         await testStore.finish()
 
         let request = ExtensionMessageRequest(requestID: "pause-readback-1", operation: "read", scope: .device)
@@ -187,105 +127,119 @@ struct AppFeatureTests {
     }
 
     @Test
-    func unavailablePreferenceStoreLeavesPauseControlUnavailable() async {
+    func unavailablePreferenceStoreNeverOffersReadRetry() async {
         let testStore = TestStore(initialState: AppFeature.State()) {
-            AppFeature()
-                .dependency(\.pauseEverywhereClient, .unavailable)
+            AppFeature().dependency(\.pauseEverywhereClient, .unavailable)
         }
 
         await testStore.send(.task) {
             $0.pauseRequestFailure = .unavailable
         }
-        #expect(testStore.state.isPaused == nil)
+        #expect(!testStore.state.canRetryInitialPauseRead)
+        await testStore.send(.retryPauseReadButtonTapped)
         await testStore.finish()
     }
 
-    @Test(arguments: PauseConflictFixture.allCases)
-    fileprivate func pauseEverywhereRefreshesConflictWithoutWritingToReplacement(
-        _ fixture: PauseConflictFixture
-    ) async {
-        let clientState = ConflictingPauseClient(fixture)
-        let client = PauseEverywhereClient(
-            isAvailable: true,
-            load: { try await clientState.load() },
-            save: { isPaused, operationID, baseRevision, expectedIncarnation in
-                try await clientState.save(
-                    isPaused,
-                    operationID: operationID,
-                    baseRevision: baseRevision,
-                    expectedIncarnation: expectedIncarnation
-                )
-            }
-        )
+    @Test
+    func initialFailureWaitsForExplicitReadRetryAndDoesNotRunAnotherWindowTask() async {
+        let latest = PauseConflictFixture.staleFieldsSameTarget.latest
+        let trace = PauseClientTrace(loads: [.failure(.invalidOperation), .success(latest)])
         let testStore = TestStore(initialState: AppFeature.State()) {
+            AppFeature().dependency(\.pauseEverywhereClient, trace.client)
+        }
+
+        await testStore.send(.retryPauseReadButtonTapped)
+        await testStore.send(.pauseEverywhereChanged(true, displayed: latest))
+        await testStore.send(.task) {
+            $0.hasStartedPauseRead = true
+            $0.isPauseRequestInFlight = true
+        }
+        await testStore.receive(\.pauseRequestCompleted) {
+            $0.isPauseRequestInFlight = false
+            $0.pauseRequestFailure = .failed
+        }
+        #expect(testStore.state.canRetryInitialPauseRead)
+        await testStore.send(.task)
+        await testStore.send(.retryPauseReadButtonTapped) {
+            $0.pauseRequestFailure = nil
+            $0.isPauseRequestInFlight = true
+        }
+        await testStore.receive(\.pauseRequestCompleted) {
+            $0.isPauseRequestInFlight = false
+            $0.pauseSnapshot = latest
+        }
+        await testStore.send(.task)
+        await testStore.finish()
+        let events = await trace.events
+        #expect(events == [.load, .load])
+    }
+
+    @Test(arguments: PauseConflictFixture.allCases)
+    func conflictingPauseIntentUsesDisplayedRevisionThenReadsWithoutRewriting(
+        _ fixture: PauseConflictFixture
+    ) async throws {
+        let displayed = fixture.displayed
+        let latest = fixture.latest
+        let refresh: Result<PauseEverywhereSnapshot, PreferenceStoreError> = fixture == .failedRefresh
+            ? .failure(.invalidOperation)
+            : .success(latest)
+        let trace = PauseClientTrace(loads: [refresh], saveFailure: fixture.saveFailure)
+        let testStore = TestStore(initialState: AppFeature.State(hasStartedPauseRead: true, pauseSnapshot: displayed)) {
             AppFeature()
-                .dependency(\.pauseEverywhereClient, client)
+                .dependency(\.pauseEverywhereClient, trace.client)
                 .dependency(\.uuid, .incrementing)
         }
 
-        await testStore.send(.pauseEverywhereChanged(true)) {
+        await testStore.send(.pauseEverywhereChanged(true, displayed: displayed)) {
             $0.isPauseRequestInFlight = true
         }
         await testStore.receive(\.pauseRequestCompleted) {
             $0.isPauseRequestInFlight = false
             switch fixture {
-            case .competingFirstWriteMatches:
-                $0.isPaused = true
-            case .competingFirstWriteDiffers, .staleFieldsWithReplacement:
-                $0.isPaused = false
-                $0.pauseRequestFailure = .stale
             case .failedRefresh:
                 $0.pauseRequestFailure = .failed
+            default:
+                $0.pauseSnapshot = latest
+                if !latest.isPaused {
+                    $0.pauseRequestFailure = .stale
+                }
+            }
+        }
+        await testStore.send(.retryPauseReadButtonTapped)
+        if fixture == .staleFieldsSameTarget {
+            // A delayed intent from another window may not rebind to the refreshed revision.
+            await testStore.send(.pauseEverywhereChanged(true, displayed: displayed))
+            let eventsBeforeFreshTap = await trace.events
+            #expect(eventsBeforeFreshTap == [
+                .save(revision: displayed.revision, incarnation: displayed.incarnation),
+                .load,
+            ])
+            // A new tap bound to the refreshed display is allowed to write.
+            let operationID = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000001"))
+            let updated = PauseEverywhereSnapshot(
+                isPaused: true,
+                revision: latest.revision + 1,
+                incarnation: latest.incarnation,
+                operationID: operationID.uuidString
+            )
+            await testStore.send(.pauseEverywhereChanged(true, displayed: latest)) {
+                $0.isPauseRequestInFlight = true
+                $0.pauseRequestFailure = nil
+            }
+            await testStore.receive(\.pauseRequestCompleted) {
+                $0.isPauseRequestInFlight = false
+                $0.pauseSnapshot = updated
             }
         }
         await testStore.finish()
-
-        let readCount = await clientState.readCount
-        let savedIncarnations = await clientState.savedIncarnations
-        #expect(readCount == 2)
-        #expect(savedIncarnations == [
-            fixture == .staleFieldsWithReplacement ? "original" : nil
-        ])
-    }
-
-    @Test
-    func pauseEverywhereRetriesOnceWithFreshRevisionAndOperationID() async {
-        let clientState = StaleOncePauseClient()
-        let client = PauseEverywhereClient(
-            isAvailable: true,
-            load: { clientState.load() },
-            save: { isPaused, operationID, baseRevision, expectedIncarnation in
-                try clientState.save(
-                    isPaused,
-                    operationID: operationID,
-                    baseRevision: baseRevision,
-                    expectedIncarnation: expectedIncarnation
-                )
-            }
-        )
-        let operationIDs = [
-            UUID(uuidString: "60000000-0000-4000-8000-000000000042")!,
-            UUID(uuidString: "60000000-0000-4000-8000-000000000043")!,
+        let events = await trace.events
+        var expectedEvents: [PauseClientTrace.Event] = [
+            .save(revision: displayed.revision, incarnation: displayed.incarnation),
+            .load,
         ]
-        let uuidSequence = UUIDSequence(operationIDs)
-        let testStore = TestStore(initialState: AppFeature.State()) {
-            AppFeature()
-                .dependency(\.pauseEverywhereClient, client)
-                .dependency(\.uuid, UUIDGenerator { uuidSequence.next() })
+        if fixture == .staleFieldsSameTarget {
+            expectedEvents.append(.save(revision: latest.revision, incarnation: latest.incarnation))
         }
-
-        await testStore.send(.pauseEverywhereChanged(true)) {
-            $0.isPauseRequestInFlight = true
-        }
-        await testStore.receive(\.pauseRequestCompleted) {
-            $0.isPauseRequestInFlight = false
-            $0.isPaused = true
-        }
-        await testStore.finish()
-
-        let savedOperations = clientState.savedOperations
-        #expect(savedOperations.map(\.id) == operationIDs.map(\.uuidString))
-        #expect(savedOperations.map(\.revision) == [4, 5])
-        #expect(savedOperations.allSatisfy { $0.incarnation == "device-incarnation" })
+        #expect(events == expectedEvents)
     }
 }

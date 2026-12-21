@@ -330,14 +330,18 @@ final class ExtensionMessageContractTests: XCTestCase {
         let denied = [
             ExtensionMessageRequest(requestID: "write", operation: "apply", scope: .device),
             ExtensionMessageRequest(requestID: "global-read", operation: "read", scope: .global),
-            ExtensionMessageRequest(requestID: "read-with-preference", operation: "read", scope: .device,
-                                    preference: .init(
-                                        operationID: "60000000-0000-4000-8000-000000000044",
-                                        baseRevision: 0,
-                                        target: .init(scope: .device, expected: nil),
-                                        action: .edit,
-                                        edits: ["paused": .bool(true)]
-                                    )),
+            ExtensionMessageRequest(
+                requestID: "read-with-preference",
+                operation: "read",
+                scope: .device,
+                preference: .init(
+                    operationID: "60000000-0000-4000-8000-000000000044",
+                    baseRevision: 0,
+                    target: .init(scope: .device, expected: nil),
+                    action: .edit,
+                    edits: ["paused": .bool(true)]
+                )
+            ),
             ExtensionMessageRequest(requestID: "unknown", operation: "relay"),
             ExtensionMessageRequest(requestID: "future-version", operation: "read", scope: .device, version: 2),
             ExtensionMessageRequest(requestID: "", operation: "read", scope: .device),

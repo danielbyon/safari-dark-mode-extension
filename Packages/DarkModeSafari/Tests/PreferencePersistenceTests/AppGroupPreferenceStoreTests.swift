@@ -5,7 +5,8 @@ import XCTest
 final class AppGroupPreferenceStoreTests: XCTestCase {
     func testOpensTheDatabaseInTheInjectedContainer() throws {
         let groupIdentifier = "group.example.DarkModeSafari.debug"
-        let containerURL = FileManager.default.temporaryDirectory
+        let containerURL = FileManager.default
+            .temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: containerURL, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: containerURL) }
@@ -23,7 +24,8 @@ final class AppGroupPreferenceStoreTests: XCTestCase {
     }
 
     func testDoesNotFallBackWhenTheContainerIsUnavailable() throws {
-        let containerURL = FileManager.default.temporaryDirectory
+        let containerURL = FileManager.default
+            .temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: containerURL) }
 

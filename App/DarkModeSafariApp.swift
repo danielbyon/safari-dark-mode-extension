@@ -5,20 +5,23 @@ import SwiftUI
 
 @main
 struct DarkModeSafariApp: App {
-    private let preferenceClient: PauseEverywhereClient
+    @State
+    private var pauseSession: PauseEverywhereSession
 
     init() {
         let groupIdentifier = Bundle.main.object(forInfoDictionaryKey: "AppGroupIdentifier") as? String ?? ""
+        let preferenceClient: PauseEverywhereClient
         if let preferenceStore = try? AppGroupPreferenceStore.open(groupIdentifier: groupIdentifier) {
-            self.preferenceClient = PauseEverywhereClient(store: preferenceStore)
+            preferenceClient = PauseEverywhereClient(store: preferenceStore)
         } else {
-            self.preferenceClient = .unavailable
+            preferenceClient = .unavailable
         }
+        _pauseSession = State(initialValue: PauseEverywhereSession(preferenceClient: preferenceClient))
     }
 
     var body: some Scene {
         WindowGroup {
-            AppView(preferenceClient: preferenceClient)
+            AppView(pauseSession: pauseSession)
         }
     }
 }

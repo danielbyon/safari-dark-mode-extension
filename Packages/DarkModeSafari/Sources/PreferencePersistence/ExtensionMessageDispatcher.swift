@@ -109,10 +109,12 @@ extension PreferenceStore: PreferenceMessagePort {}
 public struct PauseEverywhereReadPort: PreferenceMessagePort {
     private let store: PreferenceStore
 
+    /// Creates a read-only projection over the device preference store.
     public init(store: PreferenceStore) {
         self.store = store
     }
 
+    /// Reads the device pause field without exposing any other preference fields.
     public func read(_ scope: PreferenceScope) throws -> PreferenceSnapshot {
         guard scope == .device else {
             throw PreferenceStoreError.invalidScope
@@ -121,7 +123,8 @@ public struct PauseEverywhereReadPort: PreferenceMessagePort {
         let snapshot = try store.read(.device)
         if let value = snapshot.fields["paused"] {
             switch value {
-            case .bool, .null:
+            case .bool,
+                 .null:
                 break
             default:
                 throw PreferenceStoreError.invalidOperation
@@ -138,15 +141,20 @@ public struct PauseEverywhereReadPort: PreferenceMessagePort {
         )
     }
 
-    public func apply(_ operation: PreferenceOperation) throws -> PreferenceSnapshot {
+    /// Rejects every attempted mutation through this read-only port.
+    public func apply(_: PreferenceOperation) throws -> PreferenceSnapshot {
         throw PreferenceStoreError.invalidOperation
     }
 }
 
 /// Limits a decoded Safari message to the access query or device-pause readback.
 public enum SafariNativeMessageAdmission {
+    /// Returns whether the decoded request has an admitted operation and shape.
     public static func allows(_ request: ExtensionMessageRequest) -> Bool {
-        guard request.version == 1, !request.requestID.isEmpty else { return false }
+        guard request.version == 1, !request.requestID.isEmpty else {
+            return false
+        }
+
         switch request.operation {
         case "access":
             return request.scope == nil && request.preference == nil

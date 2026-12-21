@@ -1,15 +1,15 @@
-import Foundation
 import ComposableArchitecture
+import Foundation
 import PreferencePersistence
 
 /// A snapshot of the device-level Pause Everywhere value and its store revision.
-public struct PauseEverywhereSnapshot: Equatable, Sendable {
-    public let isPaused: Bool
-    public let revision: Int
-    public let incarnation: String?
-    public let operationID: String?
+struct PauseEverywhereSnapshot: Equatable, Sendable {
+    let isPaused: Bool
+    let revision: Int
+    let incarnation: String?
+    let operationID: String?
 
-    public init(isPaused: Bool, revision: Int, incarnation: String?, operationID: String? = nil) {
+    init(isPaused: Bool, revision: Int, incarnation: String?, operationID: String? = nil) {
         self.isPaused = isPaused
         self.revision = revision
         self.incarnation = incarnation
@@ -19,20 +19,21 @@ public struct PauseEverywhereSnapshot: Equatable, Sendable {
 
 /// Reads and changes Pause Everywhere through the shared preference store.
 public struct PauseEverywhereClient: Sendable {
-    public let isAvailable: Bool
+    let isAvailable: Bool
     private let loadOperation: @Sendable () async throws -> PauseEverywhereSnapshot
     private let saveOperation: @Sendable (Bool, String, Int, String?) async throws -> PauseEverywhereSnapshot
 
-    public init(
+    init(
         isAvailable: Bool,
         load: @escaping @Sendable () async throws -> PauseEverywhereSnapshot,
         save: @escaping @Sendable (Bool, String, Int, String?) async throws -> PauseEverywhereSnapshot
     ) {
         self.isAvailable = isAvailable
-        self.loadOperation = load
-        self.saveOperation = save
+        loadOperation = load
+        saveOperation = save
     }
 
+    /// Connects the app-session preference client to the supplied shared store.
     public init(store: PreferenceStore) {
         self.init(
             isAvailable: true,
@@ -51,16 +52,17 @@ public struct PauseEverywhereClient: Sendable {
                 guard snapshot.operationID == operationID else {
                     throw PreferenceStoreError.invalidOperation
                 }
+
                 return try Self.snapshot(from: snapshot)
             }
         )
     }
 
-    public func load() async throws -> PauseEverywhereSnapshot {
+    func load() async throws -> PauseEverywhereSnapshot {
         try await loadOperation()
     }
 
-    public func save(
+    func save(
         _ isPaused: Bool,
         operationID: String,
         baseRevision: Int,
@@ -69,6 +71,7 @@ public struct PauseEverywhereClient: Sendable {
         try await saveOperation(isPaused, operationID, baseRevision, expectedIncarnation)
     }
 
+    /// A fail-closed client for an unavailable shared container.
     public static var unavailable: Self {
         Self(
             isAvailable: false,
@@ -110,8 +113,13 @@ private enum PauseEverywhereClientError: Error {
 }
 
 private enum PauseEverywhereClientKey: DependencyKey {
-    static var liveValue: PauseEverywhereClient { .unavailable }
-    static var testValue: PauseEverywhereClient { .unavailable }
+    static var liveValue: PauseEverywhereClient {
+        .unavailable
+    }
+
+    static var testValue: PauseEverywhereClient {
+        .unavailable
+    }
 }
 
 extension DependencyValues {
@@ -140,11 +148,11 @@ enum PauseRequestFailure: Error, Equatable, Sendable {
         }
     }
 
-    static func from(_ error: any Error) -> Self {
-        if error is PauseEverywhereClientError {
+    static func from(_ failure: any Error) -> Self {
+        if failure is PauseEverywhereClientError {
             return .unavailable
         }
-        if let error = error as? PreferenceStoreError, case .staleFields = error {
+        if let storeFailure = failure as? PreferenceStoreError, case .staleFields = storeFailure {
             return .stale
         }
         return .failed
@@ -160,36 +168,50 @@ enum PauseRequestOutcome: Sendable {
 struct AppFeature {
     @ObservableState
     struct State: Equatable {
-        var isAppInformationExpanded = false
+        var hasStartedPauseRead = false
         var isPauseRequestInFlight = false
-        var isPaused: Bool?
+        var pauseSnapshot: PauseEverywhereSnapshot?
         var pauseRequestFailure: PauseRequestFailure?
+
+        var canRetryInitialPauseRead: Bool {
+            hasStartedPauseRead && pauseSnapshot == nil && !isPauseRequestInFlight && pauseRequestFailure == .failed
+        }
     }
 
     enum Action {
-        case appInformationExpansionChanged(Bool)
-        case pauseEverywhereChanged(Bool)
+        case pauseEverywhereChanged(Bool, displayed: PauseEverywhereSnapshot)
         case pauseRequestCompleted(Result<PauseRequestOutcome, PauseRequestFailure>)
+        case retryPauseReadButtonTapped
         case task
     }
 
-    @Dependency(\.pauseEverywhereClient) var pauseEverywhereClient
-    @Dependency(\.uuid) var uuid
+    @Dependency(\.pauseEverywhereClient)
+    var pauseEverywhereClient
+    @Dependency(\.uuid)
+    var uuid
 
     var body: some ReducerOf<Self> {
         Reduce { state, action in
             switch action {
-            case let .appInformationExpansionChanged(expanded):
-                state.isAppInformationExpanded = expanded
-                return .none
-
-            case .task:
+            case .task,
+                 .retryPauseReadButtonTapped:
                 guard pauseEverywhereClient.isAvailable else {
                     state.pauseRequestFailure = .unavailable
                     return .none
                 }
-                guard !state.isPauseRequestInFlight else { return .none }
 
+                let mayRead =
+                    switch action {
+                    case .task:
+                        !state.hasStartedPauseRead
+                    default:
+                        state.canRetryInitialPauseRead
+                    }
+                guard mayRead, !state.isPauseRequestInFlight else {
+                    return .none
+                }
+
+                state.hasStartedPauseRead = true
                 state.isPauseRequestInFlight = true
                 state.pauseRequestFailure = nil
                 let client = pauseEverywhereClient
@@ -202,19 +224,27 @@ struct AppFeature {
                     }
                 }
 
-            case let .pauseEverywhereChanged(isPaused):
+            case let .pauseEverywhereChanged(isPaused, displayed):
                 guard pauseEverywhereClient.isAvailable else {
                     state.pauseRequestFailure = .unavailable
                     return .none
                 }
-                guard !state.isPauseRequestInFlight, state.isPaused != isPaused else { return .none }
+                guard !state.isPauseRequestInFlight, state.pauseSnapshot == displayed,
+                      displayed.isPaused != isPaused else {
+                    return .none
+                }
 
                 state.isPauseRequestInFlight = true
                 state.pauseRequestFailure = nil
                 let client = pauseEverywhereClient
-                let uuid = self.uuid
+                let operationID = uuid().uuidString
                 return .run { send in
-                    let result = await Self.updatePauseEverywhere(isPaused, client: client, uuid: { uuid() })
+                    let result = await Self.updatePauseEverywhere(
+                        isPaused,
+                        displayed: displayed,
+                        client: client,
+                        operationID: operationID
+                    )
                     await send(.pauseRequestCompleted(result))
                 }
 
@@ -222,10 +252,10 @@ struct AppFeature {
                 state.isPauseRequestInFlight = false
                 switch result {
                 case let .success(.snapshot(snapshot)):
-                    state.isPaused = snapshot.isPaused
+                    state.pauseSnapshot = snapshot
                     state.pauseRequestFailure = nil
                 case let .success(.conflict(snapshot)):
-                    state.isPaused = snapshot.isPaused
+                    state.pauseSnapshot = snapshot
                     state.pauseRequestFailure = .stale
                 case let .failure(failure):
                     state.pauseRequestFailure = failure
@@ -237,58 +267,39 @@ struct AppFeature {
 
     private static func updatePauseEverywhere(
         _ isPaused: Bool,
+        displayed: PauseEverywhereSnapshot,
         client: PauseEverywhereClient,
-        uuid: @Sendable () -> UUID
+        operationID: String
     ) async -> Result<PauseRequestOutcome, PauseRequestFailure> {
         do {
-            var snapshot = try await client.load()
-            for attempt in 0...1 {
-                if snapshot.isPaused == isPaused {
-                    return .success(.snapshot(snapshot))
-                }
-
-                let operationID = uuid().uuidString
-                do {
-                    let updated = try await client.save(
-                        isPaused,
-                        operationID: operationID,
-                        baseRevision: snapshot.revision,
-                        expectedIncarnation: snapshot.incarnation
-                    )
-                    guard updated.operationID == operationID else {
-                        return .failure(.invalidResponse)
-                    }
-                    return .success(.snapshot(updated))
-                } catch {
-                    guard let storeError = error as? PreferenceStoreError else {
-                        return .failure(PauseRequestFailure.from(error))
-                    }
-                    let mayRetrySameTarget: Bool
-                    switch storeError {
-                    case .staleFields:
-                        mayRetrySameTarget = true
-                    case .targetChanged:
-                        mayRetrySameTarget = false
-                    default:
-                        return .failure(PauseRequestFailure.from(error))
-                    }
-
-                    let latest = try await client.load()
-                    if latest.isPaused == isPaused {
-                        return .success(.snapshot(latest))
-                    }
-                    // An old toggle may retry once, but only against the same incarnation.
-                    guard attempt == 0, mayRetrySameTarget,
-                          latest.incarnation == snapshot.incarnation
-                    else {
-                        return .success(.conflict(latest))
-                    }
-                    snapshot = latest
-                }
+            let updated = try await client.save(
+                isPaused,
+                operationID: operationID,
+                baseRevision: displayed.revision,
+                expectedIncarnation: displayed.incarnation
+            )
+            guard updated.operationID == operationID else {
+                return .failure(.invalidResponse)
             }
-            return .failure(.stale)
+
+            return .success(.snapshot(updated))
         } catch {
-            return .failure(PauseRequestFailure.from(error))
+            guard let storeFailure = error as? PreferenceStoreError else {
+                return .failure(PauseRequestFailure.from(error))
+            }
+
+            switch storeFailure {
+            case .staleFields,
+                 .targetChanged:
+                do {
+                    let latest = try await client.load()
+                    return .success(latest.isPaused == isPaused ? .snapshot(latest) : .conflict(latest))
+                } catch {
+                    return .failure(PauseRequestFailure.from(error))
+                }
+            default:
+                return .failure(PauseRequestFailure.from(storeFailure))
+            }
         }
     }
 }
