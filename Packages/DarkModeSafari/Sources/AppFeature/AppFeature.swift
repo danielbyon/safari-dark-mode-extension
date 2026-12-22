@@ -59,6 +59,7 @@ public struct PauseEverywhereClient: Sendable {
     }
 
     /// Creates a client that retries a failed database open on its next explicit operation.
+    @preconcurrency
     public init(openStore: @escaping @Sendable () throws -> PreferenceStore) {
         let sharedStore = RetryablePreferenceStore(openStore: openStore)
         self.init(
@@ -78,6 +79,7 @@ public struct PauseEverywhereClient: Sendable {
                 guard snapshot.operationID == operationID else {
                     throw PreferenceStoreError.invalidOperation
                 }
+
                 return try Self.snapshot(from: snapshot)
             }
         )
@@ -145,10 +147,15 @@ private final class RetryablePreferenceStore: @unchecked Sendable {
     func withStore<Value>(_ operation: (PreferenceStore) throws -> Value) throws -> Value {
         lock.lock()
         defer { lock.unlock() }
-        if store == nil {
-            store = try openStore()
+        let resolvedStore: PreferenceStore
+        if let store {
+            resolvedStore = store
+        } else {
+            let openedStore = try openStore()
+            store = openedStore
+            resolvedStore = openedStore
         }
-        return try operation(store!)
+        return try operation(resolvedStore)
     }
 }
 

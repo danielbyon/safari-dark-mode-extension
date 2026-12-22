@@ -162,7 +162,8 @@ struct AppFeatureTests {
 
     @Test
     func explicitRetryReopensStoreAfterTransientInitialOpenFailure() async throws {
-        let databaseURL = FileManager.default.temporaryDirectory
+        let databaseURL = FileManager.default
+            .temporaryDirectory
             .appendingPathComponent("PauseRetry-\(UUID().uuidString).sqlite")
         defer {
             try? FileManager.default.removeItem(at: databaseURL)

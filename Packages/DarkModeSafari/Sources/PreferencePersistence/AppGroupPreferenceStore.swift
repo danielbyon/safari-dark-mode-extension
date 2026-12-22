@@ -18,6 +18,7 @@ public enum AppGroupPreferenceStore {
         guard let containerURL = containerURLProvider(groupIdentifier) else {
             throw AppGroupPreferenceStoreError.containerUnavailable
         }
+
         return containerURL.appendingPathComponent(databaseFileName, isDirectory: false)
     }
 
