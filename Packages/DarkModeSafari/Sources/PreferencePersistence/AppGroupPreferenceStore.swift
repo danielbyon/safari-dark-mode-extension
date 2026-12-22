@@ -5,6 +5,22 @@ public enum AppGroupPreferenceStore {
     /// The database file shared by the app and Safari extension.
     public static let databaseFileName = "preferences.sqlite"
 
+    /// Resolves the shared database path without opening the database.
+    public static func databaseURL(
+        groupIdentifier: String,
+        containerURLProvider: (String) -> URL? = { identifier in
+            FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: identifier)
+        }
+    ) throws -> URL {
+        guard !groupIdentifier.isEmpty else {
+            throw AppGroupPreferenceStoreError.invalidGroupIdentifier
+        }
+        guard let containerURL = containerURLProvider(groupIdentifier) else {
+            throw AppGroupPreferenceStoreError.containerUnavailable
+        }
+        return containerURL.appendingPathComponent(databaseFileName, isDirectory: false)
+    }
+
     /// Opens the database inside the container for `groupIdentifier`.
     ///
     /// Tests can inject the container lookup. If the system cannot provide the
@@ -15,15 +31,10 @@ public enum AppGroupPreferenceStore {
             FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: identifier)
         }
     ) throws -> PreferenceStore {
-        guard !groupIdentifier.isEmpty else {
-            throw AppGroupPreferenceStoreError.invalidGroupIdentifier
-        }
-        guard let containerURL = containerURLProvider(groupIdentifier) else {
-            throw AppGroupPreferenceStoreError.containerUnavailable
-        }
-
-        let databaseURL = containerURL.appendingPathComponent(databaseFileName, isDirectory: false)
-        return try PreferenceStore.open(at: databaseURL)
+        try PreferenceStore.open(at: databaseURL(
+            groupIdentifier: groupIdentifier,
+            containerURLProvider: containerURLProvider
+        ))
     }
 }
 

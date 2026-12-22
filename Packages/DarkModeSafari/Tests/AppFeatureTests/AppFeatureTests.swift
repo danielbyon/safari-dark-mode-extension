@@ -84,6 +84,26 @@ private actor PauseClientTrace {
     }
 }
 
+private final class PreferenceOpenTrace: @unchecked Sendable {
+    private let lock = NSLock()
+    private var attempts = 0
+    private let store: PreferenceStore
+
+    init(store: PreferenceStore) {
+        self.store = store
+    }
+
+    func open() throws -> PreferenceStore {
+        lock.lock()
+        defer { lock.unlock() }
+        attempts += 1
+        if attempts == 1 {
+            throw PreferenceStoreError.invalidOperation
+        }
+        return store
+    }
+}
+
 @MainActor
 struct AppFeatureTests {
     @Test
@@ -137,6 +157,41 @@ struct AppFeatureTests {
         #expect(!testStore.state.canRetryInitialPauseRead)
         #expect(!testStore.state.canRetryPauseRead)
         await testStore.send(.retryPauseReadButtonTapped)
+        await testStore.finish()
+    }
+
+    @Test
+    func explicitRetryReopensStoreAfterTransientInitialOpenFailure() async throws {
+        let databaseURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PauseRetry-\(UUID().uuidString).sqlite")
+        defer {
+            try? FileManager.default.removeItem(at: databaseURL)
+            try? FileManager.default.removeItem(atPath: databaseURL.path + "-wal")
+            try? FileManager.default.removeItem(atPath: databaseURL.path + "-shm")
+        }
+        let store = try PreferenceStore.open(at: databaseURL)
+        let opener = PreferenceOpenTrace(store: store)
+        let testStore = TestStore(initialState: AppFeature.State()) {
+            AppFeature().dependency(\.pauseEverywhereClient, PauseEverywhereClient(openStore: { try opener.open() }))
+        }
+
+        await testStore.send(.task) {
+            $0.hasStartedPauseRead = true
+            $0.isPauseRequestInFlight = true
+        }
+        await testStore.receive(\.pauseRequestCompleted) {
+            $0.isPauseRequestInFlight = false
+            $0.pauseRequestFailure = .failed
+        }
+        #expect(testStore.state.canRetryInitialPauseRead)
+        await testStore.send(.retryPauseReadButtonTapped) {
+            $0.pauseRequestFailure = nil
+            $0.isPauseRequestInFlight = true
+        }
+        await testStore.receive(\.pauseRequestCompleted) {
+            $0.isPauseRequestInFlight = false
+            $0.pauseSnapshot = PauseEverywhereSnapshot(isPaused: false, revision: 0, incarnation: "device")
+        }
         await testStore.finish()
     }
 

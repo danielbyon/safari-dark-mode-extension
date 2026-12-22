@@ -11,8 +11,8 @@ struct DarkModeSafariApp: App {
     init() {
         let groupIdentifier = Bundle.main.object(forInfoDictionaryKey: "AppGroupIdentifier") as? String ?? ""
         let preferenceClient: PauseEverywhereClient
-        if let preferenceStore = try? AppGroupPreferenceStore.open(groupIdentifier: groupIdentifier) {
-            preferenceClient = PauseEverywhereClient(store: preferenceStore)
+        if let databaseURL = try? AppGroupPreferenceStore.databaseURL(groupIdentifier: groupIdentifier) {
+            preferenceClient = PauseEverywhereClient(openStore: { try PreferenceStore.open(at: databaseURL) })
         } else {
             preferenceClient = .unavailable
         }

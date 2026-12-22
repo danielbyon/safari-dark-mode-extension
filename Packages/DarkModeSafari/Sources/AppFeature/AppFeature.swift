@@ -58,6 +58,31 @@ public struct PauseEverywhereClient: Sendable {
         )
     }
 
+    /// Creates a client that retries a failed database open on its next explicit operation.
+    public init(openStore: @escaping @Sendable () throws -> PreferenceStore) {
+        let sharedStore = RetryablePreferenceStore(openStore: openStore)
+        self.init(
+            isAvailable: true,
+            load: {
+                try Self.snapshot(from: sharedStore.withStore { try $0.read(.device) })
+            },
+            save: { isPaused, operationID, baseRevision, expectedIncarnation in
+                let operation = PreferenceOperation(
+                    operationID: operationID,
+                    baseRevision: baseRevision,
+                    target: PreferenceTarget(scope: .device, expected: expectedIncarnation),
+                    action: .edit,
+                    edits: ["paused": .bool(isPaused)]
+                )
+                let snapshot = try sharedStore.withStore { try $0.apply(operation) }
+                guard snapshot.operationID == operationID else {
+                    throw PreferenceStoreError.invalidOperation
+                }
+                return try Self.snapshot(from: snapshot)
+            }
+        )
+    }
+
     func load() async throws -> PauseEverywhereSnapshot {
         try await loadOperation()
     }
@@ -105,6 +130,25 @@ public struct PauseEverywhereClient: Sendable {
             incarnation: snapshot.incarnation,
             operationID: snapshot.operationID
         )
+    }
+}
+
+private final class RetryablePreferenceStore: @unchecked Sendable {
+    private let lock = NSLock()
+    private let openStore: @Sendable () throws -> PreferenceStore
+    private var store: PreferenceStore?
+
+    init(openStore: @escaping @Sendable () throws -> PreferenceStore) {
+        self.openStore = openStore
+    }
+
+    func withStore<Value>(_ operation: (PreferenceStore) throws -> Value) throws -> Value {
+        lock.lock()
+        defer { lock.unlock() }
+        if store == nil {
+            store = try openStore()
+        }
+        return try operation(store!)
     }
 }
 
