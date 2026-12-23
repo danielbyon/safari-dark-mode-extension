@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { dispatch, validateMessage } from "../../../../SafariWebExtension/Resources/src/native-messages.ts";
+import { createPauseEverywhereReader, dispatch, validateMessage } from "../../../../SafariWebExtension/Resources/src/native-messages.ts";
 import { evaluate } from "../../../../Experiments/PreferenceContracts/Web/src/resolver.ts";
 import {
   copyThemeName,
@@ -38,6 +38,161 @@ test("message shape checks require own scope and preference members", async () =
     });
     assert.equal(reply.error, "invalid-request", envelope.requestID);
     assert.equal(reachedNative, false, envelope.requestID);
+  }
+});
+
+test("Pause Everywhere sends one correlated device read through native messaging", async () => {
+  const requestID = "pause-readback-1";
+  const calls = [];
+  const read = createPauseEverywhereReader({
+    id: "com.example.DarkModeSafari.debug.Extension",
+    sendNativeMessage: async (application, message) => {
+      calls.push({ application, message });
+      return {
+        version: 1,
+        requestID,
+        status: "success",
+        snapshot: {
+          version: 1,
+          revision: 3,
+          scope: { kind: "device" },
+          incarnation: "device-incarnation",
+          fields: { paused: true },
+        },
+      };
+    },
+  }, () => requestID);
+
+  const reply = await read();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].application, "com.example.DarkModeSafari.debug.Extension");
+  assert.deepEqual(calls[0].message, {
+    version: 1,
+    requestID,
+    operation: "read",
+    scope: { kind: "device" },
+  });
+  assert.deepEqual(reply.snapshot.fields, { paused: true });
+  assert.equal(reply.requestID, requestID);
+
+  let emptyIDReachedNative = false;
+  const emptyIDReply = await createPauseEverywhereReader({
+    id: "com.example.DarkModeSafari.debug.Extension",
+    sendNativeMessage: async () => {
+      emptyIDReachedNative = true;
+      throw new Error("empty request IDs must be rejected before native messaging");
+    },
+  }, () => "")();
+  assert.equal(emptyIDReply.error, "invalid-request");
+  assert.equal(emptyIDReachedNative, false);
+});
+
+test("Pause Everywhere accepts only the fixed device read snapshot", async () => {
+  const snapshot = {
+    version: 1,
+    revision: 3,
+    scope: { kind: "device" },
+    incarnation: null,
+    fields: {},
+  };
+  const makeRead = response => createPauseEverywhereReader({
+    id: "com.example.DarkModeSafari.debug.Extension",
+    sendNativeMessage: async (_application, message) => response(message.requestID),
+  }, () => "pause-readback-validation");
+  const success = value => requestID => ({
+    version: 1, requestID, status: "success", snapshot: value,
+  });
+
+  for (const fields of [{}, { paused: false }, { paused: true }]) {
+    assert.deepEqual(await makeRead(success({ ...snapshot, fields }))(), {
+      version: 1, requestID: "pause-readback-validation", status: "success", snapshot: { ...snapshot, fields },
+    });
+  }
+  for (const [label, changes] of [
+    ["wrong snapshot version", { version: 2 }],
+    ["wrong scope", { scope: { kind: "global" } }],
+    ["noncanonical scope", { scope: { kind: "device", unexpected: true } }],
+    ["mutation receipt", { operationID: "operation" }],
+    ["explicit null receipt", { operationID: null }],
+    ["null is not a read value", { fields: { paused: null } }],
+    ["string pause", { fields: { paused: "false" } }],
+    ["number pause", { fields: { paused: 0 } }],
+    ["unrelated field", { fields: { paused: false, theme: "unrelated" } }],
+  ]) {
+    assert.deepEqual(await makeRead(success({ ...snapshot, ...changes }))(), {
+      version: 1, requestID: "pause-readback-validation", status: "failure", error: "invalid-response",
+    }, label);
+  }
+  assert.deepEqual(await makeRead(requestID => ({
+    version: 1, requestID, status: "failure", error: "unavailable",
+  }))(), {
+    version: 1, requestID: "pause-readback-validation", status: "failure", error: "unavailable",
+  });
+  assert.deepEqual(await makeRead(() => success(snapshot)("different-request"))(), {
+    version: 1, requestID: "pause-readback-validation", status: "failure", error: "correlation-mismatch",
+  });
+});
+
+test("packaged background starts once and reads fresh state on demand in the same runtime", async () => {
+  const previousBrowser = Object.getOwnPropertyDescriptor(globalThis, "browser");
+  const calls = [];
+  let consideredPaused = false;
+  let runtimeMessageListeners = 0;
+  Object.defineProperty(globalThis, "browser", {
+    configurable: true,
+    value: {
+      runtime: {
+        id: "com.example.DarkModeSafari.debug.Extension",
+        onMessage: { addListener: () => { runtimeMessageListeners += 1; } },
+        sendNativeMessage: async (application, message) => {
+          calls.push({ application, message });
+          return {
+            version: 1,
+            requestID: message.requestID,
+            status: "success",
+            snapshot: {
+              version: 1,
+              revision: consideredPaused ? 4 : 3,
+              scope: { kind: "device" },
+              incarnation: "device-incarnation",
+              fields: { paused: consideredPaused },
+            },
+          };
+        },
+      },
+    },
+  });
+
+  try {
+    const backgroundURL = new URL("../../../../SafariWebExtension/Resources/Generated/background.js", import.meta.url);
+    backgroundURL.searchParams.set("test", crypto.randomUUID());
+    await import(backgroundURL.href);
+    const background = globalThis.SafariPauseEverywhere;
+    const initial = await background.readback;
+    assert.equal(calls.length, 1, "loading the packaged background starts exactly one read");
+
+    const first = await background.read();
+    consideredPaused = true;
+    const second = await background.read();
+    assert.equal(globalThis.SafariPauseEverywhere, background, "no reload or replacement of the background binding");
+    assert.equal(runtimeMessageListeners, 0, "no general runtime message relay");
+    assert.equal(calls.length, 3);
+    assert.equal(new Set(calls.map(call => call.message.requestID)).size, 3);
+    for (const [index, expected] of [false, false, true].entries()) {
+      const { application, message } = calls[index];
+      const reply = [initial, first, second][index];
+      assert.equal(application, "com.example.DarkModeSafari.debug.Extension");
+      assert.equal(typeof message.requestID, "string");
+      assert.notEqual(message.requestID, "");
+      assert.deepEqual(message, {
+        version: 1, requestID: message.requestID, operation: "read", scope: { kind: "device" },
+      });
+      assert.equal(reply.requestID, message.requestID);
+      assert.deepEqual(reply.snapshot.fields, { paused: expected });
+    }
+  } finally {
+    if (previousBrowser) Object.defineProperty(globalThis, "browser", previousBrowser);
+    else delete globalThis.browser;
   }
 });
 
