@@ -29,6 +29,7 @@ jobs:
           -scheme StoreKitAccessHost
           -destination 'platform=macOS,arch=arm64'
           -disableAutomaticPackageResolution
+          -skipMacroValidation
           -parallel-testing-enabled NO
           -resultBundlePath "$STOREKIT_RESULT_BUNDLE"
           ARCHS=arm64
