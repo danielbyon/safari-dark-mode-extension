@@ -79,7 +79,7 @@ struct PreferenceSyncRecoveryEntryRecord: Identifiable, Hashable {
 }
 
 enum PreferenceSchema {
-    static func migrate(_ database: any DatabaseWriter, enableRecoveryJournal: Bool = false) throws {
+    static func migrator(enableRecoveryJournal: Bool = false) -> DatabaseMigrator {
         var migrator = DatabaseMigrator()
         migrator.registerMigration("preference-persistence-v1") { db in
             try #sql(
@@ -189,7 +189,7 @@ enum PreferenceSchema {
                 ).execute(db)
             }
         }
-        try migrator.migrate(database)
+        return migrator
     }
 }
 

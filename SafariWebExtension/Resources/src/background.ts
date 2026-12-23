@@ -1,9 +1,15 @@
-// This module exposes the shared contract to the later native-handler integration without
-// installing a listener or choosing a native application identity here.
-import { dispatch, validateMessage } from "./native-messages.js";
+import { createPauseEverywhereReader, type NativeMessagingRuntime } from "./native-messages.js";
 
-Object.defineProperty(globalThis, "SafariPreferenceMessages", {
-  value: Object.freeze({ dispatch, validateMessage }),
-  configurable: false,
-  writable: false,
-});
+const runtime = (globalThis as typeof globalThis & {
+  browser?: { runtime?: NativeMessagingRuntime };
+}).browser?.runtime;
+
+if (runtime) {
+  const read = createPauseEverywhereReader(runtime, () => globalThis.crypto.randomUUID());
+  const readback = read();
+  Object.defineProperty(globalThis, "SafariPauseEverywhere", {
+    value: Object.freeze({ readback, read }),
+    configurable: false,
+    writable: false,
+  });
+}

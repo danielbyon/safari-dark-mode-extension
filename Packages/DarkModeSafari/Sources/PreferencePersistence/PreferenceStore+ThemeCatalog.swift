@@ -8,7 +8,7 @@ extension PreferenceStore {
     /// Returns the catalog as stored. Saved preference references remain their original IDs.
     public func readThemeCatalog() throws -> ThemeCatalogSnapshot {
         try database.read { db in
-            let revision = try currentRevision(in: db)
+            let revision = try Self.currentRevision(in: db)
             let rows = try PreferenceThemeCatalogRecord.all.fetchAll(db)
             let activeRows = rows.filter { !$0.isDeleted }
             let displayNames = ThemeName.effectiveDisplayNames(

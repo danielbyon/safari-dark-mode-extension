@@ -7,16 +7,17 @@ package requires Swift tools 6.4. CI uses Xcode 27.2.
 
 ## 1. Where changes belong
 
-Both apps compile the same SwiftUI scene. Each window owns an AppView
-and its own TCA store. Keep presentation and behavior in the AppFeature
-library. Add domain and persistence targets to the local package when
-features need them. Keep the package independent of the containing apps.
+Both apps compile the same SwiftUI scene. Each window has its own AppView
+and controls its own information panel. All windows share the app's
+Pause Everywhere session and TCA store. Keep presentation and behavior in
+AppFeature. Keep the local package independent of the containing apps.
 
 Each app depends on and embeds its platform's SafariWebExtension target.
 Both extension targets compile the same handler and copy the same manifest.
-The handler rejects requests without inspecting input. The manifest requests
-no permissions and runs no scripts. Keep the extension independent of the
-app store and TCA. Future browser orchestration belongs in TypeScript.
+The manifest requests `nativeMessaging` and registers a background worker.
+The worker reads Pause Everywhere at startup and on demand. The native
+handler accepts only a device pause read or an access query. It rejects
+mutations and reports access as unavailable until an authority is supplied.
 WebsiteRenderer stays a separate JavaScript build. Experiments provide
 regression controls and are excluded from the production graph.
 
@@ -26,11 +27,16 @@ local placeholders. Debug uses the `.debug` app identifier suffix, and each
 embedded extension appends `.Extension` to its containing app identifier.
 Release retains the shared placeholder identifier. This keeps local Debug
 installs distinct while leaving the production identity to be selected before
-distribution. The future #39 shared app/extension store requires a matching
-App Group entitlement on both targets; this project does not enable that
-capability or configure a group. Keep product membership and embedding in the
-Xcode project. Coordinate changes to those files with the package and browser
-maintainers before adding dependencies or generated resources.
+distribution. In Debug, the app and extension share an App Group. The app
+creates and migrates the SQLite database and saves preferences. The
+extension opens a read-only connection to the same WAL database. SQLite
+may update its WAL sidecars during a read. A missing or incompatible store
+makes the read fail. Release has no configured group, so shared preferences
+are unavailable.
+
+Keep product membership and embedding in the Xcode project. Coordinate
+changes to those files with the package and browser maintainers before
+adding dependencies or generated resources.
 
 ## 2. Local checks
 

@@ -47,8 +47,8 @@ jobs:
           grep -F 'testPinnedUnicode16GraphemeBoundaryAndFullConformanceData' "$q/tests.log"
           grep -F 'testActiveNameCollisionProjectionUsesStableUTF8IDOrdering' "$q/tests.log"
           grep -F 'testProductionCatalogAndResolverMatchTheSharedRetirementVector' "$q/tests.log"
-          grep -F 'informationStartsCollapsed() passed' "$q/tests.log"
-          grep -F 'expandingAndCollapsingInformation() passed' "$q/tests.log"
+          grep -F 'pauseEverywhereWritesToSharedStoreAndExtensionCanReadItBack() passed' "$q/tests.log"
+          grep -F 'initialFailureWaitsForExplicitReadRetryAndDoesNotRunAnotherWindowTask() passed' "$q/tests.log"
           report=$(swift test "${args[@]}" --show-codecov-path)
           jq -e '[.data[].files[] | select(.filename | contains("/Sources/AppFeature/")) | .summary.lines.covered] | add > 0' "$report"
           preference_coverage="$q/preference-persistence-coverage.txt"

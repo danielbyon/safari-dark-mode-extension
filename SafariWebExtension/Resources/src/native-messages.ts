@@ -171,3 +171,35 @@ export async function dispatch(value: unknown, nativePort: NativePort): Promise<
     return failure(message.requestID, "unavailable");
   }
 }
+
+export interface NativeMessagingRuntime {
+  readonly id: string;
+  sendNativeMessage(application: string, message: Message): Promise<unknown>;
+}
+
+export function createPauseEverywhereReader(
+  runtime: NativeMessagingRuntime,
+  requestID: () => string
+): () => Promise<Reply> {
+  return async () => {
+    const reply = await dispatch({
+      version: 1,
+      requestID: requestID(),
+      operation: "read",
+      scope: { kind: "device" },
+    }, message => runtime.sendNativeMessage(runtime.id, message));
+    if (reply.status !== "success") return reply;
+
+    // Dispatch has verified the generic snapshot; this consumer only accepts a device pause read.
+    const snapshot = reply.snapshot as {
+      version: number;
+      scope: { kind: string };
+      fields: Record<string, unknown>;
+    };
+    if (snapshot.version !== 1 || snapshot.scope.kind !== "device" || "operationID" in snapshot ||
+        !Object.entries(snapshot.fields).every(([key, value]) => key === "paused" && typeof value === "boolean")) {
+      return failure(reply.requestID, "invalid-response");
+    }
+    return reply;
+  };
+}

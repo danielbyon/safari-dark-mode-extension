@@ -5,4 +5,5 @@ GENERATE_INFOPLIST_FILE = YES
 // Development placeholder shared by the app and its embedded extension.
 APP_BUNDLE_IDENTIFIER = com.example.DarkModeSafari
 APP_BUNDLE_IDENTIFIER[config=Debug] = com.example.DarkModeSafari.debug
+APP_GROUP_IDENTIFIER[config=Debug] = group.$(APP_BUNDLE_IDENTIFIER)
 ALWAYS_SEARCH_USER_PATHS = NO

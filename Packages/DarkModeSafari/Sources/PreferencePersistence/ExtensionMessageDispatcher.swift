@@ -1,4 +1,5 @@
 import Foundation
+import SQLiteData
 
 /// A decoded request sent from the browser extension to its native message receiver.
 public struct ExtensionMessageRequest: Codable, Equatable, Sendable {
@@ -104,6 +105,79 @@ public protocol PreferenceMessagePort: Sendable {
 }
 
 extension PreferenceStore: PreferenceMessagePort {}
+
+/// Limits a native message connection to the device pause value and rejects writes.
+public struct PauseEverywhereReadPort: PreferenceMessagePort {
+    private let reader: any DatabaseReader
+
+    init(reader: any DatabaseReader) {
+        self.reader = reader
+    }
+
+    /// Reads the device pause field without exposing any other preference fields.
+    public func read(_ scope: PreferenceScope) throws -> PreferenceSnapshot {
+        guard scope == .device else {
+            throw PreferenceStoreError.invalidScope
+        }
+
+        let snapshot = try reader.read { db in
+            let migrator = PreferenceSchema.migrator()
+            guard db.configuration.readonly,
+                  try migrator.appliedIdentifiers(db) == Set(migrator.migrations)
+            else {
+                throw AppGroupPreferenceStoreError.storeNotReady
+            }
+
+            return try PreferenceStore.read(.device, in: db)
+        }
+        guard snapshot.incarnation == PreferenceScope.device.kind.rawValue else {
+            throw AppGroupPreferenceStoreError.storeNotReady
+        }
+
+        if let value = snapshot.fields["paused"] {
+            switch value {
+            case .bool,
+                 .null:
+                break
+            default:
+                throw PreferenceStoreError.invalidOperation
+            }
+        }
+        let fields = snapshot.fields["paused"].map { ["paused": $0] } ?? [:]
+        return PreferenceSnapshot(
+            revision: snapshot.revision,
+            scope: .device,
+            incarnation: snapshot.incarnation,
+            fields: fields,
+            version: snapshot.version,
+            operationID: snapshot.operationID
+        )
+    }
+
+    /// Rejects every attempted mutation through this read-only port.
+    public func apply(_: PreferenceOperation) throws -> PreferenceSnapshot {
+        throw PreferenceStoreError.invalidOperation
+    }
+}
+
+/// Limits a decoded Safari message to the access query or device-pause readback.
+public enum SafariNativeMessageAdmission {
+    /// Returns whether the decoded request has an admitted operation and shape.
+    public static func allows(_ request: ExtensionMessageRequest) -> Bool {
+        guard request.version == 1, !request.requestID.isEmpty else {
+            return false
+        }
+
+        switch request.operation {
+        case "access":
+            return request.scope == nil && request.preference == nil
+        case "read":
+            return request.scope == .device && request.preference == nil
+        default:
+            return false
+        }
+    }
+}
 
 /// Supplies the native access decision without granting authority to browser code.
 public protocol NativeAccessAuthority: Sendable {

@@ -20,7 +20,7 @@ public final class PreferenceStore: @unchecked Sendable {
     private init(writer: any DatabaseWriter, recoveryPartitionID: String?) throws {
         database = writer
         self.recoveryPartitionID = recoveryPartitionID
-        try PreferenceSchema.migrate(writer, enableRecoveryJournal: recoveryPartitionID != nil)
+        try PreferenceSchema.migrator(enableRecoveryJournal: recoveryPartitionID != nil).migrate(writer)
     }
 
     /// Opens the journal only for isolated synthetic recovery tests.
@@ -42,34 +42,38 @@ public final class PreferenceStore: @unchecked Sendable {
 
     /// Reads the latest committed revision and explicit overrides for an exact scope.
     public func read(_ scope: PreferenceScope) throws -> PreferenceSnapshot {
-        let identity = try scopeStorageID(scope)
-        return try database.read { db in
-            let revision = try currentRevision(in: db)
-            let foundRecord = try PreferenceScopeRecord.where { $0.id.eq(identity.id) }.fetchOne(db)
-            guard let record = foundRecord else {
-                return PreferenceSnapshot(revision: revision, scope: scope, incarnation: nil, fields: [:])
-            }
-
-            if record.isDeleted {
-                return PreferenceSnapshot(revision: revision, scope: scope, incarnation: nil, fields: [:])
-            }
-            guard let storedIdentity = record.scopeJSON,
-                  storedIdentity.utf8.elementsEqual(identity.json.utf8)
-            else {
-                throw PreferenceStoreError.invalidScope
-            }
-            guard let incarnation = record.incarnation else {
-                return PreferenceSnapshot(revision: revision, scope: scope, incarnation: nil, fields: [:])
-            }
-
-            let fields = try readFields(scopeID: identity.id, incarnation: incarnation, in: db)
-            return PreferenceSnapshot(
-                revision: revision,
-                scope: scope,
-                incarnation: incarnation,
-                fields: fields
-            )
+        try database.read { db in
+            try Self.read(scope, in: db)
         }
+    }
+
+    static func read(_ scope: PreferenceScope, in db: Database) throws -> PreferenceSnapshot {
+        let identity = try scopeStorageID(scope)
+        let revision = try Self.currentRevision(in: db)
+        let foundRecord = try PreferenceScopeRecord.where { $0.id.eq(identity.id) }.fetchOne(db)
+        guard let record = foundRecord else {
+            return PreferenceSnapshot(revision: revision, scope: scope, incarnation: nil, fields: [:])
+        }
+
+        if record.isDeleted {
+            return PreferenceSnapshot(revision: revision, scope: scope, incarnation: nil, fields: [:])
+        }
+        guard let storedIdentity = record.scopeJSON,
+              storedIdentity.utf8.elementsEqual(identity.json.utf8)
+        else {
+            throw PreferenceStoreError.invalidScope
+        }
+        guard let incarnation = record.incarnation else {
+            return PreferenceSnapshot(revision: revision, scope: scope, incarnation: nil, fields: [:])
+        }
+
+        let fields = try Self.readFields(scopeID: identity.id, incarnation: incarnation, in: db)
+        return PreferenceSnapshot(
+            revision: revision,
+            scope: scope,
+            incarnation: incarnation,
+            fields: fields
+        )
     }
 
     /// Reads each durable intent with its current value from one database snapshot.
@@ -121,7 +125,7 @@ public final class PreferenceStore: @unchecked Sendable {
             return replay
         }
 
-        let revision = try currentRevision(in: db)
+        let revision = try Self.currentRevision(in: db)
         guard operation.baseRevision <= revision else {
             return try recordFailure(.futureRevision, operationID: operation.operationID, digest: digest, in: db)
         }
@@ -242,7 +246,7 @@ public final class PreferenceStore: @unchecked Sendable {
         incarnation: String?,
         in db: Database
     ) throws -> [String] {
-        let fieldRows = try incarnation.map { try readFieldRows(scopeID: scopeID, incarnation: $0, in: db) } ?? []
+        let fieldRows = try incarnation.map { try Self.readFieldRows(scopeID: scopeID, incarnation: $0, in: db) } ?? []
         if operation.action == .delete {
             return fieldRows.filter { $0.revision > operation.baseRevision }.map(\.name).sorted()
         }
@@ -321,7 +325,7 @@ public final class PreferenceStore: @unchecked Sendable {
         }
         try setRevision(nextRevision, in: db)
 
-        let fields = isDeleted ? [:] : try readFields(scopeID: identity.id, incarnation: incarnation, in: db)
+        let fields = isDeleted ? [:] : try Self.readFields(scopeID: identity.id, incarnation: incarnation, in: db)
         let snapshot = PreferenceSnapshot(
             revision: nextRevision,
             scope: operation.target.scope,
@@ -425,7 +429,7 @@ public final class PreferenceStore: @unchecked Sendable {
         }
     }
 
-    func currentRevision(in db: Database) throws -> Int {
+    static func currentRevision(in db: Database) throws -> Int {
         guard let row = try PreferenceStoreRevisionRecord.find(1).fetchOne(db), row.revision >= 0 else {
             throw PreferenceStoreError.invalidOperation
         }
@@ -433,7 +437,7 @@ public final class PreferenceStore: @unchecked Sendable {
         return row.revision
     }
 
-    func readFieldRows(
+    static func readFieldRows(
         scopeID: String,
         incarnation: String,
         in db: Database
@@ -442,7 +446,7 @@ public final class PreferenceStore: @unchecked Sendable {
             .fetchAll(db)
     }
 
-    func readFields(scopeID: String, incarnation: String, in db: Database) throws -> [String: PreferenceValue] {
+    static func readFields(scopeID: String, incarnation: String, in db: Database) throws -> [String: PreferenceValue] {
         try readFieldRows(scopeID: scopeID, incarnation: incarnation, in: db).reduce(into: [:]) { fields, row in
             guard let valueJSON = row.valueJSON else {
                 return
