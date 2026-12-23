@@ -1,4 +1,5 @@
 import Foundation
+import SQLiteData
 
 /// A decoded request sent from the browser extension to its native message receiver.
 public struct ExtensionMessageRequest: Codable, Equatable, Sendable {
@@ -107,11 +108,10 @@ extension PreferenceStore: PreferenceMessagePort {}
 
 /// Limits a native message connection to the device pause value and rejects writes.
 public struct PauseEverywhereReadPort: PreferenceMessagePort {
-    private let store: PreferenceStore
+    private let reader: any DatabaseReader
 
-    /// Creates a read-only projection over the device preference store.
-    public init(store: PreferenceStore) {
-        self.store = store
+    init(reader: any DatabaseReader) {
+        self.reader = reader
     }
 
     /// Reads the device pause field without exposing any other preference fields.
@@ -120,7 +120,20 @@ public struct PauseEverywhereReadPort: PreferenceMessagePort {
             throw PreferenceStoreError.invalidScope
         }
 
-        let snapshot = try store.read(.device)
+        let snapshot = try reader.read { db in
+            let migrator = PreferenceSchema.migrator()
+            guard db.configuration.readonly,
+                  try migrator.appliedIdentifiers(db) == Set(migrator.migrations)
+            else {
+                throw AppGroupPreferenceStoreError.storeNotReady
+            }
+
+            return try PreferenceStore.read(.device, in: db)
+        }
+        guard snapshot.incarnation == PreferenceScope.device.kind.rawValue else {
+            throw AppGroupPreferenceStoreError.storeNotReady
+        }
+
         if let value = snapshot.fields["paused"] {
             switch value {
             case .bool,

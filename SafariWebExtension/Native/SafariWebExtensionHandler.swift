@@ -13,8 +13,7 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
             let preferences: any PreferenceMessagePort
             if request.operation == "read" {
                 let groupIdentifier = Bundle.main.object(forInfoDictionaryKey: "AppGroupIdentifier") as? String ?? ""
-                let store = try AppGroupPreferenceStore.open(groupIdentifier: groupIdentifier)
-                preferences = PauseEverywhereReadPort(store: store)
+                preferences = try AppGroupPreferenceStore.openPauseReader(groupIdentifier: groupIdentifier)
             } else {
                 preferences = UnavailablePreferenceMessagePort()
             }

@@ -116,7 +116,7 @@ struct AppFeatureTests {
 
         let groupIdentifier = "group.example.DarkModeSafari.tests"
         let appStore = try AppGroupPreferenceStore.open(groupIdentifier: groupIdentifier) { _ in containerURL }
-        let extensionStore = try AppGroupPreferenceStore.open(groupIdentifier: groupIdentifier) { _ in containerURL }
+        let reader = try AppGroupPreferenceStore.openPauseReader(groupIdentifier: groupIdentifier) { _ in containerURL }
         let client = PauseEverywhereClient(store: appStore)
         let operationID = try #require(UUID(uuidString: "60000000-0000-4000-8000-000000000041"))
         let testStore = TestStore(initialState: AppFeature.State()) {
@@ -136,7 +136,7 @@ struct AppFeatureTests {
         await testStore.finish()
 
         let request = ExtensionMessageRequest(requestID: "pause-readback-1", operation: "read", scope: .device)
-        let response = ExtensionMessageDispatcher(preferences: PauseEverywhereReadPort(store: extensionStore))
+        let response = ExtensionMessageDispatcher(preferences: reader)
             .dispatch(request)
         #expect(response.version == 1)
         #expect(response.requestID == request.requestID)

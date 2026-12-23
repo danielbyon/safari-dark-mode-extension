@@ -39,7 +39,7 @@ extension PreferenceStore {
                 throw PreferenceStoreError.invalidOperation
             }
 
-            let revision = try currentRevision(in: db)
+            let revision = try Self.currentRevision(in: db)
             if operation.baseRevision > revision {
                 return try recordFailure(
                     .futureRevision,
@@ -196,7 +196,7 @@ extension PreferenceStore {
                 return try catalogFailure(.themeChanged, operation, context.digest, in: db)
             }
 
-            source = try readFields(scopeID: sourceIdentity.id, incarnation: sourceIncarnation, in: db)
+            source = try Self.readFields(scopeID: sourceIdentity.id, incarnation: sourceIncarnation, in: db)
         }
         guard validAppearance(source) else {
             return try catalogFailure(.invalidOperation, operation, context.digest, in: db)
@@ -304,7 +304,7 @@ extension PreferenceStore {
             )
         }
 
-        let oldFields = try readFieldRows(scopeID: context.identity.id, incarnation: incarnation, in: db)
+        let oldFields = try Self.readFieldRows(scopeID: context.identity.id, incarnation: incarnation, in: db)
         let staleFields = oldFields.filter { $0.revision > operation.baseRevision }.map(\.name).sorted()
         guard staleFields.isEmpty else {
             return try catalogFailure(.staleFields(staleFields), operation, context.digest, in: db)

@@ -1,4 +1,5 @@
 import Foundation
+import SQLiteData
 
 /// Opens the preference database in the configured App Group container.
 public enum AppGroupPreferenceStore {
@@ -37,6 +38,20 @@ public enum AppGroupPreferenceStore {
             containerURLProvider: containerURLProvider
         ))
     }
+
+    /// Opens the app's existing database without creating or migrating it.
+    /// SQLite manages its own WAL sidecars while the connection reads committed data.
+    public static func openPauseReader(
+        groupIdentifier: String,
+        containerURLProvider: (String) -> URL? = { identifier in
+            FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: identifier)
+        }
+    ) throws -> PauseEverywhereReadPort {
+        let url = try databaseURL(groupIdentifier: groupIdentifier, containerURLProvider: containerURLProvider)
+        var configuration = Configuration()
+        configuration.readonly = true
+        return try PauseEverywhereReadPort(reader: DatabaseQueue(path: url.path, configuration: configuration))
+    }
 }
 
 /// Errors returned when the configured App Group store cannot be opened.
@@ -46,4 +61,7 @@ public enum AppGroupPreferenceStoreError: Error, Equatable {
 
     /// The operating system did not provide a container for the identifier.
     case containerUnavailable
+
+    /// The app has not yet prepared a compatible shared database.
+    case storeNotReady
 }
