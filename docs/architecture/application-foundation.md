@@ -58,14 +58,17 @@ xcodebuild build -project DarkModeSafari.xcodeproj -scheme DarkModeSafari-iOS \
   -derivedDataPath "$q/derived-data/simulator-Debug" \
   -clonedSourcePackagesDirPath "$q/xcode-packages" -packageCachePath "$q/xcode-cache" \
   -disableAutomaticPackageResolution -onlyUsePackageVersionsFromResolvedFile \
+  -skipMacroValidation \
   CODE_SIGNING_ALLOWED=NO
 ```
 
 Use `platform=iOS Simulator,id=<UDID>` for each selected iPhone and iPad,
 `generic/platform=iOS` for devices and `platform=macOS` with the macOS
-scheme for Mac builds. Check Debug and Release. Approve the reviewed
-macro versions in Xcode if prompted. The automated builds use a
-command-scoped macro validation override with frozen dependencies. Review
+scheme for Mac builds. Check Debug and Release. The shown command skips
+macro validation. Direct builds started in Xcode use Xcode’s normal
+verification; approve only reviewed macro versions if prompted. Automatic
+package resolution stays disabled, so the command uses the locked dependency
+versions. Automated builds use the same command-scoped override. Review
 macro source changes and both lockfiles before accepting dependency updates.
 
 For renderer regressions with an in-checkout temporary directory, set

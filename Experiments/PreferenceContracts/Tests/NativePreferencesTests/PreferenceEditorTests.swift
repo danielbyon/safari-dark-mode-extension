@@ -8,6 +8,40 @@ import XCTest
 final class PreferenceEditorTests: XCTestCase {
     private let id = UUID(1)
 
+    func testRepeatedDiscardAtSameGenerationStartsOneReload() async throws {
+        let db = try SampleDatabase()
+        _ = try db.commit(db.host, ["link": .string("blue")])
+        let saved = try db.settings()
+        let draft = try PreferenceEditor.Draft(
+            target: XCTUnwrap(saved.target(db.host)),
+            baseRevision: saved.revision,
+            link: .string("yellow")
+        )
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        _ = try db.commit(db.page, ["link": .string("green")])
+        let latest = try db.settings()
+        let store = TestStore(initialState: PreferenceEditor.State(selected: db.host, saved: saved, draft: draft)) {
+            PreferenceEditor(read: {
+                for await _ in gate {}
+                return latest
+            }, write: db.write)
+        } withDependencies: { $0.uuid = .incrementing }
+
+        await store.send(.discardTapped(0)) {
+            $0.draft = nil
+            $0.editGeneration = 1
+            $0.refresh = .loading(UUID(0))
+        }
+        await store.send(.discardTapped(0))
+        release.finish()
+        await store.receive(\.readFinished) {
+            $0.saved = latest
+            $0.refresh = .ready
+        }
+        XCTAssertEqual(store.state.saved.revision, latest.revision)
+        XCTAssertNil(store.state.draft)
+    }
+
     func testRefreshKeepsDraftBaseAndTargetUntilRetargetOrDiscard() async throws {
         let db = try SampleDatabase()
         let saved = try db.settings()
