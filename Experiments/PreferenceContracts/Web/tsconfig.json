@@ -18,6 +18,6 @@
   "include": [
     "src/*.ts",
     "Bridge/*.ts",
-    "../../../SafariWebExtension/Resources/src/*.ts"
+    "../../../SafariWebExtension/Resources/src/**/*.ts"
   ]
 }
