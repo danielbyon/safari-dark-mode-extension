@@ -1,0 +1,474 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {JSDOM} from "jsdom";
+import {loadRuntime} from "./runtime-helpers.mjs";
+import {channel, routeDocuments} from "../../SafariWebExtension/Resources/src/browser-authority.ts";
+import {installContent} from "../../SafariWebExtension/Resources/src/content.ts";
+import "../../SafariWebExtension/Resources/Generated/resolver.js";
+
+function signal() {
+    const listeners = [];
+    return {
+        addListener(listener) { listeners.push(listener); },
+        emit(...args) { for (const listener of listeners) listener(...args); },
+    };
+}
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+async function setup(t, overrides = {}) {
+    const url = "https://example.com/docs";
+    const {window} = new JSDOM("<!doctype html><p>website</p>", {url,pretendToBeVisual:true});
+    await settle();
+    if (overrides.scheme) window.document.documentElement.style.colorScheme = overrides.scheme;
+    window.matchMedia = () => ({matches:true, addEventListener() {}, removeEventListener() {}});
+    const tab = {id:1, windowId:2, active:true, incognito:false, url};
+    const state = {messages:[],reads:0, enabled:false, access:true, granted:true, paused:false, link:"#f00", ...overrides};
+    const browser = {
+        runtime:{
+            id:"extension", onConnect:signal(),
+            async sendNativeMessage(_, {requestID, operation, scopes}) {
+                state.reads++;
+                state.lastPage = scopes.at(-1);
+                const rows = [{kind:"global"},{kind:"device"},...scopes].map(scope => {
+                    if (scope.kind === "global") return {scope,state:"present",incarnation:"global",fields:{link:state.link}};
+                    if (scope.kind === "device") return {scope,state:"present",incarnation:"device",fields:{paused:state.paused}};
+                    if (scope.kind === "host") return {scope,state:"present",incarnation:"60000000-0000-4000-8000-000000000007",fields:{activation:"on",useMyTheme:!state.scheme}};
+                    return {scope,state:"absent"};
+                });
+                const projection = {revision:state.reads, scopes:rows, themes:[],paused:state.paused};
+                if (state.wait) await state.wait;
+                return {version:1,requestID,operation,status:"success",projection};
+            },
+        },
+        tabs:{get:async()=>tab,onUpdated:signal(),onActivated:signal(),onRemoved:signal()},
+        windows:{onFocusChanged:signal()},
+        permissions:{contains:async()=>state.granted,onRemoved:signal(),onAdded:signal()},
+    };
+    const access = async () => state.access ? {status:"valid",evidence:{validity:state.validity ?? {kind:"nonExpiring"}}} : {status:"unknown"};
+    routeDocuments(browser, globalThis.PreferenceResolver.evaluate, access);
+    const connect = () => {
+        const incoming = signal();
+        const outgoing = signal();
+        const onDisconnect = signal();
+        let closed = false;
+        const disconnect = () => {
+            if (closed) return;
+            closed = true;
+            onDisconnect.emit();
+        };
+        const sender = {id:"extension",tab:{...tab},frameId:0,url:window.location.href,...state.sender};
+        const port = {name:channel,sender,onMessage:outgoing,onDisconnect,disconnect,postMessage(message) {
+            state.messages.push(message);
+            incoming.emit(message);
+        }};
+        state.port = port;
+        globalThis.queueMicrotask(()=>browser.runtime.onConnect.emit(port));
+        return {name:channel,onMessage:incoming,onDisconnect,disconnect,postMessage:outgoing.emit};
+    };
+    const darkReader = {
+        enable(_theme,fixes) {state.enabled = true; state.css = fixes.css;},
+        disable() {state.enabled = false;}, auto() {},
+    };
+    const maintained = loadRuntime(window);
+    const close = installContent(window,connect,{
+        createAppearanceEffect:options=>maintained.createAppearanceEffect({...options,renderer:darkReader}),
+    }, {isOwnedNode:()=>false});
+    t.after(()=>{close(); window.close();});
+    await settle();
+    return {browser,state,window,tab,activate:()=>browser.tabs.onActivated.emit({tabId:1})};
+}
+
+test("visible page stays stale until lifecycle return, coalesces triggers and restores on pause", async t => {
+    const {browser,state,activate,window} = await setup(t);
+    assert.equal(state.enabled,true);
+    assert.match(state.css,/#f00/);
+    state.link = "#00f";
+    t.mock.timers.enable({apis:["setTimeout","setInterval"]});
+    t.mock.timers.tick(60_000);
+    await settle();
+    assert.equal(state.reads,1);
+    browser.windows.onFocusChanged.emit(-1);
+    browser.windows.onFocusChanged.emit(2);
+    activate();
+    await settle();
+    assert.equal(state.reads,2);
+    assert.match(state.css,/#00f/);
+    state.paused = true;
+    window.dispatchEvent(new window.PageTransitionEvent("pageshow",{persisted:true}));
+    await settle();
+    assert.equal(state.enabled,false);
+    state.paused = false;
+    window.dispatchEvent(new window.Event("pagehide"));
+    window.dispatchEvent(new window.PageTransitionEvent("pageshow",{persisted:true}));
+    await settle();
+    assert.equal(state.enabled,true);
+});
+
+test("superseded reads and explicit grant loss cannot apply an old decision", async t => {
+    const old = Promise.withResolvers();
+    const {browser,state,activate} = await setup(t,{wait:old.promise});
+    state.wait = undefined;
+    state.link = "#abc";
+    activate();
+    await settle();
+    assert.equal(state.reads,2);
+    assert.match(state.css,/#abc/);
+    old.resolve();
+    await settle();
+    assert.match(state.css,/#abc/);
+    browser.permissions.onRemoved.emit();
+    assert.equal(state.enabled,false);
+    state.granted = false;
+    activate();
+    await settle();
+    assert.equal(state.reads,2);
+    state.granted = true;
+    state.access = false;
+    activate();
+    await settle();
+    assert.equal(state.enabled,false);
+    assert.equal(state.reads,2);
+});
+
+test("wrong extension, missing privacy and incorrect top URL never read preferences", async t => {
+    for (const sender of [{id:"other"},{tab:{id:1}},{url:"https://other.example/"},{frameId:1}]) {
+        const {state} = await setup(t,{sender});
+        assert.equal(state.reads,0);
+        assert.equal(state.enabled,false);
+    }
+});
+
+test("a lost port stays disconnected until lifecycle demand and rejects a late response", async t => {
+    const old = Promise.withResolvers();
+    const {window,state} = await setup(t,{wait:old.promise});
+    state.port.disconnect();
+    old.resolve();
+    await settle();
+    assert.equal(state.enabled,false);
+    assert.equal(state.reads,1);
+    window.dispatchEvent(new window.PageTransitionEvent("pageshow",{persisted:true}));
+    await settle();
+    assert.equal(state.reads,2);
+    assert.equal(state.enabled,true);
+});
+
+test("finite access expires locally without any preference read", async t => {
+    t.mock.timers.enable({apis:["Date","setTimeout"],now:1000});
+    const {state} = await setup(t,{validity:{kind:"finite",validUntil:1100}});
+    assert.equal(state.enabled,true);
+    t.mock.timers.tick(101);
+    assert.equal(state.enabled,false);
+    assert.equal(state.reads,1);
+});
+
+test("revocation cancels a queued activation and retires a pending native response", async t => {
+    const {browser,state,activate} = await setup(t);
+    activate();
+    browser.permissions.onRemoved.emit();
+    await settle();
+    assert.equal(state.reads,1);
+    assert.equal(state.enabled,false);
+    const delayed = Promise.withResolvers();
+    state.wait = delayed.promise;
+    browser.permissions.onAdded.emit();
+    await settle();
+    assert.equal(state.reads,2);
+    browser.permissions.onRemoved.emit();
+    delayed.resolve();
+    await settle();
+    assert.equal(state.enabled,false);
+});
+
+test("resume checks absolute validity even when the deadline callback was suspended", async t => {
+    t.mock.timers.enable({apis:["Date","setTimeout"],now:1000});
+    const {window,state} = await setup(t,{validity:{kind:"finite",validUntil:1100}});
+    assert.equal(state.enabled,true);
+    t.mock.timers.setTime(1200);
+    window.dispatchEvent(new window.PageTransitionEvent("pageshow",{persisted:true}));
+    assert.equal(state.enabled,false);
+    await settle();
+    assert.equal(state.reads,1);
+});
+
+test("a changed document location cannot accept a pending delivery", async t => {
+    const delayed = Promise.withResolvers();
+    const {window,state} = await setup(t,{wait:delayed.promise});
+    window.history.pushState(null,"","/other");
+    delayed.resolve();
+    await settle();
+    assert.equal(state.enabled,false);
+});
+
+test("a child cannot cross the private partition or assume a different top document", async t => {
+    const {browser,state} = await setup(t);
+    let rejected = 0;
+    for (const tab of [{incognito:true},{url:"https://other.example/"}]) {
+        browser.runtime.onConnect.emit({
+            ...state.port,
+            sender:{...state.port.sender,frameId:1,tab:{...state.port.sender.tab,...tab}},
+            disconnect:()=>{rejected++;},
+        });
+    }
+    assert.equal(rejected,2);
+    assert.equal(state.reads,1);
+    assert.equal(state.enabled,true);
+});
+
+test("ordinary activation preserves native dark pages and restores a light page on grant loss", async t => {
+    const dark = await setup(t,{scheme:"dark"});
+    assert.equal(dark.state.enabled,false);
+    const light = await setup(t,{scheme:"light"});
+    assert.equal(light.state.enabled,true);
+    light.browser.permissions.onRemoved.emit();
+    assert.equal(light.state.enabled,false);
+});
+
+test("a same-URL replacement retires the old connection even without a Safari document ID", async t => {
+    const {browser,state} = await setup(t);
+    const old = state.port;
+    const decisions = [];
+    browser.runtime.onConnect.emit({...old,onMessage:signal(),onDisconnect:signal(),
+        postMessage:message=>decisions.push(message),disconnect() {}});
+    assert.equal(state.enabled,false);
+    await settle();
+    const start = decisions.find(message=>message.type === "start");
+    assert.equal(start.binding.recipient.frame,0);
+    assert.equal(decisions.at(-1).type,"decision");
+    old.onMessage.emit({type:"refresh"});
+    await settle();
+    assert.equal(state.reads,2);
+});
+
+test("an inaccessible child cannot consume a granted parent's appearance", async t => {
+    const {browser,state} = await setup(t);
+    const messages = [];
+    browser.permissions.contains = async ({origins}) => origins[0] === "https://example.com/*";
+    browser.runtime.onConnect.emit({...state.port,
+        sender:{...state.port.sender,frameId:2,url:"https://elsewhere.example/"},
+        onMessage:signal(),onDisconnect:signal(),disconnect() {},postMessage:message=>messages.push(message)});
+    await settle();
+    assert.equal(messages.some(message=>message.type === "decision"),false);
+    assert.equal(state.enabled,true);
+});
+
+function connectChild(browser, state) {
+    const messages = [];
+    browser.runtime.onConnect.emit({...state.port,
+        sender:{...state.port.sender,frameId:3,url:"https://child.example/"},
+        onMessage:signal(),onDisconnect:signal(),disconnect() {},postMessage:message=>messages.push(message)});
+    return messages;
+}
+
+test("only independently granted frames receive a top-document binding", async t => {
+    const {browser,state} = await setup(t);
+    for (const answer of [false, undefined, new Error("unavailable")]) {
+        browser.permissions.contains = async ({origins}) => {
+            if (origins[0] === "https://example.com/*") return true;
+            if (answer instanceof Error) throw answer;
+            return answer;
+        };
+        const messages = connectChild(browser,state);
+        await settle();
+        assert.ok(messages.length > 0);
+        for (const message of messages) assert.deepEqual(message,{type:"invalidate"});
+        assert.equal(state.enabled,true);
+    }
+    browser.permissions.contains = async () => true;
+    const granted = connectChild(browser,state);
+    await settle();
+    const binding = granted.find(m=>m.type === "start").binding;
+    assert.equal(binding.topLevelURL,"https://example.com/docs");
+    assert.equal(binding.recipient.frame,3);
+    assert.equal(granted.at(-1).type,"decision");
+    granted.length = 0;
+    browser.permissions.onRemoved.emit();
+    assert.deepEqual(granted,[{type:"invalidate"}]);
+    browser.permissions.contains = async ({origins}) => origins[0] !== "https://example.com/*";
+    browser.permissions.onAdded.emit();
+    await settle();
+    for (const message of granted) assert.deepEqual(message,{type:"invalidate"});
+});
+
+test("revocation while checking a child prevents late binding and preference disclosure", async t => {
+    const {browser,state} = await setup(t);
+    const pending = Promise.withResolvers();
+    browser.permissions.contains = async ({origins}) => origins[0] === "https://example.com/*" || pending.promise;
+    const messages = connectChild(browser,state);
+    await settle();
+    browser.permissions.onRemoved.emit();
+    pending.resolve(true);
+    await settle();
+    assert.equal(state.enabled,false);
+    for (const message of messages) assert.deepEqual(message,{type:"invalidate"});
+});
+
+for (const first of ["browser","content","browser only"]) {
+    test("SPA navigation revalidates once without a reload, " + first + " first", async t => {
+        const {browser,state,tab,window} = await setup(t);
+        state.link = "#abc";
+        window.history.pushState(null,"","/next");
+        function browserEvent() {
+            tab.url = window.location.href;
+            browser.tabs.onUpdated.emit(1,{url:tab.url});
+        }
+        function contentEvent() { window.dispatchEvent(new window.Event("popstate")); }
+        if (first === "content") contentEvent();
+        else browserEvent();
+        await settle();
+        if (first === "content") {
+            assert.equal(state.enabled,false);
+            assert.equal(state.reads,1);
+            browserEvent();
+        } else if (first === "browser") contentEvent();
+        await settle();
+        assert.equal(state.enabled,true);
+        assert.equal(state.reads,2);
+        assert.equal(state.lastPage.path,"/next");
+        assert.match(state.css,/#abc/);
+    });
+}
+
+test("a document location hint cannot select a website without browser confirmation", async t => {
+    const {browser,tab,state,window} = await setup(t);
+    window.history.pushState(null,"","/next#anchor");
+    window.dispatchEvent(new window.Event("hashchange"));
+    await settle();
+    assert.equal(state.enabled,false);
+    assert.equal(state.reads,1);
+    tab.url = "https://example.com/disagreement";
+    browser.tabs.onUpdated.emit(1,{url:tab.url});
+    await settle();
+    assert.equal(state.enabled,false);
+    assert.equal(state.reads,1);
+    tab.url = window.location.href;
+    browser.tabs.onUpdated.emit(1,{url:tab.url});
+    await settle();
+    assert.equal(state.reads,2);
+    assert.equal(state.lastPage.path,"/next");
+    assert.equal(state.enabled,true);
+});
+
+test("browser navigation retires a pending read before evaluating the replacement page", async t => {
+    const old = Promise.withResolvers();
+    const {browser,tab,state,window} = await setup(t,{wait:old.promise});
+    state.wait = undefined;
+    state.link = "#abc";
+    window.history.replaceState(null,"","/new");
+    tab.url = window.location.href;
+    browser.tabs.onUpdated.emit(1,{url:tab.url});
+    await settle();
+    assert.equal(state.reads,2);
+    assert.equal(state.lastPage.path,"/new");
+    assert.match(state.css,/#abc/);
+    old.resolve();
+    await settle();
+    assert.match(state.css,/#abc/);
+    assert.equal(state.reads,2);
+});
+
+test("top grant is checked again before disclosing a binding to an independently allowed child", async t => {
+    const {browser,state} = await setup(t);
+    const pending = Promise.withResolvers();
+    let topGranted = true;
+    browser.permissions.contains = async ({origins}) => origins[0] === "https://example.com/*" ? topGranted : pending.promise;
+    const messages = connectChild(browser,state);
+    await settle();
+    topGranted = false;
+    pending.resolve(true);
+    await settle();
+    for (const message of messages) assert.deepEqual(message,{type:"invalidate"});
+    assert.equal(state.enabled,false);
+});
+
+test("a missing top grant never releases even the initial document binding", async t => {
+    for (const granted of [false,undefined]) {
+        const {state} = await setup(t,{granted});
+        assert.equal(state.reads,0);
+        assert.ok(state.messages.length);
+        for (const message of state.messages) assert.deepEqual(message,{type:"invalidate"});
+    }
+});
+
+test("a browser URL change waits for the document to observe the same address", async t => {
+    const {browser,state,window,tab} = await setup(t);
+    tab.url = "https://example.com/later";
+    browser.tabs.onUpdated.emit(1,{url:tab.url});
+    assert.equal(state.enabled,false);
+    await settle();
+    assert.equal(state.reads,1);
+    window.history.replaceState(null,"","/later");
+    window.dispatchEvent(new window.Event("popstate"));
+    window.dispatchEvent(new window.Event("hashchange"));
+    await settle();
+    assert.equal(state.lastPage.path,"/later");
+    assert.equal(state.reads,2);
+    assert.equal(state.enabled,true);
+});
+
+for (const source of ["browser", "content"]) {
+    for (const first of ["B", "A"]) {
+        test(`SPA A → B → A via ${source} reconfirms A once when ${first} settles first`, async t => {
+            const {browser, state, window, tab} = await setup(t);
+            const original = {...tab};
+            const pendingB = Promise.withResolvers();
+            const returningA = Promise.withResolvers();
+            const lookups = [pendingB, returningA];
+            browser.tabs.get = async () => lookups.shift()?.promise ?? {...tab};
+            const navigate = address => {
+                window.history.replaceState(null, "", address);
+                tab.url = window.location.href;
+                if (source === "browser") browser.tabs.onUpdated.emit(tab.id, {url:tab.url});
+                else window.dispatchEvent(new window.Event("popstate"));
+            };
+            assert.equal(state.enabled, true);
+            state.messages.length = 0;
+            state.link = "#abc";
+            navigate("/pending");
+            const intermediate = {...tab};
+            assert.equal(state.enabled, false);
+            navigate(original.url);
+            assert.equal(lookups.length, 0, "return to A requires fresh browser confirmation");
+            assert.equal(state.reads, 1);
+            if (first === "B") {
+                pendingB.resolve(intermediate);
+                await settle();
+                assert.equal(state.enabled, false);
+                assert.equal(state.reads, 1);
+            }
+            returningA.resolve(original);
+            await settle();
+            assert.equal(state.enabled, true);
+            if (first === "A") {
+                pendingB.resolve(intermediate);
+                await settle();
+            }
+            assert.equal(state.reads, 2);
+            assert.equal(state.enabled, true);
+            assert.match(state.css, /#abc/);
+            assert.equal(state.lastPage.path, "/docs");
+            assert.deepEqual(state.messages.filter(m => m.type === "start").map(m => m.binding.topLevelURL), [original.url]);
+        });
+    }
+}
+
+test("an unconfirmed return stays inactive until another lifecycle signal", async t => {
+    const {browser, state, window, tab, activate} = await setup(t);
+    const original = tab.url;
+    const get = browser.tabs.get;
+    let calls = 0;
+    browser.tabs.get = async () => { calls++; throw new Error("unavailable"); };
+    for (const url of ["/pending", original]) {
+        window.history.replaceState(null, "", url);
+        tab.url = window.location.href;
+        browser.tabs.onUpdated.emit(tab.id, {url:tab.url});
+        await settle();
+    }
+    assert.equal(calls, 2);
+    assert.equal(state.reads, 1);
+    assert.equal(state.enabled, false);
+    browser.tabs.get = get;
+    activate();
+    await settle();
+    assert.equal(state.reads, 2);
+    assert.equal(state.enabled, true);
+});

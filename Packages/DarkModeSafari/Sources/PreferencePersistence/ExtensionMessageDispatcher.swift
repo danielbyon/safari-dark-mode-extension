@@ -7,14 +7,15 @@ public struct ExtensionMessageRequest: Codable, Equatable, Sendable {
     public let version: Int
     /// Opaque correlation identifier echoed in the response.
     public let requestID: String
-    /// Requested action: `read`, `apply`, or `access`.
+    /// Requested operation, validated again at the receiving port.
     public let operation: String
     /// Scope for a read request.
     public let scope: PreferenceScope?
     /// Mutation carried by an apply request.
     public let preference: PreferenceOperation?
 
-    private enum CodingKeys: String, CodingKey, CaseIterable { case version, requestID, operation, scope, preference }
+    public private(set) var scopes: [PreferenceScope]?
+    private enum CodingKeys: String, CodingKey, CaseIterable { case version, requestID, operation, scope, preference, scopes }
     private struct AnyCodingKey: CodingKey {
         let stringValue: String
         let intValue: Int? = nil
@@ -56,6 +57,14 @@ public struct ExtensionMessageRequest: Codable, Equatable, Sendable {
         version = try values.decode(Int.self, forKey: .version)
         requestID = try values.decode(String.self, forKey: .requestID)
         operation = try values.decode(String.self, forKey: .operation)
+        if operation == "readCommittedAppearance" {
+            guard Set(keys.map { $0.stringValue }) == ["version", "operation", "requestID", "scopes"] else {
+                throw PreferenceStoreError.invalidOperation
+            }
+            scopes = try values.decode([PreferenceScope].self, forKey: .scopes)
+        } else if values.contains(.scopes) {
+            throw PreferenceStoreError.invalidOperation
+        }
         if version == 1 {
             scope = try values.decodeIfPresent(PreferenceScope.self, forKey: .scope)
             preference = try values.decodeIfPresent(PreferenceOperation.self, forKey: .preference)
@@ -77,6 +86,14 @@ public struct ExtensionMessageResponse: Codable, Equatable, Sendable {
     public let status: String
     /// Read result or durable mutation receipt on success.
     public let snapshot: PreferenceSnapshot?
+    public private(set) var projection: CommittedAppearance?
+    public private(set) var operation: String?
+
+    init(requestID: String, projection: CommittedAppearance) {
+        self.init(requestID: requestID, status: "success")
+        self.projection = projection
+        operation = "readCommittedAppearance"
+    }
     /// Stable error code on failure.
     public let error: String?
 
@@ -160,7 +177,7 @@ public struct PauseEverywhereReadPort: PreferenceMessagePort {
     }
 }
 
-/// Limits a decoded Safari message to the access query or device-pause readback.
+/// Allows access queries, device pause reads and complete single-website projections.
 public enum SafariNativeMessageAdmission {
     /// Returns whether the decoded request has an admitted operation and shape.
     public static func allows(_ request: ExtensionMessageRequest) -> Bool {
@@ -169,6 +186,8 @@ public enum SafariNativeMessageAdmission {
         }
 
         switch request.operation {
+        case "readCommittedAppearance":
+            return CommittedAppearance.admits(request.scopes)
         case "access":
             return request.scope == nil && request.preference == nil
         case "read":
@@ -221,6 +240,12 @@ public struct ExtensionMessageDispatcher: Sendable {
 
         do {
             switch request.operation {
+            case "readCommittedAppearance":
+                guard let port = preferences as? CommittedAppearanceReadPort,
+                      let scopes = request.scopes, SafariNativeMessageAdmission.allows(request) else {
+                    return .init(requestID: request.requestID, status: "failure", error: "invalid-request")
+                }
+                return try .init(requestID: request.requestID, projection: port.committedAppearance(scopes))
             case "read":
                 guard let scope = request.scope, request.preference == nil else {
                     return .init(requestID: request.requestID, status: "failure", error: "invalid-request")

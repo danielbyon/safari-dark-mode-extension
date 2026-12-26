@@ -11,9 +11,13 @@ final class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
             }
 
             let preferences: any PreferenceMessagePort
-            if request.operation == "read" {
+            if request.operation == "read" || request.operation == "readCommittedAppearance" {
                 let groupIdentifier = Bundle.main.object(forInfoDictionaryKey: "AppGroupIdentifier") as? String ?? ""
-                preferences = try AppGroupPreferenceStore.openPauseReader(groupIdentifier: groupIdentifier)
+                if request.operation == "readCommittedAppearance" {
+                    preferences = try AppGroupPreferenceStore.openAppearanceReader(groupIdentifier: groupIdentifier)
+                } else {
+                    preferences = try AppGroupPreferenceStore.openPauseReader(groupIdentifier: groupIdentifier)
+                }
             } else {
                 preferences = UnavailablePreferenceMessagePort()
             }
