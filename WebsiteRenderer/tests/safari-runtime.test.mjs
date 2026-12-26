@@ -3,7 +3,7 @@ import test from "node:test";
 import {JSDOM} from "jsdom";
 import {loadRuntime} from "./runtime-helpers.mjs";
 import {channel, routeDocuments} from "../../SafariWebExtension/Resources/src/browser-authority.ts";
-import {classifyNativeAppearance} from "../../SafariWebExtension/Resources/src/shared/native-appearance-monitor.ts";
+import {classifyNativeAppearance, NativeAppearanceMonitor} from "../../SafariWebExtension/Resources/src/shared/native-appearance-monitor.ts";
 import {installContent} from "../../SafariWebExtension/Resources/src/content.ts";
 import "../../SafariWebExtension/Resources/Generated/resolver.js";
 
@@ -224,6 +224,56 @@ test("a child cannot cross the private partition or assume a different top docum
     assert.equal(rejected,2);
     assert.equal(state.reads,1);
     assert.equal(state.enabled,true);
+});
+
+test("native appearance observation filters renderer style writes and keeps mixed site edits", async t => {
+    const {window} = new JSDOM("<!doctype html><p>site</p>", {pretendToBeVisual:true});
+    t.after(() => window.close());
+    const root = window.document.documentElement;
+    root.style.setProperty("--renderer-output", "dark");
+    function monitorEnvironmentRead(readWebsite) {
+        const output = root.style.getPropertyValue("--renderer-output");
+        root.style.removeProperty("--renderer-output");
+        try {
+            return readWebsite();
+        } finally {
+            root.style.setProperty("--renderer-output", output);
+        }
+    }
+    const monitor = new NativeAppearanceMonitor(window.document, {
+        outputOwnership: {
+            isOwnedNode: () => false,
+            ownsStyleProperty: (_element, name) => name === "--renderer-output",
+        },
+        withOutputSuspended: monitorEnvironmentRead,
+    });
+    const controller = new window.AbortController();
+    let notifications = 0;
+    let unownedNotifications = 0;
+    monitor.observe(() => notifications++, controller.signal);
+    const unownedMonitor = new NativeAppearanceMonitor(window.document, {
+        outputOwnership: {isOwnedNode: () => false},
+        withOutputSuspended: monitorEnvironmentRead,
+    });
+    const unownedController = new window.AbortController();
+    unownedMonitor.observe(() => unownedNotifications++, unownedController.signal);
+
+    monitor.current();
+    await settle();
+    assert.equal(notifications, 0, "renderer suspension and restoration do not request another refresh");
+    assert.equal(unownedNotifications, 1, "without property ownership the same output write requests refresh");
+
+    root.style.setProperty("color", "red");
+    monitor.current();
+    await settle();
+    assert.equal(notifications, 1, "a site style edit remains observable alongside renderer output writes");
+
+    root.setAttribute("style", "--renderer-output: dark; color: blue");
+    root.style.setProperty("--renderer-output", "light");
+    await settle();
+    assert.equal(notifications, 2, "batched mixed style records preserve the site change");
+    controller.abort();
+    unownedController.abort();
 });
 
 test("data-theme mutation leaves native dark and activates the renderer when the site becomes light", async t => {

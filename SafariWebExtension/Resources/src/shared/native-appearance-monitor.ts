@@ -107,6 +107,7 @@ export function classifyNativeAppearance(document: Document): NativeAppearance {
 export interface AppearanceOutputOwnership {
     isOwnedNode(node: Node): boolean;
     ownsAttribute?(element: Element, name: string): boolean;
+    ownsStyleProperty?(element: Element, name: string): boolean;
 }
 
 /** Supplies renderer ownership and output-suspension hooks for one authorized document. */
@@ -138,9 +139,34 @@ function isRendererOwnedNode(node: Node, ownership: AppearanceOutputOwnership): 
     return false;
 }
 
-function websiteMutation(record: MutationRecord, ownership: AppearanceOutputOwnership): boolean {
+function changedStyleProperties(document: Document, previousText: string | null, currentText: string | null): string[] {
+    const previous = document.createElement("span").style;
+    previous.cssText = previousText ?? "";
+    const current = document.createElement("span").style;
+    current.cssText = currentText ?? "";
+    const names = new Set<string>();
+    for (let index = 0; index < previous.length; index++) names.add(previous.item(index));
+    for (let index = 0; index < current.length; index++) names.add(current.item(index));
+    return [...names].filter((name) => previous.getPropertyValue(name) !== current.getPropertyValue(name) ||
+        previous.getPropertyPriority(name) !== current.getPropertyPriority(name));
+}
+
+function websiteMutation(
+    record: MutationRecord,
+    ownership: AppearanceOutputOwnership,
+    styleAfter: string | null | undefined,
+    document: Document,
+): boolean {
     if (record.type === "attributes" && record.target.nodeType === 1) {
         const element = record.target as Element;
+        if (record.attributeName === "style" && styleAfter !== undefined) {
+            try {
+                const changed = changedStyleProperties(document, record.oldValue, styleAfter);
+                return changed.length > 0 && !changed.every((name) => ownership.ownsStyleProperty?.(element, name) === true);
+            } catch {
+                return true;
+            }
+        }
         try {
             if (ownership.ownsAttribute?.(element, record.attributeName ?? "") === true) return false;
         } catch {
@@ -203,8 +229,20 @@ function observeDocument(
             const observer = new Observer((records) => {
                 let websiteChanged = false;
                 let stylesheetChanged = false;
-                for (const record of records) {
-                    if (!websiteMutation(record, ownership)) continue;
+                const styleAfter = new Array<string | null | undefined>(records.length);
+                const nextStyle = new Map<Element, string | null>();
+                for (let index = records.length - 1; index >= 0; index--) {
+                    const record = records[index];
+                    if (record.type !== "attributes" || record.attributeName !== "style" || record.target.nodeType !== 1) {
+                        continue;
+                    }
+                    const element = record.target as Element;
+                    styleAfter[index] = nextStyle.has(element) ? nextStyle.get(element) : element.getAttribute("style");
+                    nextStyle.set(element, record.oldValue);
+                }
+                for (let index = 0; index < records.length; index++) {
+                    const record = records[index];
+                    if (!websiteMutation(record, ownership, styleAfter[index], document)) continue;
                     websiteChanged = true;
                     if (record.type === "attributes" && record.target.nodeType === 1) {
                         const element = record.target as Element;
@@ -227,6 +265,7 @@ function observeDocument(
             });
             observer.observe(root, {
                 attributes: true,
+                attributeOldValue: true,
                 attributeFilter: ["class", "content", "data-theme", "disabled", "href", "media", "rel", "style", "title", "type"],
                 characterData: true,
                 childList: true,
