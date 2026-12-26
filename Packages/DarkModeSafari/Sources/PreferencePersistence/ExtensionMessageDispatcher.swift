@@ -15,7 +15,8 @@ public struct ExtensionMessageRequest: Codable, Equatable, Sendable {
     public let preference: PreferenceOperation?
 
     public private(set) var scopes: [PreferenceScope]?
-    private enum CodingKeys: String, CodingKey, CaseIterable { case version, requestID, operation, scope, preference, scopes }
+    private enum CodingKeys: String, CodingKey,
+        CaseIterable { case version, requestID, operation, scope, preference, scopes }
     private struct AnyCodingKey: CodingKey {
         let stringValue: String
         let intValue: Int? = nil
@@ -61,6 +62,7 @@ public struct ExtensionMessageRequest: Codable, Equatable, Sendable {
             guard Set(keys.map { $0.stringValue }) == ["version", "operation", "requestID", "scopes"] else {
                 throw PreferenceStoreError.invalidOperation
             }
+
             scopes = try values.decode([PreferenceScope].self, forKey: .scopes)
         } else if values.contains(.scopes) {
             throw PreferenceStoreError.invalidOperation
@@ -94,6 +96,7 @@ public struct ExtensionMessageResponse: Codable, Equatable, Sendable {
         self.projection = projection
         operation = "readCommittedAppearance"
     }
+
     /// Stable error code on failure.
     public let error: String?
 
@@ -245,6 +248,7 @@ public struct ExtensionMessageDispatcher: Sendable {
                       let scopes = request.scopes, SafariNativeMessageAdmission.allows(request) else {
                     return .init(requestID: request.requestID, status: "failure", error: "invalid-request")
                 }
+
                 return try .init(requestID: request.requestID, projection: port.committedAppearance(scopes))
             case "read":
                 guard let scope = request.scope, request.preference == nil else {

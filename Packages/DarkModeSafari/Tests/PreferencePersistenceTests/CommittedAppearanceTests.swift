@@ -7,7 +7,10 @@ final class CommittedAppearanceTests: XCTestCase {
     private func request(_ keys: [PreferenceScope]) throws -> ExtensionMessageRequest {
         let scopes = try JSONSerialization.jsonObject(with: JSONEncoder().encode(keys))
         let data = try JSONSerialization.data(withJSONObject: [
-            "requestID": "read-1", "operation": "readCommittedAppearance", "version": 1, "scopes": scopes
+            "requestID": "read-1",
+            "operation": "readCommittedAppearance",
+            "version": 1,
+            "scopes": scopes,
         ])
         return try JSONDecoder().decode(ExtensionMessageRequest.self, from: data)
     }
@@ -32,11 +35,13 @@ final class CommittedAppearanceTests: XCTestCase {
             XCTAssertFalse(try SafariNativeMessageAdmission.allows(request(invalid)))
         }
         let empty = try XCTUnwrap(dispatcher.dispatch(read).projection)
-        XCTAssertEqual(empty.scopes.map(\.state), ["present","present","absent","absent","absent"])
+        XCTAssertEqual(empty.scopes.map(\.state), ["present", "present", "absent", "absent", "absent"])
         for (revision, key) in [host, page].enumerated() {
             _ = try store.apply(PreferenceOperation(
-                operationID: UUID().uuidString, baseRevision: revision,
-                target: PreferenceTarget(scope: key, expected: nil), action: .edit,
+                operationID: UUID().uuidString,
+                baseRevision: revision,
+                target: PreferenceTarget(scope: key, expected: nil),
+                action: .edit,
                 edits: ["activation": .string(key == page ? "off" : "on")]
             ))
         }
@@ -49,7 +54,10 @@ final class CommittedAppearanceTests: XCTestCase {
         let original = try XCTUnwrap(result.scopes.last?.incarnation)
         func replaceIncarnation(_ value: String) throws {
             try store.database.write { db in
-                try db.execute(sql: "UPDATE preference_scopes SET incarnation = ? WHERE kind = 'page'", arguments: [value])
+                try db.execute(
+                    sql: "UPDATE preference_scopes SET incarnation = ? WHERE kind = 'page'",
+                    arguments: [value]
+                )
             }
         }
         try replaceIncarnation(UUID().uuidString)
@@ -58,22 +66,31 @@ final class CommittedAppearanceTests: XCTestCase {
         XCTAssertEqual(dispatcher.dispatch(read).projection?.scopes.last?.fields?["activation"], .string("off"))
 
         _ = try store.apply(PreferenceOperation(
-            operationID: UUID().uuidString, baseRevision: 2,
-            target: PreferenceTarget(scope: page, expected: original), action: .delete, edits: [:]
+            operationID: UUID().uuidString,
+            baseRevision: 2,
+            target: PreferenceTarget(scope: page, expected: original),
+            action: .delete,
+            edits: [:]
         ))
         XCTAssertEqual(dispatcher.dispatch(read).projection?.scopes.last?.state, "absent")
         let recreated = UUID().uuidString
         _ = try store.apply(PreferenceOperation(
-            operationID: recreated, baseRevision: 3,
-            target: PreferenceTarget(scope: page, expected: nil), action: .edit, edits: ["activation": .string("off")]
+            operationID: recreated,
+            baseRevision: 3,
+            target: PreferenceTarget(scope: page, expected: nil),
+            action: .edit,
+            edits: ["activation": .string("off")]
         ))
         XCTAssertEqual(dispatcher.dispatch(read).projection?.scopes.last?.fields?["activation"], .string("off"))
         try replaceIncarnation(original)
         XCTAssertNil(dispatcher.dispatch(read).projection, "Cleared history cannot stand in for the live incarnation")
         try replaceIncarnation(recreated)
         _ = try store.apply(PreferenceOperation(
-            operationID: UUID().uuidString, baseRevision: 4,
-            target: PreferenceTarget(scope: page, expected: recreated), action: .edit, edits: ["activation": .null]
+            operationID: UUID().uuidString,
+            baseRevision: 4,
+            target: PreferenceTarget(scope: page, expected: recreated),
+            action: .edit,
+            edits: ["activation": .null]
         ))
         let cleared = try XCTUnwrap(dispatcher.dispatch(read).projection?.scopes.last)
         XCTAssertEqual(cleared.state, "present")
@@ -98,8 +115,10 @@ final class CommittedAppearanceTests: XCTestCase {
         try store.database.read { db in
             XCTAssertEqual(try PreferenceStore.currentRevision(in: db), 0)
             _ = try writer.apply(PreferenceOperation(
-                operationID: UUID().uuidString, baseRevision: 0,
-                target: PreferenceTarget(scope: .device, expected: "device"), action: .edit,
+                operationID: UUID().uuidString,
+                baseRevision: 0,
+                target: PreferenceTarget(scope: .device, expected: "device"),
+                action: .edit,
                 edits: ["paused": .bool(true)]
             ))
             let old = try PreferenceStore.projection([], in: db)

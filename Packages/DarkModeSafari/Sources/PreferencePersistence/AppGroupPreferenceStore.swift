@@ -60,7 +60,10 @@ public enum AppGroupPreferenceStore {
         try CommittedAppearanceReadPort(reader: existingReader(groupIdentifier, containerURLProvider))
     }
 
-    private static func existingReader(_ groupIdentifier: String, _ provider: (String) -> URL?) throws -> DatabaseQueue {
+    private static func existingReader(
+        _ groupIdentifier: String,
+        _ provider: (String) -> URL?
+    ) throws -> DatabaseQueue {
         let url = try databaseURL(groupIdentifier: groupIdentifier, containerURLProvider: provider)
         var configuration = Configuration()
         configuration.readonly = true
