@@ -53,10 +53,12 @@ public struct CommittedAppearance: Codable, Equatable, Sendable {
 public struct CommittedAppearanceReadPort: PreferenceMessagePort {
     let reader: any DatabaseReader
 
+    /// Rejects single-scope reads. This port only serves a complete website projection.
     public func read(_: PreferenceScope) throws -> PreferenceSnapshot {
         throw PreferenceStoreError.invalidOperation
     }
 
+    /// Rejects all mutations because the website reader has read-only access.
     public func apply(_: PreferenceOperation) throws -> PreferenceSnapshot {
         throw PreferenceStoreError.invalidOperation
     }
@@ -120,20 +122,12 @@ extension PreferenceStore {
                 .contains(where: { $0.incarnation == incarnation && $0.revision == record.revision }) {
                 throw invalid
             }
-            for field in history {
-                if field.incarnation != incarnation {
-                    guard field.valueJSON == nil, field.revision < record.revision else {
-                        throw invalid
-                    }
-
-                    continue
-                }
-                guard (0 ... record.revision).contains(field.revision),
-                      field.id == fieldStorageID(scopeID: identity.id, incarnation: incarnation, name: field.name)
-                else {
-                    throw invalid
-                }
-            }
+            try validateFieldHistory(
+                history,
+                scopeID: identity.id,
+                incarnation: incarnation,
+                revision: record.revision
+            )
             let fields = try readFields(scopeID: identity.id, incarnation: incarnation, in: db)
             guard fields.allSatisfy({ validField($0.key, value: $0.value, kind: scope.kind) }) else {
                 throw invalid
@@ -156,11 +150,9 @@ extension PreferenceStore {
         // Follow only dependencies reachable from this website. Compare opaque IDs by bytes.
         var themes: [CommittedAppearance.Row] = []
         var included = Set<Data>()
-        for row in scopes {
-            guard case var .string(id) = row.fields?["theme"] else {
-                continue
-            }
 
+        func appendThemeChain(startingAt themeID: String) throws {
+            var id = themeID
             var chain = Set<Data>()
             while !builtInThemes.keys.contains(where: { $0.utf8.elementsEqual(id.utf8) }) {
                 let key = Data(id.utf8)
@@ -205,6 +197,36 @@ extension PreferenceStore {
                 id = next
             }
         }
+
+        for row in scopes {
+            guard case let .string(id) = row.fields?["theme"] else {
+                continue
+            }
+
+            try appendThemeChain(startingAt: id)
+        }
         return .init(revision: revision, scopes: scopes, themes: themes, paused: paused)
+    }
+
+    private static func validateFieldHistory(
+        _ history: [PreferenceFieldRevisionRecord],
+        scopeID: String,
+        incarnation: String,
+        revision: Int
+    ) throws {
+        for field in history {
+            if field.incarnation != incarnation {
+                guard field.valueJSON == nil, field.revision < revision else {
+                    throw PreferenceStoreError.invalidOperation
+                }
+
+                continue
+            }
+            guard (0 ... revision).contains(field.revision),
+                  field.id == fieldStorageID(scopeID: scopeID, incarnation: incarnation, name: field.name)
+            else {
+                throw PreferenceStoreError.invalidOperation
+            }
+        }
     }
 }

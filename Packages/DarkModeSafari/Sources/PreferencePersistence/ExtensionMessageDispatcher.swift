@@ -14,6 +14,7 @@ public struct ExtensionMessageRequest: Codable, Equatable, Sendable {
     /// Mutation carried by an apply request.
     public let preference: PreferenceOperation?
 
+    /// Website scopes requested by `readCommittedAppearance`, ending with the exact page.
     public private(set) var scopes: [PreferenceScope]?
     private enum CodingKeys: String, CodingKey,
         CaseIterable { case version, requestID, operation, scope, preference, scopes }
@@ -88,7 +89,9 @@ public struct ExtensionMessageResponse: Codable, Equatable, Sendable {
     public let status: String
     /// Read result or durable mutation receipt on success.
     public let snapshot: PreferenceSnapshot?
+    /// Appearance settings and referenced themes from a single committed revision.
     public private(set) var projection: CommittedAppearance?
+    /// Identifies a successful `readCommittedAppearance` response.
     public private(set) var operation: String?
 
     init(requestID: String, projection: CommittedAppearance) {
