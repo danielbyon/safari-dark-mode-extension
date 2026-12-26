@@ -3,6 +3,7 @@ import test from "node:test";
 import {JSDOM} from "jsdom";
 import {loadRuntime} from "./runtime-helpers.mjs";
 import {channel, routeDocuments} from "../../SafariWebExtension/Resources/src/browser-authority.ts";
+import {classifyNativeAppearance} from "../../SafariWebExtension/Resources/src/shared/native-appearance-monitor.ts";
 import {installContent} from "../../SafariWebExtension/Resources/src/content.ts";
 import "../../SafariWebExtension/Resources/Generated/resolver.js";
 
@@ -20,6 +21,17 @@ async function setup(t, overrides = {}) {
     const {window} = new JSDOM("<!doctype html><p>website</p>", {url,pretendToBeVisual:true});
     await settle();
     if (overrides.scheme) window.document.documentElement.style.colorScheme = overrides.scheme;
+    if (overrides.omitDataThemeObservation) {
+        const MutationObserver = window.MutationObserver;
+        window.MutationObserver = class extends MutationObserver {
+            observe(target, options) {
+                super.observe(target, {
+                    ...options,
+                    attributeFilter: options.attributeFilter.filter(name => name !== "data-theme"),
+                });
+            }
+        };
+    }
     window.matchMedia = () => ({matches:true, addEventListener() {}, removeEventListener() {}});
     const tab = {id:1, windowId:2, active:true, incognito:false, url};
     const state = {messages:[],reads:0, enabled:false, access:true, granted:true, paused:false, link:"#f00", ...overrides};
@@ -212,6 +224,37 @@ test("a child cannot cross the private partition or assume a different top docum
     assert.equal(rejected,2);
     assert.equal(state.reads,1);
     assert.equal(state.enabled,true);
+});
+
+test("data-theme mutation leaves native dark and activates the renderer when the site becomes light", async t => {
+    for (const omitDataThemeObservation of [false, true]) {
+        const {state, window} = await setup(t, {scheme:"dark", omitDataThemeObservation});
+        const root = window.document.documentElement;
+        root.setAttribute("data-theme", "dark");
+        const getComputedStyle = window.getComputedStyle.bind(window);
+        window.getComputedStyle = (element, pseudoElement) => {
+            const style = getComputedStyle(element, pseudoElement);
+            if (element !== root && element !== window.document.body) return style;
+            return new Proxy(style, {
+                get(target, property) {
+                    if (property === "colorScheme") {
+                        return element === root ? root.getAttribute("data-theme") ?? "light" : "normal";
+                    }
+                    return Reflect.get(target, property, target);
+                },
+            });
+        };
+        assert.equal(state.enabled, false);
+        assert.equal(classifyNativeAppearance(window.document), "dark");
+        assert.equal(state.reads, 1);
+
+        root.setAttribute("data-theme", "light");
+        await settle();
+        await settle();
+        assert.equal(classifyNativeAppearance(window.document), "light");
+        assert.equal(state.reads, 1, "the observer reevaluates native appearance without a preference read");
+        assert.equal(state.enabled, omitDataThemeObservation ? false : true);
+    }
 });
 
 test("ordinary activation preserves native dark pages and restores a light page on grant loss", async t => {
