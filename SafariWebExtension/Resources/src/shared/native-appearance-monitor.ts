@@ -227,7 +227,7 @@ function observeDocument(
             });
             observer.observe(root, {
                 attributes: true,
-                attributeFilter: ["class", "content", "disabled", "href", "media", "rel", "style", "title", "type"],
+                attributeFilter: ["class", "content", "data-theme", "disabled", "href", "media", "rel", "style", "title", "type"],
                 characterData: true,
                 childList: true,
                 subtree: true,
