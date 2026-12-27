@@ -7,10 +7,27 @@ package requires Swift tools 6.4. CI uses Xcode 27.2.
 
 ## 1. Where changes belong
 
-Both apps compile the same SwiftUI scene. Each window has its own AppView
-and controls its own information panel. All windows share the app's
-Pause Everywhere session and TCA store. Keep presentation and behavior in
+Both apps compile the same SwiftUI scene. `AppView` uses an adaptive
+`NavigationSplitView`. Each window keeps its own navigation selection, while
+all windows share the app-scope `PauseEverywhereSession` and TCA store for
+device activation and Pause Everywhere. Keep presentation and behavior in
 AppFeature. Keep the local package independent of the containing apps.
+
+The app reads both device settings from one committed store snapshot. Every
+write returns the full snapshot from its commit, and each conflict triggers one
+full readback. The app publishes Pause Everywhere and activation together from
+that revision, so a change to the other field is visible without combining
+values from separate reads. Each edit uses the displayed revision and device
+incarnation. If the device record is missing, both controls fail closed.
+If activation is malformed, its control is unavailable while a valid Pause
+Everywhere snapshot remains editable at the same revision. If Pause Everywhere
+is malformed, activation edits are unavailable because the shared edit base
+cannot be validated.
+An explicit retry refreshes both fields together. An absent activation
+stays implicit until the user chooses a mode. A saved Schedule remains a
+separate mode and is preserved until the user chooses a different one. Feature
+strings live in the package's `Localizable.xcstrings` catalog. Settings remain
+available when purchase access is unknown and do not report live website state.
 
 Each app depends on and embeds its platform's SafariWebExtension target.
 Both extension targets compile the same handler and copy the same manifest.

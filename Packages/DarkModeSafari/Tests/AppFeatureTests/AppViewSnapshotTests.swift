@@ -1,0 +1,128 @@
+#if os(macOS)
+import AppKit
+import Foundation
+import SnapshotTesting
+import SwiftUI
+import Testing
+@testable import AppFeature
+
+@MainActor
+struct AppViewSnapshotTests {
+    @Test
+    func adaptiveSettingsAndLargeTextRecovery() {
+        let readyState = AppFeature.State(
+            hasStartedPauseRead: true,
+            pauseSnapshot: PauseEverywhereSnapshot(isPaused: false, revision: 3, incarnation: "device"),
+            hasStartedActivationRead: true,
+            activationSnapshot: DeviceActivationSnapshot(mode: .followSystem, revision: 3, incarnation: "device")
+        )
+
+        let compactHost = NSHostingView(rootView: AppView(pauseSession: session(initialState: readyState))
+            .environment(\.horizontalSizeClass, .compact)
+            .environment(\.dynamicTypeSize, .medium)
+            .environment(\.colorScheme, .light)
+            .environment(\.locale, Locale(identifier: "en")))
+        compactHost.frame = NSRect(x: 0, y: 0, width: 390, height: 844)
+        assertSnapshot(of: compactHost, as: .image, named: "compact-settings", record: .never)
+
+        let regularHost = NSHostingView(rootView: AppView(pauseSession: session(initialState: readyState))
+            .environment(\.horizontalSizeClass, .regular)
+            .environment(\.dynamicTypeSize, .medium)
+            .environment(\.colorScheme, .light)
+            .environment(\.locale, Locale(identifier: "en")))
+        regularHost.frame = NSRect(x: 0, y: 0, width: 820, height: 1_080)
+        assertSnapshot(of: regularHost, as: .image, named: "regular-settings", record: .never)
+
+        let macHost = NSHostingView(rootView: AppView(pauseSession: session(initialState: readyState))
+            .environment(\.horizontalSizeClass, .regular)
+            .environment(\.dynamicTypeSize, .medium)
+            .environment(\.colorScheme, .light)
+            .environment(\.locale, Locale(identifier: "en")))
+        macHost.frame = NSRect(x: 0, y: 0, width: 1_180, height: 820)
+        assertSnapshot(of: macHost, as: .image, named: "mac-settings", record: .never)
+
+        let recoveryState = AppFeature.State(
+            hasStartedPauseRead: true,
+            pauseSnapshot: PauseEverywhereSnapshot(isPaused: false, revision: 5, incarnation: "device"),
+            hasStartedActivationRead: true,
+            activationRequestFailure: .conflictReadbackFailed
+        )
+        let recoveryHost = NSHostingView(rootView: AppView(pauseSession: session(initialState: recoveryState))
+            .environment(\.horizontalSizeClass, .compact)
+            .environment(\.dynamicTypeSize, .accessibility3)
+            .environment(\.colorScheme, .light)
+            .environment(\.locale, Locale(identifier: "en")))
+        recoveryHost.frame = NSRect(x: 0, y: 0, width: 390, height: 844)
+        assertSnapshot(of: recoveryHost, as: .image, named: "large-text-recovery", record: .never)
+    }
+
+    private func session(initialState: AppFeature.State) -> PauseEverywhereSession {
+        let client = PauseEverywhereClient(
+            isAvailable: true,
+            load: {
+                DeviceSettingsSnapshot(version: 1, operationID: nil, revision: 3, scope: .device,
+                                        incarnation: "device", isPaused: false, activationMode: .followSystem)
+            },
+            savePause: { isPaused, operationID, revision, incarnation in
+                DeviceSettingsSnapshot(version: 1, operationID: operationID, revision: revision + 1,
+                                       scope: .device, incarnation: incarnation ?? "device",
+                                       isPaused: isPaused, activationMode: .followSystem)
+            },
+            saveActivation: { mode, operationID, revision, incarnation in
+                DeviceSettingsSnapshot(version: 1, operationID: operationID, revision: revision + 1,
+                                       scope: .device, incarnation: incarnation ?? "device",
+                                       isPaused: false, activationMode: mode)
+            }
+        )
+        return PauseEverywhereSession(preferenceClient: client, initialState: initialState)
+    }
+}
+#endif
+
+#if os(iOS)
+import SnapshotTesting
+import SwiftUI
+import Testing
+import UIKit
+@testable import AppFeature
+
+@MainActor
+struct AppViewSimulatorSnapshotTests {
+    @Test
+    func settingsFitPhoneAndPadNavigationHosts() {
+        let snapshot = DeviceSettingsSnapshot(version: 1, operationID: nil, revision: 3, scope: .device,
+                                              incarnation: "device", isPaused: false, activationMode: .followSystem)
+        let session = PauseEverywhereSession(preferenceClient: PauseEverywhereClient(
+            isAvailable: true,
+            load: { snapshot },
+            savePause: { value, id, revision, incarnation in
+                DeviceSettingsSnapshot(version: 1, operationID: id, revision: revision + 1, scope: .device,
+                                       incarnation: incarnation ?? "device", isPaused: value, activationMode: .followSystem)
+            },
+            saveActivation: { mode, id, revision, incarnation in
+                DeviceSettingsSnapshot(version: 1, operationID: id, revision: revision + 1, scope: .device,
+                                       incarnation: incarnation ?? "device", isPaused: false, activationMode: mode)
+            }
+        ), initialState: AppFeature.State(
+            hasStartedPauseRead: true,
+            pauseSnapshot: snapshot.pauseSnapshot,
+            hasStartedActivationRead: true,
+            activationSnapshot: snapshot.activationSnapshot
+        ))
+
+        let phone = UIHostingController(rootView: AppView(pauseSession: session)
+            .environment(\.horizontalSizeClass, .compact)
+            .environment(\.dynamicTypeSize, .medium)
+            .environment(\.locale, Locale(identifier: "en")))
+        phone.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        assertSnapshot(of: phone.view, as: .image, named: "iphone-settings", record: .never)
+
+        let pad = UIHostingController(rootView: AppView(pauseSession: session)
+            .environment(\.horizontalSizeClass, .regular)
+            .environment(\.dynamicTypeSize, .medium)
+            .environment(\.locale, Locale(identifier: "en")))
+        pad.view.frame = CGRect(x: 0, y: 0, width: 1_024, height: 1_366)
+        assertSnapshot(of: pad.view, as: .image, named: "ipad-settings", record: .never)
+    }
+}
+#endif
