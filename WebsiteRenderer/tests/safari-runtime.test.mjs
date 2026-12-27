@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import {readFile} from "node:fs/promises";
 import test from "node:test";
 import {JSDOM} from "jsdom";
 import {loadRuntime} from "./runtime-helpers.mjs";
 import {channel, routeDocuments} from "../../SafariWebExtension/Resources/src/browser-authority.ts";
 import {classifyNativeAppearance, NativeAppearanceMonitor} from "../../SafariWebExtension/Resources/src/shared/native-appearance-monitor.ts";
+const darkReaderBundle = await readFile(new URL("../.build/vendor/darkreader.js", import.meta.url), "utf8");
 import {installContent} from "../../SafariWebExtension/Resources/src/content.ts";
 import "../../SafariWebExtension/Resources/Generated/resolver.js";
 
@@ -18,8 +20,57 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 
 async function setup(t, overrides = {}) {
     const url = "https://example.com/docs";
-    const {window} = new JSDOM("<!doctype html><p>website</p>", {url,pretendToBeVisual:true});
+    const {window} = new JSDOM(overrides.body ?? "<!doctype html><p>website</p>", {
+        url, pretendToBeVisual:true,
+        runScripts:overrides.actualRenderer || overrides.loadRendererBundle ? "outside-only" : undefined,
+    });
+    if (overrides.actualRenderer || overrides.loadRendererBundle) {
+        window.SVGStyleElement ??= class extends window.SVGElement {};
+        window.SVGTextElement ??= class extends window.SVGElement {};
+        window.eval(darkReaderBundle);
+    }
     await settle();
+    if (overrides.traceMutations) {
+        const NativeObserver = window.MutationObserver;
+        window.MutationObserver = class extends NativeObserver {
+            constructor(callback) {
+                let observer;
+                super(records => {
+                    if (observer?.appearanceObserver) overrides.trace.push({phase:"appearance-delivered",
+                        records:describe(records)});
+                    callback(records);
+                });
+                observer = this;
+            }
+            observe(target, options) {
+                this.appearanceObserver = options.attributeFilter?.includes("data-theme") === true;
+                super.observe(target, options);
+            }
+            takeRecords() {
+                if (overrides.omitDrain?.value && this.appearanceObserver) {
+                    overrides.trace.push({phase:"appearance-drain-bypassed"});
+                    return [];
+                }
+                const records = super.takeRecords();
+                if (this.appearanceObserver) overrides.trace.push({phase:records.length ? "appearance-drained" : "appearance-empty-drain",
+                    records:describe(records)});
+                return records;
+            }
+        };
+        function describe(records) {
+            return records.map(record => ({type:record.type, attribute:record.attributeName, old:record.oldValue,
+                current:record.type === "attributes" ? record.target.getAttribute(record.attributeName) : undefined,
+                target:record.target.localName ?? record.target.nodeName,
+                added:[...record.addedNodes].map(node => ({name:node.localName ?? node.nodeName,
+                    owned:window.DarkReader?.outputOwnership?.isOwnedNode(node)})),
+                removed:[...record.removedNodes].map(node => ({name:node.localName ?? node.nodeName,
+                    owned:window.DarkReader?.outputOwnership?.isOwnedNode(node)}))}));
+        }
+        for (const name of ["website-renderer-output-suspend", "website-renderer-output-resume",
+            "website-renderer-inline-style-change", "website-renderer-stylesheet-replaced"]) {
+            window.document.addEventListener(name, () => overrides.trace.push({phase:"event", name}), true);
+        }
+    }
     if (overrides.scheme) window.document.documentElement.style.colorScheme = overrides.scheme;
     if (overrides.omitDataThemeObservation) {
         const MutationObserver = window.MutationObserver;
@@ -77,14 +128,23 @@ async function setup(t, overrides = {}) {
         globalThis.queueMicrotask(()=>browser.runtime.onConnect.emit(port));
         return {name:channel,onMessage:incoming,onDisconnect,disconnect,postMessage:outgoing.emit};
     };
-    const darkReader = {
+    const testRenderer = {
         enable(_theme,fixes) {state.enabled = true; state.css = fixes.css;},
         disable() {state.enabled = false;}, auto() {},
     };
     const maintained = loadRuntime(window);
     const close = installContent(window,connect,{
-        createAppearanceEffect:options=>maintained.createAppearanceEffect({...options,renderer:darkReader}),
-    }, {isOwnedNode:()=>false});
+        createAppearanceEffect:options=>{
+            const effect = maintained.createAppearanceEffect({
+                ...options, renderer:overrides.actualRenderer ? window.DarkReader : testRenderer,
+            });
+            if (overrides.actualRenderer && overrides.observeSuspension) {
+                const suspend = effect.withOutputSuspended.bind(effect);
+                effect.withOutputSuspended = read => overrides.observeSuspension(effect, suspend, read, options.document);
+            }
+            return effect;
+        },
+    }, overrides.actualRenderer ? window.DarkReader.outputOwnership : {isOwnedNode:()=>false});
     t.after(()=>{close(); window.close();});
     await settle();
     return {browser,state,window,tab,activate:()=>browser.tabs.onActivated.emit({tabId:1})};
@@ -276,9 +336,39 @@ test("native appearance observation filters renderer style writes and keeps mixe
     unownedController.abort();
 });
 
+test("renderer style text filtering preserves site and mixed child-list mutations", async t => {
+    const {window} = new JSDOM("<!doctype html><head></head><body></body>", {pretendToBeVisual:true});
+    t.after(() => window.close());
+    const rendererStyle = window.document.createElement("style");
+    const siteStyle = window.document.createElement("style");
+    window.document.head.append(rendererStyle, siteStyle);
+    const monitor = new NativeAppearanceMonitor(window.document, {
+        outputOwnership: {isOwnedNode:node => node === rendererStyle},
+        withOutputSuspended:read => read(),
+    });
+    const controller = new window.AbortController();
+    let notifications = 0;
+    monitor.observe(() => notifications++, controller.signal);
+
+    rendererStyle.append(window.document.createTextNode("renderer output"));
+    await settle();
+    assert.equal(notifications, 0, "text-only renderer style writes do not request another sample");
+
+    siteStyle.append(window.document.createTextNode("site stylesheet"));
+    await settle();
+    assert.equal(notifications, 1, "site-owned stylesheet text remains observable");
+
+    const siteNode = window.document.createElement("span");
+    rendererStyle.append(window.document.createTextNode("renderer output"), siteNode);
+    siteNode.remove();
+    await settle();
+    assert.equal(notifications, 2, "a mixed renderer-style mutation keeps its unowned element change");
+    controller.abort();
+});
+
 test("data-theme mutation leaves native dark and activates the renderer when the site becomes light", async t => {
     for (const omitDataThemeObservation of [false, true]) {
-        const {state, window} = await setup(t, {scheme:"dark", omitDataThemeObservation});
+        const {state, window} = await setup(t, {scheme:"dark", omitDataThemeObservation, loadRendererBundle:true});
         const root = window.document.documentElement;
         root.setAttribute("data-theme", "dark");
         const getComputedStyle = window.getComputedStyle.bind(window);
@@ -304,6 +394,54 @@ test("data-theme mutation leaves native dark and activates the renderer when the
         assert.equal(classifyNativeAppearance(window.document), "light");
         assert.equal(state.reads, 1, "the observer reevaluates native appearance without a preference read");
         assert.equal(state.enabled, omitDataThemeObservation ? false : true);
+    }
+});
+
+test("renderer inline writes stay bounded during native appearance samples", async t => {
+    for (const omitDrain of [false, true]) {
+        const trace = [];
+        const suspension = {count:0, overflow:false};
+        const drain = {value:false};
+        const {state, window} = await setup(t, {actualRenderer:true, scheme:"light", traceMutations:true, trace,
+            omitDrain:drain, body:"<!doctype html><p style=\"color: #fff\">website</p>",
+            observeSuspension:(_effect, suspend, read, document) => {
+                suspension.count++;
+                if (suspension.count > 12) {
+                    suspension.overflow = true;
+                    return false;
+                }
+                const target = document.querySelector("p");
+                const before = target.style.getPropertyValue("--darkreader-inline-color");
+                let during;
+                const result = suspend(() => {
+                    during = target.style.getPropertyValue("--darkreader-inline-color");
+                    return read();
+                });
+                const after = target.style.getPropertyValue("--darkreader-inline-color");
+                trace.push({phase:"sample", before, during, after});
+                return result;
+            },
+        });
+        const target = window.document.querySelector("p");
+        assert.ok(target.style.getPropertyValue("--darkreader-inline-color"));
+        assert.equal(state.reads, 1);
+        assert.ok(trace.some(entry => entry.phase === "sample" && entry.before && !entry.during && entry.after === entry.before),
+            "the maintained renderer removes and restores the actual inline property during a native sample");
+
+        suspension.count = 0;
+        drain.value = omitDrain;
+        window.document.documentElement.classList.add("sample-trigger");
+        await settle();
+        await settle();
+        if (omitDrain) {
+            assert.ok(suspension.overflow, "bypassing only the appearance observer drain reproduces the bounded refresh loop");
+            assert.equal(suspension.count, 13);
+        } else {
+            assert.ok(suspension.count > 0 && suspension.count <= 2,
+                `renderer output settles after a bounded number of samples (got ${suspension.count})`);
+            assert.equal(window.DarkReader.isEnabled(), true);
+        }
+        assert.equal(state.reads, 1, "page mutation reevaluation does not reread native preferences");
     }
 });
 

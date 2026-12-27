@@ -139,34 +139,9 @@ function isRendererOwnedNode(node: Node, ownership: AppearanceOutputOwnership): 
     return false;
 }
 
-function changedStyleProperties(document: Document, previousText: string | null, currentText: string | null): string[] {
-    const previous = document.createElement("span").style;
-    previous.cssText = previousText ?? "";
-    const current = document.createElement("span").style;
-    current.cssText = currentText ?? "";
-    const names = new Set<string>();
-    for (let index = 0; index < previous.length; index++) names.add(previous.item(index));
-    for (let index = 0; index < current.length; index++) names.add(current.item(index));
-    return [...names].filter((name) => previous.getPropertyValue(name) !== current.getPropertyValue(name) ||
-        previous.getPropertyPriority(name) !== current.getPropertyPriority(name));
-}
-
-function websiteMutation(
-    record: MutationRecord,
-    ownership: AppearanceOutputOwnership,
-    styleAfter: string | null | undefined,
-    document: Document,
-): boolean {
+function websiteMutation(record: MutationRecord, ownership: AppearanceOutputOwnership): boolean {
     if (record.type === "attributes" && record.target.nodeType === 1) {
         const element = record.target as Element;
-        if (record.attributeName === "style" && styleAfter !== undefined) {
-            try {
-                const changed = changedStyleProperties(document, record.oldValue, styleAfter);
-                return changed.length > 0 && !changed.every((name) => ownership.ownsStyleProperty?.(element, name) === true);
-            } catch {
-                return true;
-            }
-        }
         try {
             if (ownership.ownsAttribute?.(element, record.attributeName ?? "") === true) return false;
         } catch {
@@ -176,6 +151,9 @@ function websiteMutation(
     }
     if (record.type === "childList") {
         const changed = [...record.addedNodes, ...record.removedNodes];
+        if (record.target?.nodeType === 1 && (record.target as Element).localName === "style" &&
+            isRendererOwnedNode(record.target, ownership) && changed.length > 0 &&
+            changed.every((node) => node.nodeType === 3)) return false;
         return changed.some((node) => !isRendererOwnedNode(node, ownership));
     }
     return !isRendererOwnedNode(record.target as Node, ownership);
@@ -187,6 +165,7 @@ function observeDocument(
     signal: AbortSignal,
     ownership: AppearanceOutputOwnership,
     isRendererOwnedSheet: (sheet: CSSStyleSheet) => boolean,
+    setSample: (sample: <T>(read: (completed: () => void) => T) => T) => void,
 ): () => void {
     if (signal.aborted) return () => {};
     let stopped = false;
@@ -194,6 +173,7 @@ function observeDocument(
     let refreshAllStylesheets = false;
     const changedStylesheets = new Set<CSSStyleSheet>();
     const cleanup: Array<() => void> = [];
+    const observers: MutationObserver[] = [];
     const requestRefresh = (change?: AppearanceChange) => {
         if (signal.aborted || stopped) return;
         if (change?.kind === "all-stylesheets") {
@@ -226,23 +206,32 @@ function observeDocument(
     const observeRoot = (root: Node) => {
         if (!Observer) return;
         try {
-            const observer = new Observer((records) => {
+            const observer = new Observer((records) => processMutationRecords(records));
+            observers.push(observer);
+            observer.observe(root, {
+                attributes: true,
+                attributeOldValue: true,
+                attributeFilter: ["class", "content", "data-theme", "disabled", "href", "media", "rel", "style", "title", "type"],
+                characterData: true,
+                childList: true,
+                subtree: true,
+            });
+            cleanup.push(() => observer.disconnect());
+        } catch {
+            // CSSOM and media-query signals remain available if DOM observation is unsupported.
+        }
+    };
+    const processMutationRecords = (
+        records: MutationRecord[],
+        suppressedStyleTargets = new Set<Element>(),
+    ) => {
                 let websiteChanged = false;
                 let stylesheetChanged = false;
-                const styleAfter = new Array<string | null | undefined>(records.length);
-                const nextStyle = new Map<Element, string | null>();
-                for (let index = records.length - 1; index >= 0; index--) {
-                    const record = records[index];
-                    if (record.type !== "attributes" || record.attributeName !== "style" || record.target.nodeType !== 1) {
-                        continue;
-                    }
-                    const element = record.target as Element;
-                    styleAfter[index] = nextStyle.has(element) ? nextStyle.get(element) : element.getAttribute("style");
-                    nextStyle.set(element, record.oldValue);
-                }
                 for (let index = 0; index < records.length; index++) {
                     const record = records[index];
-                    if (!websiteMutation(record, ownership, styleAfter[index], document)) continue;
+                    if (record.type === "attributes" && record.attributeName === "style" &&
+                        suppressedStyleTargets.has(record.target as Element)) continue;
+                    if (!websiteMutation(record, ownership)) continue;
                     websiteChanged = true;
                     if (record.type === "attributes" && record.target.nodeType === 1) {
                         const element = record.target as Element;
@@ -262,20 +251,37 @@ function observeDocument(
                 if (records.some((record) => record.type === "childList")) observeOpenRoots(document);
                 if (stylesheetChanged) requestRefresh({ kind: "all-stylesheets" });
                 else if (websiteChanged) requestRefresh();
-            });
-            observer.observe(root, {
-                attributes: true,
-                attributeOldValue: true,
-                attributeFilter: ["class", "content", "data-theme", "disabled", "href", "media", "rel", "style", "title", "type"],
-                characterData: true,
-                childList: true,
-                subtree: true,
-            });
-            cleanup.push(() => observer.disconnect());
-        } catch {
-            // CSSOM and media-query signals remain available if DOM observation is unsupported.
-        }
     };
+    setSample(<T>(read: (completed: () => void) => T): T => {
+        for (const observer of observers) processMutationRecords(observer.takeRecords());
+        let result: T;
+        let readCompleted = false;
+        try {
+            result = read(() => { readCompleted = true; });
+        } catch (error) {
+            for (const observer of observers) processMutationRecords(observer.takeRecords());
+            throw error;
+        }
+        const pending = observers.map((observer) => observer.takeRecords());
+        const suppressed = new Set<Element>();
+        if (readCompleted && result !== false) for (const records of pending) {
+            const firstStyle = new Map<Element, string | null>();
+            for (const record of records) {
+                if (record.type === "attributes" && record.attributeName === "style" && record.target.nodeType === 1) {
+                    const element = record.target as Element;
+                    if (!firstStyle.has(element)) firstStyle.set(element, record.oldValue);
+                }
+            }
+            for (const [element, before] of firstStyle) {
+                if (element.getAttribute("style") === before) suppressed.add(element);
+            }
+        }
+        pending.forEach((records) => {
+            processMutationRecords(records, readCompleted && result !== false ? suppressed : new Set<Element>());
+        });
+        return result;
+    });
+
     const observedRoots = new WeakSet<ShadowRoot>();
     const observeOpenRoots = (root: ParentNode) => {
         if (!document.defaultView) return;
@@ -384,6 +390,7 @@ export class NativeAppearanceMonitor implements NativeAppearanceSource {
     readonly #document: Document;
     readonly #environment: NativeAppearanceEnvironment;
     readonly #rendererOwnedSheets = new WeakSet<CSSStyleSheet>();
+    #sample: <T>(read: (completed: () => void) => T) => T = (read) => read(() => {});
 
     constructor(document: Document, environment: NativeAppearanceEnvironment) {
         this.#document = document;
@@ -401,10 +408,12 @@ export class NativeAppearanceMonitor implements NativeAppearanceSource {
         try {
             const visibleSheets = new Set(this.#document.adoptedStyleSheets ?? []);
             let websiteSheets: Set<CSSStyleSheet> | undefined;
-            const result = this.#environment.withOutputSuspended(() => {
+            const result = this.#sample((completed) => this.#environment.withOutputSuspended(() => {
                 websiteSheets = new Set(this.#document.adoptedStyleSheets ?? []);
-                return classifyNativeAppearance(this.#document);
-            });
+                const classified = classifyNativeAppearance(this.#document);
+                completed();
+                return classified;
+            }));
             this.#rememberRendererSheets(visibleSheets, websiteSheets);
             return result === false ? "unknown" : result;
         } catch {
@@ -419,6 +428,7 @@ export class NativeAppearanceMonitor implements NativeAppearanceSource {
             signal,
             this.#environment.outputOwnership,
             (sheet) => this.#rendererOwnedSheets.has(sheet),
+            (sample) => { this.#sample = sample; },
         );
     }
 }
