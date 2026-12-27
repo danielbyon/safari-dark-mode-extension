@@ -60,18 +60,37 @@ struct AppViewSnapshotTests {
         let client = PauseEverywhereClient(
             isAvailable: true,
             load: {
-                DeviceSettingsSnapshot(version: 1, operationID: nil, revision: 3, scope: .device,
-                                        incarnation: "device", isPaused: false, activationMode: .followSystem)
+                DeviceSettingsSnapshot(
+                    version: 1,
+                    operationID: nil,
+                    revision: 3,
+                    scope: .device,
+                    incarnation: "device",
+                    isPaused: false,
+                    activationMode: .followSystem
+                )
             },
             savePause: { isPaused, operationID, revision, incarnation in
-                DeviceSettingsSnapshot(version: 1, operationID: operationID, revision: revision + 1,
-                                       scope: .device, incarnation: incarnation ?? "device",
-                                       isPaused: isPaused, activationMode: .followSystem)
+                DeviceSettingsSnapshot(
+                    version: 1,
+                    operationID: operationID,
+                    revision: revision + 1,
+                    scope: .device,
+                    incarnation: incarnation ?? "device",
+                    isPaused: isPaused,
+                    activationMode: .followSystem
+                )
             },
             saveActivation: { mode, operationID, revision, incarnation in
-                DeviceSettingsSnapshot(version: 1, operationID: operationID, revision: revision + 1,
-                                       scope: .device, incarnation: incarnation ?? "device",
-                                       isPaused: false, activationMode: mode)
+                DeviceSettingsSnapshot(
+                    version: 1,
+                    operationID: operationID,
+                    revision: revision + 1,
+                    scope: .device,
+                    incarnation: incarnation ?? "device",
+                    isPaused: false,
+                    activationMode: mode
+                )
             }
         )
         return PauseEverywhereSession(preferenceClient: client, initialState: initialState)
@@ -90,18 +109,39 @@ import UIKit
 struct AppViewSimulatorSnapshotTests {
     @Test
     func settingsFitPhoneAndPadNavigationHosts() {
-        let snapshot = DeviceSettingsSnapshot(version: 1, operationID: nil, revision: 3, scope: .device,
-                                              incarnation: "device", isPaused: false, activationMode: .followSystem)
+        let snapshot = DeviceSettingsSnapshot(
+            version: 1,
+            operationID: nil,
+            revision: 3,
+            scope: .device,
+            incarnation: "device",
+            isPaused: false,
+            activationMode: .followSystem
+        )
         let session = PauseEverywhereSession(preferenceClient: PauseEverywhereClient(
             isAvailable: true,
             load: { snapshot },
             savePause: { value, id, revision, incarnation in
-                DeviceSettingsSnapshot(version: 1, operationID: id, revision: revision + 1, scope: .device,
-                                       incarnation: incarnation ?? "device", isPaused: value, activationMode: .followSystem)
+                DeviceSettingsSnapshot(
+                    version: 1,
+                    operationID: id,
+                    revision: revision + 1,
+                    scope: .device,
+                    incarnation: incarnation ?? "device",
+                    isPaused: value,
+                    activationMode: .followSystem
+                )
             },
             saveActivation: { mode, id, revision, incarnation in
-                DeviceSettingsSnapshot(version: 1, operationID: id, revision: revision + 1, scope: .device,
-                                       incarnation: incarnation ?? "device", isPaused: false, activationMode: mode)
+                DeviceSettingsSnapshot(
+                    version: 1,
+                    operationID: id,
+                    revision: revision + 1,
+                    scope: .device,
+                    incarnation: incarnation ?? "device",
+                    isPaused: false,
+                    activationMode: mode
+                )
             }
         ), initialState: AppFeature.State(
             hasStartedPauseRead: true,

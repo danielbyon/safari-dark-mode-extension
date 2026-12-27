@@ -24,7 +24,9 @@ enum DeviceActivationMode: String, CaseIterable, Equatable, Hashable, Identifiab
     case followSystem = "follow-system"
     case schedule
 
-    var id: String { rawValue }
+    var id: String {
+        rawValue
+    }
 
     var title: String {
         switch self {
@@ -58,9 +60,17 @@ struct DeviceSettingsSnapshot: Equatable, Sendable {
     let isPauseValid: Bool
     let isActivationValid: Bool
 
-    init(version: Int, operationID: String?, revision: Int, scope: PreferenceScope, incarnation: String?,
-         isPaused: Bool, activationMode: DeviceActivationMode?, isPauseValid: Bool = true,
-         isActivationValid: Bool = true) {
+    init(
+        version: Int,
+        operationID: String?,
+        revision: Int,
+        scope: PreferenceScope,
+        incarnation: String?,
+        isPaused: Bool,
+        activationMode: DeviceActivationMode?,
+        isPauseValid: Bool = true,
+        isActivationValid: Bool = true
+    ) {
         self.version = version
         self.operationID = operationID
         self.revision = revision
@@ -80,8 +90,12 @@ struct DeviceSettingsSnapshot: Equatable, Sendable {
         hasValidIdentity && operationID == nil && isPauseValid && isActivationValid
     }
 
-    func isValidReceipt(operationID: String, after revision: Int, requestedPause: Bool? = nil,
-                        requestedActivation: DeviceActivationMode? = nil) -> Bool {
+    func isValidReceipt(
+        operationID: String,
+        after revision: Int,
+        requestedPause: Bool? = nil,
+        requestedActivation: DeviceActivationMode? = nil
+    ) -> Bool {
         version == 1 && self.operationID == operationID && self.revision > revision && scope == .device &&
             incarnation == PreferenceScope.device.kind.rawValue &&
             (requestedPause == nil || isPaused == requestedPause) &&
@@ -97,7 +111,8 @@ struct DeviceSettingsSnapshot: Equatable, Sendable {
         let paused: Bool
         let pauseValid: Bool
         switch snapshot.fields["paused"] {
-        case nil, .some(.null):
+        case nil,
+             .some(.null):
             paused = false
             pauseValid = true
         case let .some(.bool(value)):
@@ -111,7 +126,8 @@ struct DeviceSettingsSnapshot: Equatable, Sendable {
         let activation: DeviceActivationMode?
         let activationValid: Bool
         switch snapshot.fields["activation"] {
-        case nil, .some(.null):
+        case nil,
+             .some(.null):
             activation = nil
             activationValid = true
         case let .some(.string(value)):
@@ -136,12 +152,23 @@ struct DeviceSettingsSnapshot: Equatable, Sendable {
     }
 
     var pauseSnapshot: PauseEverywhereSnapshot {
-        PauseEverywhereSnapshot(isPaused: isPaused, revision: revision, incarnation: incarnation, operationID: operationID)
+        PauseEverywhereSnapshot(
+            isPaused: isPaused,
+            revision: revision,
+            incarnation: incarnation,
+            operationID: operationID
+        )
     }
 
     var activationSnapshot: DeviceActivationSnapshot {
-        DeviceActivationSnapshot(mode: activationMode, revision: revision, incarnation: incarnation,
-                                operationID: operationID, version: version, scope: scope)
+        DeviceActivationSnapshot(
+            mode: activationMode,
+            revision: revision,
+            incarnation: incarnation,
+            operationID: operationID,
+            version: version,
+            scope: scope
+        )
     }
 }
 
@@ -197,12 +224,16 @@ public struct PauseEverywhereClient: Sendable {
     let isAvailable: Bool
     private let loadOperation: @Sendable () async throws -> DeviceSettingsSnapshot
     private let savePauseOperation: @Sendable (Bool, String, Int, String?) async throws -> DeviceSettingsSnapshot
-    private let saveActivationOperation: @Sendable (DeviceActivationMode, String, Int, String?) async throws -> DeviceSettingsSnapshot
+    private let saveActivationOperation: @Sendable (DeviceActivationMode, String, Int, String?) async throws
+        -> DeviceSettingsSnapshot
 
-    init(isAvailable: Bool,
-         load: @escaping @Sendable () async throws -> DeviceSettingsSnapshot,
-         savePause: @escaping @Sendable (Bool, String, Int, String?) async throws -> DeviceSettingsSnapshot,
-         saveActivation: @escaping @Sendable (DeviceActivationMode, String, Int, String?) async throws -> DeviceSettingsSnapshot) {
+    init(
+        isAvailable: Bool,
+        load: @escaping @Sendable () async throws -> DeviceSettingsSnapshot,
+        savePause: @escaping @Sendable (Bool, String, Int, String?) async throws -> DeviceSettingsSnapshot,
+        saveActivation: @escaping @Sendable (DeviceActivationMode, String, Int, String?) async throws
+            -> DeviceSettingsSnapshot
+    ) {
         self.isAvailable = isAvailable
         loadOperation = load
         savePauseOperation = savePause
@@ -216,16 +247,23 @@ public struct PauseEverywhereClient: Sendable {
             load: { try DeviceSettingsSnapshot.decode(store.read(.device)) },
             savePause: { isPaused, operationID, baseRevision, expectedIncarnation in
                 let snapshot = try store.apply(Self.operation(
-                    edits: ["paused": .bool(isPaused)], operationID: operationID,
-                    baseRevision: baseRevision, expectedIncarnation: expectedIncarnation
+                    edits: ["paused": .bool(isPaused)],
+                    operationID: operationID,
+                    baseRevision: baseRevision,
+                    expectedIncarnation: expectedIncarnation
                 ))
                 return try DeviceSettingsSnapshot.decode(snapshot)
             },
             saveActivation: { mode, operationID, baseRevision, expectedIncarnation in
-                guard mode.isEditable else { throw DeviceSettingsClientError.invalidResponse }
+                guard mode.isEditable else {
+                    throw DeviceSettingsClientError.invalidResponse
+                }
+
                 let snapshot = try store.apply(Self.operation(
-                    edits: ["activation": .string(mode.rawValue)], operationID: operationID,
-                    baseRevision: baseRevision, expectedIncarnation: expectedIncarnation
+                    edits: ["activation": .string(mode.rawValue)],
+                    operationID: operationID,
+                    baseRevision: baseRevision,
+                    expectedIncarnation: expectedIncarnation
                 ))
                 return try DeviceSettingsSnapshot.decode(snapshot)
             }
@@ -241,29 +279,42 @@ public struct PauseEverywhereClient: Sendable {
             load: { try DeviceSettingsSnapshot.decode(sharedStore.withStore { try $0.read(.device) }) },
             savePause: { isPaused, operationID, baseRevision, expectedIncarnation in
                 let snapshot = try sharedStore.withStore { try $0.apply(Self.operation(
-                    edits: ["paused": .bool(isPaused)], operationID: operationID,
-                    baseRevision: baseRevision, expectedIncarnation: expectedIncarnation
+                    edits: ["paused": .bool(isPaused)],
+                    operationID: operationID,
+                    baseRevision: baseRevision,
+                    expectedIncarnation: expectedIncarnation
                 )) }
                 return try DeviceSettingsSnapshot.decode(snapshot)
             },
             saveActivation: { mode, operationID, baseRevision, expectedIncarnation in
-                guard mode.isEditable else { throw DeviceSettingsClientError.invalidResponse }
+                guard mode.isEditable else {
+                    throw DeviceSettingsClientError.invalidResponse
+                }
+
                 let snapshot = try sharedStore.withStore { try $0.apply(Self.operation(
-                    edits: ["activation": .string(mode.rawValue)], operationID: operationID,
-                    baseRevision: baseRevision, expectedIncarnation: expectedIncarnation
+                    edits: ["activation": .string(mode.rawValue)],
+                    operationID: operationID,
+                    baseRevision: baseRevision,
+                    expectedIncarnation: expectedIncarnation
                 )) }
                 return try DeviceSettingsSnapshot.decode(snapshot)
             }
         )
     }
 
-    private static func operation(edits: [String: PreferenceValue], operationID: String,
-                                  baseRevision: Int, expectedIncarnation: String?) -> PreferenceOperation {
+    private static func operation(
+        edits: [String: PreferenceValue],
+        operationID: String,
+        baseRevision: Int,
+        expectedIncarnation: String?
+    ) -> PreferenceOperation {
         PreferenceOperation(
             operationID: operationID,
             baseRevision: baseRevision,
-            target: PreferenceTarget(scope: .device,
-                                     expected: expectedIncarnation ?? PreferenceScope.device.kind.rawValue),
+            target: PreferenceTarget(
+                scope: .device,
+                expected: expectedIncarnation ?? PreferenceScope.device.kind.rawValue
+            ),
             action: .edit,
             edits: edits
         )
@@ -366,10 +417,12 @@ enum PauseRequestFailure: Error, Equatable, Sendable {
     }
 
     static func from(_ failure: any Error) -> Self {
-        if let failure = failure as? DeviceSettingsClientError, case .unavailable = failure {
+        if let clientFailure = failure as? DeviceSettingsClientError, case .unavailable = clientFailure {
             return .unavailable
         }
-        if failure is DeviceSettingsClientError { return .invalidResponse }
+        if failure is DeviceSettingsClientError {
+            return .invalidResponse
+        }
         if let storeFailure = failure as? PreferenceStoreError, case .staleFields = storeFailure {
             return .stale
         }
@@ -448,11 +501,16 @@ struct AppFeature {
         var activationSnapshot: DeviceActivationSnapshot?
         var activationRequestFailure: ActivationRequestFailure?
 
-        init(hasStartedPauseRead: Bool = false, isPauseRequestInFlight: Bool = false,
-             pauseSnapshot: PauseEverywhereSnapshot? = nil, pauseRequestFailure: PauseRequestFailure? = nil,
-             hasStartedActivationRead: Bool = false, isActivationRequestInFlight: Bool = false,
-             activationSnapshot: DeviceActivationSnapshot? = nil,
-             activationRequestFailure: ActivationRequestFailure? = nil) {
+        init(
+            hasStartedPauseRead: Bool = false,
+            isPauseRequestInFlight: Bool = false,
+            pauseSnapshot: PauseEverywhereSnapshot? = nil,
+            pauseRequestFailure: PauseRequestFailure? = nil,
+            hasStartedActivationRead: Bool = false,
+            isActivationRequestInFlight: Bool = false,
+            activationSnapshot: DeviceActivationSnapshot? = nil,
+            activationRequestFailure: ActivationRequestFailure? = nil
+        ) {
             self.hasStartedPauseRead = hasStartedPauseRead
             self.isPauseRequestInFlight = isPauseRequestInFlight
             self.hasStartedActivationRead = hasStartedActivationRead
@@ -483,13 +541,20 @@ struct AppFeature {
 
         var canRetryDeviceSettingsRead: Bool {
             !isPauseRequestInFlight && !isActivationRequestInFlight &&
-                ((hasStartedPauseRead && pauseSnapshot == nil && pauseRequestFailure != nil && pauseRequestFailure != .unavailable) ||
-                 (hasStartedActivationRead && activationSnapshot == nil && activationRequestFailure != nil && activationRequestFailure != .unavailable))
+                ((hasStartedPauseRead && pauseSnapshot == nil && pauseRequestFailure != nil && pauseRequestFailure !=
+                        .unavailable) ||
+                    (hasStartedActivationRead && activationSnapshot == nil && activationRequestFailure != nil &&
+                        activationRequestFailure != .unavailable))
         }
 
         var hasConsistentDeviceSettings: Bool {
-            guard let pauseSnapshot else { return false }
-            guard let activationSnapshot else { return activationRequestFailure == .invalidResponse }
+            guard let pauseSnapshot else {
+                return false
+            }
+            guard let activationSnapshot else {
+                return activationRequestFailure == .invalidResponse
+            }
+
             return pauseSnapshot.revision == activationSnapshot.revision &&
                 pauseSnapshot.incarnation == activationSnapshot.incarnation &&
                 pauseSnapshot.operationID == activationSnapshot.operationID && activationSnapshot.scope == .device
@@ -515,7 +580,10 @@ struct AppFeature {
     var body: some ReducerOf<Self> {
         Reduce { state, action in
             switch action {
-            case .task, .activationTask, .retryPauseReadButtonTapped, .retryActivationReadButtonTapped:
+            case .task,
+                 .activationTask,
+                 .retryPauseReadButtonTapped,
+                 .retryActivationReadButtonTapped:
                 guard pauseEverywhereClient.isAvailable else {
                     state.pauseRequestFailure = .unavailable
                     state.activationRequestFailure = .unavailable
@@ -524,17 +592,24 @@ struct AppFeature {
 
                 let isRetry: Bool
                 switch action {
-                case .retryPauseReadButtonTapped, .retryActivationReadButtonTapped: isRetry = true
-                default: isRetry = false
+                case .retryPauseReadButtonTapped,
+                     .retryActivationReadButtonTapped:
+                    isRetry = true
+                default:
+                    isRetry = false
                 }
-                let mayRead = isRetry ? state.canRetryDeviceSettingsRead :
-                    (!state.hasStartedPauseRead && !state.hasStartedActivationRead)
+                let mayRead = isRetry
+                    ? state.canRetryDeviceSettingsRead
+                    : (!state.hasStartedPauseRead && !state.hasStartedActivationRead)
                 let retryingConflictReadback = state.canRetryConflictReadback ||
                     state.activationRequestFailure == .conflictReadbackFailed
                 let readThroughActivationAction: Bool
                 switch action {
-                case .activationTask, .retryActivationReadButtonTapped: readThroughActivationAction = true
-                default: readThroughActivationAction = false
+                case .activationTask,
+                     .retryActivationReadButtonTapped:
+                    readThroughActivationAction = true
+                default:
+                    readThroughActivationAction = false
                 }
                 guard mayRead, !state.isPauseRequestInFlight, !state.isActivationRequestInFlight else {
                     return .none
@@ -553,6 +628,7 @@ struct AppFeature {
                         guard snapshot.hasValidIdentity, snapshot.operationID == nil else {
                             throw DeviceSettingsClientError.invalidResponse
                         }
+
                         if readThroughActivationAction {
                             await send(.activationRequestCompleted(isMutation: false, .success(.snapshot(snapshot))))
                         } else {
@@ -568,20 +644,30 @@ struct AppFeature {
                             failure = retryingConflictReadback ? .conflictReadbackFailed : .failed
                         }
                         if readThroughActivationAction {
-                            let activationFailure: ActivationRequestFailure = switch failure {
-                            case .failed: .failed
-                            case .invalidResponse: .invalidResponse
-                            case .unavailable: .unavailable
-                            case .conflictReadbackFailed: .conflictReadbackFailed
-                            }
+                            let activationFailure: ActivationRequestFailure =
+                                switch failure {
+                                case .failed:
+                                    .failed
+                                case .invalidResponse:
+                                    .invalidResponse
+                                case .unavailable:
+                                    .unavailable
+                                case .conflictReadbackFailed:
+                                    .conflictReadbackFailed
+                                }
                             await send(.activationRequestCompleted(isMutation: false, .failure(activationFailure)))
                         } else {
-                            let pauseFailure: PauseRequestFailure = switch failure {
-                            case .failed: .failed
-                            case .invalidResponse: .invalidResponse
-                            case .unavailable: .unavailable
-                            case .conflictReadbackFailed: .conflictReadbackFailed
-                            }
+                            let pauseFailure: PauseRequestFailure =
+                                switch failure {
+                                case .failed:
+                                    .failed
+                                case .invalidResponse:
+                                    .invalidResponse
+                                case .unavailable:
+                                    .unavailable
+                                case .conflictReadbackFailed:
+                                    .conflictReadbackFailed
+                                }
                             await send(.pauseRequestCompleted(.failure(pauseFailure)))
                         }
                     }
@@ -662,13 +748,19 @@ struct AppFeature {
                     state.pauseSnapshot = nil
                     state.activationSnapshot = nil
                     state.activationRequestFailure = failure
-                    state.pauseRequestFailure = switch failure {
-                    case .failed: .failed
-                    case .conflictReadbackFailed: .conflictReadbackFailed
-                    case .invalidResponse: .invalidResponse
-                    case .stale: .stale
-                    case .unavailable: .unavailable
-                    }
+                    state.pauseRequestFailure =
+                        switch failure {
+                        case .failed:
+                            .failed
+                        case .conflictReadbackFailed:
+                            .conflictReadbackFailed
+                        case .invalidResponse:
+                            .invalidResponse
+                        case .stale:
+                            .stale
+                        case .unavailable:
+                            .unavailable
+                        }
                 }
                 return .none
 
@@ -690,13 +782,19 @@ struct AppFeature {
                     state.pauseSnapshot = nil
                     state.activationSnapshot = nil
                     state.pauseRequestFailure = failure
-                    state.activationRequestFailure = switch failure {
-                    case .failed: .failed
-                    case .conflictReadbackFailed: .conflictReadbackFailed
-                    case .invalidResponse: .invalidResponse
-                    case .stale: .stale
-                    case .unavailable: .unavailable
-                    }
+                    state.activationRequestFailure =
+                        switch failure {
+                        case .failed:
+                            .failed
+                        case .conflictReadbackFailed:
+                            .conflictReadbackFailed
+                        case .invalidResponse:
+                            .invalidResponse
+                        case .stale:
+                            .stale
+                        case .unavailable:
+                            .unavailable
+                        }
                 }
                 return .none
             }
@@ -733,7 +831,10 @@ struct AppFeature {
                  .targetChanged:
                 do {
                     let latest = try await client.loadDeviceSettings()
-                    guard latest.hasValidIdentity, latest.isPauseValid else { return .failure(.conflictReadbackFailed) }
+                    guard latest.hasValidIdentity, latest.isPauseValid else {
+                        return .failure(.conflictReadbackFailed)
+                    }
+
                     return .success(latest.isPaused == isPaused ? .snapshot(latest) : .conflict(latest))
                 } catch {
                     return .failure(.conflictReadbackFailed)
@@ -758,8 +859,11 @@ struct AppFeature {
                 expectedIncarnation: displayed.incarnation
             )
             guard updated.hasValidIdentity, updated.isActivationValid,
-                  updated.isValidReceipt(operationID: operationID, after: displayed.revision,
-                                         requestedActivation: mode) else {
+                  updated.isValidReceipt(
+                      operationID: operationID,
+                      after: displayed.revision,
+                      requestedActivation: mode
+                  ) else {
                 return .failure(.invalidResponse)
             }
 
@@ -777,6 +881,7 @@ struct AppFeature {
                     guard latest.hasValidIdentity, latest.isActivationValid else {
                         return .failure(.conflictReadbackFailed)
                     }
+
                     return .success(latest.activationMode == mode ? .snapshot(latest) : .conflict(latest))
                 } catch {
                     return .failure(.conflictReadbackFailed)

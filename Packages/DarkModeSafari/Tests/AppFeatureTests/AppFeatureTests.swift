@@ -36,26 +36,53 @@ private actor DeviceSettingsTrace {
     private func load() throws -> DeviceSettingsSnapshot {
         events.append(.load)
         loads += 1
-        if failFirstLoad && loads == 1 { throw PreferenceStoreError.invalidOperation }
-        if loads == 2 && !failFirstLoad { throw PreferenceStoreError.invalidOperation }
+        if failFirstLoad && loads == 1 {
+            throw PreferenceStoreError.invalidOperation
+        }
+        if loads == 2 && !failFirstLoad {
+            throw PreferenceStoreError.invalidOperation
+        }
         return loads == 1 ? initial : latest
     }
 
-    private func savePause(_ value: Bool, id: String, revision: Int, incarnation: String?) throws -> DeviceSettingsSnapshot {
+    private func savePause(
+        _ value: Bool,
+        id: String,
+        revision: Int,
+        incarnation: String?
+    ) throws -> DeviceSettingsSnapshot {
         events.append(.pauseSave(revision))
         saves += 1
-        if saves == 1 { throw PreferenceStoreError.staleFields(["paused"]) }
-        return DeviceSettingsSnapshot(version: 1, operationID: id, revision: revision + 1, scope: .device,
-                                      incarnation: incarnation ?? "device", isPaused: value,
-                                      activationMode: latest.activationMode)
+        if saves == 1 {
+            throw PreferenceStoreError.staleFields(["paused"])
+        }
+        return DeviceSettingsSnapshot(
+            version: 1,
+            operationID: id,
+            revision: revision + 1,
+            scope: .device,
+            incarnation: incarnation ?? "device",
+            isPaused: value,
+            activationMode: latest.activationMode
+        )
     }
 
-    private func saveActivation(_ mode: DeviceActivationMode, id: String, revision: Int,
-                                incarnation: String?) throws -> DeviceSettingsSnapshot {
+    private func saveActivation(
+        _ mode: DeviceActivationMode,
+        id: String,
+        revision: Int,
+        incarnation: String?
+    ) throws -> DeviceSettingsSnapshot {
         events.append(.activationSave(revision))
-        return DeviceSettingsSnapshot(version: 1, operationID: id, revision: revision + 1, scope: .device,
-                                      incarnation: incarnation ?? "device", isPaused: latest.isPaused,
-                                      activationMode: mode)
+        return DeviceSettingsSnapshot(
+            version: 1,
+            operationID: id,
+            revision: revision + 1,
+            scope: .device,
+            incarnation: incarnation ?? "device",
+            isPaused: latest.isPaused,
+            activationMode: mode
+        )
     }
 }
 
@@ -64,7 +91,8 @@ private final class TemporaryPreferenceDatabase {
     private let url: URL
 
     init() throws {
-        url = FileManager.default.temporaryDirectory
+        url = FileManager.default
+            .temporaryDirectory
             .appendingPathComponent("PairedSettings-\(UUID().uuidString).sqlite")
         store = try PreferenceStore.open(at: url)
     }
@@ -80,8 +108,15 @@ private final class TemporaryPreferenceDatabase {
 struct AppFeatureTests {
     @Test
     func startupUsesOneReadAndPublishesBothFieldsAtOneRevision() async {
-        let snapshot = DeviceSettingsSnapshot(version: 1, operationID: nil, revision: 7, scope: .device,
-                                              incarnation: "device", isPaused: true, activationMode: .schedule)
+        let snapshot = DeviceSettingsSnapshot(
+            version: 1,
+            operationID: nil,
+            revision: 7,
+            scope: .device,
+            incarnation: "device",
+            isPaused: true,
+            activationMode: .schedule
+        )
         let trace = DeviceSettingsTrace(initial: snapshot)
         let store = TestStore(initialState: AppFeature.State()) {
             AppFeature().dependency(\.pauseEverywhereClient, trace.client)
@@ -101,16 +136,19 @@ struct AppFeatureTests {
 
     @Test
     func pauseEverywhereWritesToSharedStoreAndExtensionCanReadItBack() async throws {
-        let container = FileManager.default.temporaryDirectory
+        let container = FileManager.default
+            .temporaryDirectory
             .appendingPathComponent("PauseEverywhere-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: container) }
         let group = "group.example.DarkModeSafari.tests"
         let appStore = try AppGroupPreferenceStore.open(groupIdentifier: group) { _ in container }
         let reader = try AppGroupPreferenceStore.openPauseReader(groupIdentifier: group) { _ in container }
+        let fixedUUID = try #require(UUID(uuidString: "70000000-0000-4000-8000-000000000012"))
         let featureStore = TestStore(initialState: AppFeature.State()) {
-            AppFeature().dependency(\.pauseEverywhereClient, PauseEverywhereClient(store: appStore))
-                .dependency(\.uuid, UUIDGenerator { UUID(uuidString: "70000000-0000-4000-8000-000000000012")! })
+            AppFeature()
+                .dependency(\.pauseEverywhereClient, PauseEverywhereClient(store: appStore))
+                .dependency(\.uuid, UUIDGenerator { fixedUUID })
         }
         featureStore.exhaustivity = .off
         await featureStore.send(.task)
@@ -129,8 +167,15 @@ struct AppFeatureTests {
 
     @Test
     func initialFailureWaitsForExplicitReadRetryAndDoesNotRunAnotherWindowTask() async {
-        let snapshot = DeviceSettingsSnapshot(version: 1, operationID: nil, revision: 0, scope: .device,
-                                              incarnation: "device", isPaused: false, activationMode: nil)
+        let snapshot = DeviceSettingsSnapshot(
+            version: 1,
+            operationID: nil,
+            revision: 0,
+            scope: .device,
+            incarnation: "device",
+            isPaused: false,
+            activationMode: nil
+        )
         let trace = DeviceSettingsTrace(initial: snapshot, failFirstLoad: true)
         let featureStore = TestStore(initialState: AppFeature.State()) {
             AppFeature().dependency(\.pauseEverywhereClient, trace.client)
@@ -154,17 +199,22 @@ struct AppFeatureTests {
     func pauseReceiptIncludesConcurrentActivationEdit() async throws {
         let database = try TemporaryPreferenceDatabase()
         let store = database.store
+        let fixedUUID = try #require(UUID(uuidString: "70000000-0000-4000-8000-000000000001"))
         let featureStore = TestStore(initialState: AppFeature.State()) {
-            AppFeature().dependency(\.pauseEverywhereClient, PauseEverywhereClient(store: store))
-                .dependency(\.uuid, UUIDGenerator { UUID(uuidString: "70000000-0000-4000-8000-000000000001")! })
+            AppFeature()
+                .dependency(\.pauseEverywhereClient, PauseEverywhereClient(store: store))
+                .dependency(\.uuid, UUIDGenerator { fixedUUID })
         }
         featureStore.exhaustivity = .off
         await featureStore.send(.task)
         await featureStore.receive(\.pauseRequestCompleted)
         let displayed = try #require(featureStore.state.pauseSnapshot)
 
-        _ = try store.apply(operation("70000000-0000-4000-8000-000000000002", revision: displayed.revision,
-                                      edits: ["activation": .string("on")] ))
+        _ = try store.apply(operation(
+            "70000000-0000-4000-8000-000000000002",
+            revision: displayed.revision,
+            edits: ["activation": .string("on")]
+        ))
         await featureStore.send(.pauseEverywhereChanged(true, displayed: displayed))
         await featureStore.receive(\.pauseRequestCompleted)
 
@@ -179,17 +229,22 @@ struct AppFeatureTests {
     func activationReceiptIncludesConcurrentPauseEdit() async throws {
         let database = try TemporaryPreferenceDatabase()
         let store = database.store
+        let fixedUUID = try #require(UUID(uuidString: "70000000-0000-4000-8000-000000000003"))
         let featureStore = TestStore(initialState: AppFeature.State()) {
-            AppFeature().dependency(\.pauseEverywhereClient, PauseEverywhereClient(store: store))
-                .dependency(\.uuid, UUIDGenerator { UUID(uuidString: "70000000-0000-4000-8000-000000000003")! })
+            AppFeature()
+                .dependency(\.pauseEverywhereClient, PauseEverywhereClient(store: store))
+                .dependency(\.uuid, UUIDGenerator { fixedUUID })
         }
         featureStore.exhaustivity = .off
         await featureStore.send(.task)
         await featureStore.receive(\.pauseRequestCompleted)
         let displayed = try #require(featureStore.state.activationSnapshot)
 
-        _ = try store.apply(operation("70000000-0000-4000-8000-000000000004", revision: displayed.revision,
-                                      edits: ["paused": .bool(true)]))
+        _ = try store.apply(operation(
+            "70000000-0000-4000-8000-000000000004",
+            revision: displayed.revision,
+            edits: ["paused": .bool(true)]
+        ))
         await featureStore.send(.defaultActivationChanged(.on, displayed: displayed))
         await featureStore.receive(\.activationRequestCompleted)
 
@@ -203,9 +258,11 @@ struct AppFeatureTests {
     @Test
     func absentActivationIsNotWrittenUntilTheUserChoosesAMode() async throws {
         let database = try TemporaryPreferenceDatabase()
+        let fixedUUID = try #require(UUID(uuidString: "70000000-0000-4000-8000-000000000011"))
         let featureStore = TestStore(initialState: AppFeature.State()) {
-            AppFeature().dependency(\.pauseEverywhereClient, PauseEverywhereClient(store: database.store))
-                .dependency(\.uuid, UUIDGenerator { UUID(uuidString: "70000000-0000-4000-8000-000000000011")! })
+            AppFeature()
+                .dependency(\.pauseEverywhereClient, PauseEverywhereClient(store: database.store))
+                .dependency(\.uuid, UUIDGenerator { fixedUUID })
         }
         featureStore.exhaustivity = .off
         await featureStore.send(.task)
@@ -225,18 +282,26 @@ struct AppFeatureTests {
     func pauseConflictReadbackPublishesBothFieldsFromLatestRevision() async throws {
         let database = try TemporaryPreferenceDatabase()
         let store = database.store
-        _ = try store.apply(operation("70000000-0000-4000-8000-000000000005", revision: 0,
-                                      edits: ["paused": .bool(true)]))
+        _ = try store.apply(operation(
+            "70000000-0000-4000-8000-000000000005",
+            revision: 0,
+            edits: ["paused": .bool(true)]
+        ))
+        let fixedUUID = try #require(UUID(uuidString: "70000000-0000-4000-8000-000000000006"))
         let featureStore = TestStore(initialState: AppFeature.State()) {
-            AppFeature().dependency(\.pauseEverywhereClient, PauseEverywhereClient(store: store))
-                .dependency(\.uuid, UUIDGenerator { UUID(uuidString: "70000000-0000-4000-8000-000000000006")! })
+            AppFeature()
+                .dependency(\.pauseEverywhereClient, PauseEverywhereClient(store: store))
+                .dependency(\.uuid, UUIDGenerator { fixedUUID })
         }
         featureStore.exhaustivity = .off
         await featureStore.send(.task)
         await featureStore.receive(\.pauseRequestCompleted)
         let displayed = try #require(featureStore.state.pauseSnapshot)
-        _ = try store.apply(operation("70000000-0000-4000-8000-000000000007", revision: displayed.revision,
-                                      edits: ["paused": .bool(false), "activation": .string("follow-system")]))
+        _ = try store.apply(operation(
+            "70000000-0000-4000-8000-000000000007",
+            revision: displayed.revision,
+            edits: ["paused": .bool(false), "activation": .string("follow-system")]
+        ))
 
         await featureStore.send(.pauseEverywhereChanged(false, displayed: displayed))
         await featureStore.receive(\.pauseRequestCompleted)
@@ -252,18 +317,26 @@ struct AppFeatureTests {
     func activationConflictReadbackPublishesBothFieldsFromLatestRevision() async throws {
         let database = try TemporaryPreferenceDatabase()
         let store = database.store
-        _ = try store.apply(operation("70000000-0000-4000-8000-000000000008", revision: 0,
-                                      edits: ["activation": .string("off")]))
+        _ = try store.apply(operation(
+            "70000000-0000-4000-8000-000000000008",
+            revision: 0,
+            edits: ["activation": .string("off")]
+        ))
+        let fixedUUID = try #require(UUID(uuidString: "70000000-0000-4000-8000-000000000009"))
         let featureStore = TestStore(initialState: AppFeature.State()) {
-            AppFeature().dependency(\.pauseEverywhereClient, PauseEverywhereClient(store: store))
-                .dependency(\.uuid, UUIDGenerator { UUID(uuidString: "70000000-0000-4000-8000-000000000009")! })
+            AppFeature()
+                .dependency(\.pauseEverywhereClient, PauseEverywhereClient(store: store))
+                .dependency(\.uuid, UUIDGenerator { fixedUUID })
         }
         featureStore.exhaustivity = .off
         await featureStore.send(.task)
         await featureStore.receive(\.pauseRequestCompleted)
         let displayed = try #require(featureStore.state.activationSnapshot)
-        _ = try store.apply(operation("70000000-0000-4000-8000-000000000010", revision: displayed.revision,
-                                      edits: ["paused": .bool(true), "activation": .string("on")]))
+        _ = try store.apply(operation(
+            "70000000-0000-4000-8000-000000000010",
+            revision: displayed.revision,
+            edits: ["paused": .bool(true), "activation": .string("on")]
+        ))
 
         await featureStore.send(.defaultActivationChanged(.on, displayed: displayed))
         await featureStore.receive(\.activationRequestCompleted)
@@ -277,13 +350,28 @@ struct AppFeatureTests {
 
     @Test
     func uncertainPauseConflictBlocksWritesUntilPairedRetrySucceeds() async throws {
-        let initial = DeviceSettingsSnapshot(version: 1, operationID: nil, revision: 1, scope: .device,
-                                             incarnation: "device", isPaused: true, activationMode: .off)
-        let latest = DeviceSettingsSnapshot(version: 1, operationID: nil, revision: 2, scope: .device,
-                                            incarnation: "device", isPaused: false, activationMode: .on)
+        let initial = DeviceSettingsSnapshot(
+            version: 1,
+            operationID: nil,
+            revision: 1,
+            scope: .device,
+            incarnation: "device",
+            isPaused: true,
+            activationMode: .off
+        )
+        let latest = DeviceSettingsSnapshot(
+            version: 1,
+            operationID: nil,
+            revision: 2,
+            scope: .device,
+            incarnation: "device",
+            isPaused: false,
+            activationMode: .on
+        )
         let trace = DeviceSettingsTrace(initial: initial, latest: latest)
         let featureStore = TestStore(initialState: AppFeature.State()) {
-            AppFeature().dependency(\.pauseEverywhereClient, trace.client)
+            AppFeature()
+                .dependency(\.pauseEverywhereClient, trace.client)
                 .dependency(\.uuid, .incrementing)
         }
         featureStore.exhaustivity = .off
@@ -302,7 +390,10 @@ struct AppFeatureTests {
         await featureStore.receive(\.pauseRequestCompleted)
         #expect(featureStore.state.pauseSnapshot?.revision == 2)
         #expect(featureStore.state.activationSnapshot?.revision == 2)
-        await featureStore.send(.pauseEverywhereChanged(true, displayed: try #require(featureStore.state.pauseSnapshot)))
+        try await featureStore.send(.pauseEverywhereChanged(
+            true,
+            displayed: #require(featureStore.state.pauseSnapshot)
+        ))
         await featureStore.receive(\.pauseRequestCompleted)
         #expect(await trace.events == [.load, .pauseSave(1), .load, .load, .pauseSave(2)])
         await featureStore.finish()
@@ -310,15 +401,21 @@ struct AppFeatureTests {
 
     @Test
     func scheduleStaysDistinctAndMissingDeviceIncarnationFailsClosed() throws {
-        let scheduled = PreferenceSnapshot(revision: 3, scope: .device, incarnation: "device",
-                                           fields: ["activation": .string("schedule")])
+        let scheduled = PreferenceSnapshot(
+            revision: 3,
+            scope: .device,
+            incarnation: "device",
+            fields: ["activation": .string("schedule")]
+        )
         #expect(try DeviceSettingsSnapshot.decode(scheduled).activationMode == .schedule)
         let missing = PreferenceSnapshot(revision: 3, scope: .device, incarnation: nil, fields: [:])
         #expect(throws: DeviceSettingsClientError.invalidResponse) {
             try DeviceSettingsSnapshot.decode(missing)
         }
         let malformedActivation = PreferenceSnapshot(
-            revision: 3, scope: .device, incarnation: "device",
+            revision: 3,
+            scope: .device,
+            incarnation: "device",
             fields: ["paused": .bool(true), "activation": .string("unknown-mode")]
         )
         let partial = try DeviceSettingsSnapshot.decode(malformedActivation)
@@ -330,22 +427,33 @@ struct AppFeatureTests {
     @Test
     func malformedActivationDoesNotDisableValidPauseAtSameRevision() async throws {
         let malformed = try DeviceSettingsSnapshot.decode(PreferenceSnapshot(
-            revision: 4, scope: .device, incarnation: "device",
+            revision: 4,
+            scope: .device,
+            incarnation: "device",
             fields: ["paused": .bool(true), "activation": .string("unknown-mode")]
         ))
         let client = PauseEverywhereClient(
             isAvailable: true,
             load: { malformed },
             savePause: { value, id, revision, incarnation in
-                DeviceSettingsSnapshot(version: 1, operationID: id, revision: revision + 1, scope: .device,
-                                       incarnation: incarnation ?? "device", isPaused: value,
-                                       activationMode: nil, isActivationValid: false)
+                DeviceSettingsSnapshot(
+                    version: 1,
+                    operationID: id,
+                    revision: revision + 1,
+                    scope: .device,
+                    incarnation: incarnation ?? "device",
+                    isPaused: value,
+                    activationMode: nil,
+                    isActivationValid: false
+                )
             },
             saveActivation: { _, _, _, _ in throw DeviceSettingsClientError.invalidResponse }
         )
+        let fixedUUID = try #require(UUID(uuidString: "70000000-0000-4000-8000-000000000014"))
         let featureStore = TestStore(initialState: AppFeature.State()) {
-            AppFeature().dependency(\.pauseEverywhereClient, client)
-                .dependency(\.uuid, UUIDGenerator { UUID(uuidString: "70000000-0000-4000-8000-000000000014")! })
+            AppFeature()
+                .dependency(\.pauseEverywhereClient, client)
+                .dependency(\.uuid, UUIDGenerator { fixedUUID })
         }
         featureStore.exhaustivity = .off
         await featureStore.send(.task)
@@ -375,8 +483,12 @@ struct AppFeatureTests {
     }
 
     private func operation(_ id: String, revision: Int, edits: [String: PreferenceValue]) -> PreferenceOperation {
-        PreferenceOperation(operationID: id, baseRevision: revision,
-                            target: PreferenceTarget(scope: .device, expected: "device"),
-                            action: .edit, edits: edits)
+        PreferenceOperation(
+            operationID: id,
+            baseRevision: revision,
+            target: PreferenceTarget(scope: .device, expected: "device"),
+            action: .edit,
+            edits: edits
+        )
     }
 }

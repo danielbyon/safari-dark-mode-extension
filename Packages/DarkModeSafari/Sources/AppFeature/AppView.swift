@@ -26,7 +26,9 @@ private enum AppNavigationDestination: String, CaseIterable, Hashable, Identifia
     case settings
     case applicationInformation
 
-    var id: Self { self }
+    var id: Self {
+        self
+    }
 
     var title: String {
         switch self {
@@ -66,6 +68,7 @@ public struct AppView: View {
         self.pauseSession = pauseSession
     }
 
+    /// The adaptive settings interface for the current window.
     public var body: some View {
         NavigationSplitView {
             List(selection: $selection) {
