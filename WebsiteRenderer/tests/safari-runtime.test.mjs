@@ -5,7 +5,8 @@ import {JSDOM} from "jsdom";
 import {loadRuntime} from "./runtime-helpers.mjs";
 import {channel, routeDocuments} from "../../SafariWebExtension/Resources/src/browser-authority.ts";
 import {classifyNativeAppearance, NativeAppearanceMonitor} from "../../SafariWebExtension/Resources/src/shared/native-appearance-monitor.ts";
-const darkReaderBundle = await readFile(new URL("../.build/vendor/darkreader.js", import.meta.url), "utf8");
+const rendererPath = process.env.RENDERER_UNDER_TEST ?? new URL("../.build/vendor/darkreader.js", import.meta.url);
+const darkReaderBundle = await readFile(rendererPath, "utf8");
 import {installContent} from "../../SafariWebExtension/Resources/src/content.ts";
 import "../../SafariWebExtension/Resources/Generated/resolver.js";
 
@@ -303,25 +304,24 @@ test("native appearance observation filters renderer style writes and keeps mixe
     const monitor = new NativeAppearanceMonitor(window.document, {
         outputOwnership: {
             isOwnedNode: () => false,
-            ownsStyleProperty: (_element, name) => name === "--renderer-output",
         },
         withOutputSuspended: monitorEnvironmentRead,
     });
     const controller = new window.AbortController();
     let notifications = 0;
-    let unownedNotifications = 0;
+    let unsampledNotifications = 0;
     monitor.observe(() => notifications++, controller.signal);
-    const unownedMonitor = new NativeAppearanceMonitor(window.document, {
+    const unsampledMonitor = new NativeAppearanceMonitor(window.document, {
         outputOwnership: {isOwnedNode: () => false},
         withOutputSuspended: monitorEnvironmentRead,
     });
     const unownedController = new window.AbortController();
-    unownedMonitor.observe(() => unownedNotifications++, unownedController.signal);
+    unsampledMonitor.observe(() => unsampledNotifications++, unownedController.signal);
 
     monitor.current();
     await settle();
-    assert.equal(notifications, 0, "renderer suspension and restoration do not request another refresh");
-    assert.equal(unownedNotifications, 1, "without property ownership the same output write requests refresh");
+    assert.equal(notifications, 0, "a sampled renderer output write does not request another refresh");
+    assert.equal(unsampledNotifications, 1, "an unsampled observer reports the same renderer output write");
 
     root.style.setProperty("color", "red");
     monitor.current();
