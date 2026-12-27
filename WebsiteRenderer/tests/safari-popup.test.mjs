@@ -1,0 +1,830 @@
+import assert from "node:assert/strict";
+import {readFile} from "node:fs/promises";
+import {setTimeout as delay} from "node:timers/promises";
+import {JSDOM} from "jsdom";
+import test from "node:test";
+import {commitDraft, createPopupClient, createTemporaryActivationStore, popupChannel, samePopupBinding, samePopupEditor, verifyCommittedReceipt} from "../../SafariWebExtension/Resources/src/popup-session.ts";
+import {channel, routeDocuments} from "../../SafariWebExtension/Resources/src/browser-authority.ts";
+import {installContent} from "../../SafariWebExtension/Resources/src/content.ts";
+import {evaluate as realEvaluate} from "../../Experiments/PreferenceContracts/Web/src/resolver.ts";
+
+const sessionID = "00000000-0000-4000-8000-000000000001";
+const secondID = "00000000-0000-4000-8000-000000000002";
+const clone = value => JSON.parse(JSON.stringify(value));
+
+function eventSource() {
+    const listeners = new Set();
+    return {
+        addListener(listener) { listeners.add(listener); },
+        emit(...args) { for (const listener of [...listeners]) listener(...args); },
+    };
+}
+
+function memoryStorage(initial = {}) {
+    const values = clone(initial);
+    let setCount = 0;
+    let failAt = -1;
+    return {
+        async get(key) { return Object.hasOwn(values,key) ? {[key]:clone(values[key])} : {}; },
+        async set(next) {
+            setCount++;
+            if (setCount === failAt) throw new Error("write failed");
+            Object.assign(values,clone(next));
+        },
+        async remove(key) { delete values[key]; },
+        failOnNextSet(offset = 1) { failAt = setCount + offset; },
+        values,
+    };
+}
+
+class PopupPort {
+    name = popupChannel;
+    onMessage = eventSource();
+    onDisconnect = eventSource();
+    sent = [];
+    closed = false;
+    sender;
+    constructor(sender) { this.sender = sender; }
+    postMessage(message) { this.sent.push(message); }
+    disconnect() { this.closed = true; this.onDisconnect.emit(); }
+    receive(message) { this.onMessage.emit(message); }
+}
+
+function preferenceProjection(host = "example.test") {
+    const hostScope = {kind:"host",host};
+    return {
+        revision:7,
+        paused:false,
+        scopes:[
+            {scope:{kind:"global"},state:"present",incarnation:"global",fields:{}},
+            {scope:{kind:"device"},state:"present",incarnation:"device",fields:{paused:false}},
+            {scope:hostScope,state:"absent"},
+        ],
+        themes:[],
+    };
+}
+
+function evaluate(input) {
+    if (input.op === "matching-scopes") return [{kind:"host",host:new URL(input.url).hostname}];
+    if (input.op === "render" || input.op === "resolve") return {
+        revision:input.saved.revision,
+        quarantined:[],
+        activation:"follow-system",
+        appearance:{brightness:100},
+        sources:{activation:{kind:"device"},brightness:{kind:"theme",themeID:"graphite"}},
+    };
+    throw new Error(`Unexpected resolver operation: ${input.op}`);
+}
+
+function popupBrowser(activeTab, sendNativeMessage) {
+    const connect = eventSource();
+    const browser = {
+        runtime:{
+            id:"extension.test",
+            getURL:path => `safari-extension://extension.test/${path}`,
+            onConnect:connect,
+            sendNativeMessage,
+        },
+        tabs:{
+            async query() { return [{...activeTab,active:true}]; },
+            async get(id) { return id === activeTab.id ? {...activeTab,active:true} : undefined; },
+            onActivated:eventSource(),onUpdated:eventSource(),onRemoved:eventSource(),
+        },
+        windows:{onFocusChanged:eventSource()},
+        permissions:{contains:async () => true,onRemoved:eventSource(),onAdded:eventSource()},
+    };
+    return {browser,connect};
+}
+
+class PortEndpoint {
+    name;
+    sender;
+    onMessage = eventSource();
+    onDisconnect = eventSource();
+    peer;
+    sent = [];
+    closed = false;
+    constructor(name, sender) { this.name = name; this.sender = sender; }
+    postMessage(message) {
+        if (this.closed) return;
+        this.sent.push(message);
+        this.peer?.onMessage.emit(message);
+    }
+    disconnect() {
+        if (this.closed) return;
+        this.closed = true;
+        this.onDisconnect.emit();
+        if (!this.peer?.closed) {
+            this.peer.closed = true;
+            this.peer.onDisconnect.emit();
+        }
+    }
+}
+
+function connectedPort(connect, name, sender) {
+    const background = new PortEndpoint(name,sender);
+    const client = new PortEndpoint(name,undefined);
+    background.peer = client;
+    client.peer = background;
+    connect.emit(background);
+    return client;
+}
+
+function actualPreferenceProjection(revision = 7, hostFields) {
+    const url = "https://example.test/";
+    const matching = realEvaluate({op:"matching-scopes",url});
+    const scopes = [
+        {scope:{kind:"global"},state:"present",incarnation:"global",fields:{}},
+        {scope:{kind:"device"},state:"present",incarnation:"device",fields:{activation:"on"}},
+        ...matching.map(scope => scope.kind === "host" && hostFields
+            ? {scope,state:"present",incarnation:"00000000-0000-4000-8000-000000000003",fields:{...hostFields}}
+            : {scope,state:"absent"}),
+    ];
+    return {revision,paused:false,scopes,themes:[]};
+}
+
+async function popupDOM(connect, nextID) {
+    const html = await readFile(new URL("../../SafariWebExtension/Resources/Generated/popup.html",import.meta.url),"utf8");
+    const bundle = await readFile(new URL("../../SafariWebExtension/Resources/Generated/popup.js",import.meta.url),"utf8");
+    const dom = new JSDOM(html,{url:"safari-extension://extension.test/Generated/popup.html",runScripts:"outside-only",pretendToBeVisual:true});
+    const clients = [];
+    Object.defineProperty(dom.window,"browser",{value:{runtime:{connect:({name}) => {
+        const client = connectedPort(connect,name,{
+            id:"extension.test",url:"safari-extension://extension.test/Generated/popup.html",
+        });
+        clients.push(client);
+        return client;
+    }}}});
+    Object.defineProperty(dom.window.crypto,"randomUUID",{value:nextID});
+    dom.window.eval(bundle);
+    dom.popupPorts = clients;
+    return dom;
+}
+
+async function waitFor(predicate) {
+    for (let attempt = 0; attempt < 100; attempt++) {
+        if (predicate()) return;
+        await delay(1);
+    }
+    assert.fail("Timed out waiting for the expected browser event");
+}
+
+test("temporary activation survives a same-host worker recreation and stays private-context scoped", async () => {
+    const storage = memoryStorage();
+    const tabs = {query:async () => [
+        {id:17,incognito:false,url:"https://example.test/one"},
+        {id:18,incognito:true,url:"https://example.test/private"},
+    ]};
+    const first = createTemporaryActivationStore(storage,tabs,() => sessionID);
+    await first.ready;
+    assert.equal(first.available(),true);
+    assert.equal(await first.set(17,false,"example.test",true),true);
+    assert.equal(await first.set(18,true,"example.test",false),true);
+
+    const recreated = createTemporaryActivationStore(storage,tabs,() => secondID);
+    await recreated.ready;
+    assert.equal(recreated.sessionID,sessionID);
+    assert.equal(recreated.read(17,false,"example.test"),true);
+    assert.equal(recreated.read(18,true,"example.test"),false);
+
+    await recreated.observeLocation(17,"https://other.test/");
+    await recreated.observeLocation(18,"https://other.test/");
+    assert.equal(recreated.read(17,false,"example.test"),undefined);
+    assert.equal(recreated.read(18,true,"example.test"),undefined);
+});
+
+test("temporary activation clears on close and a fresh browser session starts empty", async () => {
+    const storage = memoryStorage();
+    const tabs = {query:async () => [{id:5,incognito:false,url:"https://example.test/"}]};
+    const first = createTemporaryActivationStore(storage,tabs,() => sessionID);
+    await first.ready;
+    await first.set(5,false,"example.test",false);
+    assert.equal(first.read(5,false,"example.test"),false);
+    await first.closeTab(5);
+    assert.equal(first.read(5,false,"example.test"),undefined);
+
+    const nextSession = createTemporaryActivationStore(memoryStorage(),tabs,() => secondID);
+    await nextSession.ready;
+    assert.equal(nextSession.sessionID,secondID);
+    assert.equal(nextSession.read(5,false,"example.test"),undefined);
+});
+
+test("temporary activation fails closed when session storage cannot be read", async () => {
+    const storage = {get:async () => { throw new Error("unavailable"); },set:async () => {}};
+    const store = createTemporaryActivationStore(storage,{query:async () => []},() => sessionID);
+    await store.ready;
+    assert.equal(store.available(),false);
+    assert.equal(store.sessionID,undefined);
+    assert.equal(await store.set(1,false,"example.test",true),false);
+});
+
+test("temporary activation updates one private context identity at a time", async () => {
+    const store = createTemporaryActivationStore(memoryStorage(),{query:async () => []},() => sessionID);
+    await store.ready;
+    assert.equal(await store.set(17,false,"example.test",true),true);
+    assert.equal(await store.set(17,true,"example.test",false),true);
+    assert.equal(store.read(17,false,"example.test"),true);
+    assert.equal(store.read(17,true,"example.test"),false);
+});
+
+test("a failed cross-host cleanup cannot restore the old override after worker restart", async () => {
+    const storage = memoryStorage();
+    const atOldHost = {query:async () => [{id:27,incognito:false,url:"https://example.test/"}]};
+    const first = createTemporaryActivationStore(storage,atOldHost,() => sessionID);
+    await first.ready;
+    assert.equal(await first.set(27,false,"example.test",true),true);
+
+    storage.failOnNextSet(2);
+    assert.equal(await first.observeLocation(27,"https://other.test/"),false);
+    assert.equal(first.available(),false);
+    const interrupted = storage.values["temporary-activation-v1"];
+    assert.equal(interrupted.overrides[0].host,"example.test");
+    assert.deepEqual(interrupted.invalidated,[{tab:27,privateBrowsing:false}]);
+
+    const restarted = createTemporaryActivationStore(storage,atOldHost,() => secondID);
+    await restarted.ready;
+    assert.equal(restarted.available(),true);
+    assert.equal(restarted.read(27,false,"example.test"),undefined);
+    assert.deepEqual(storage.values["temporary-activation-v1"].overrides,[]);
+});
+
+test("a delayed host tombstone fences A to B to A reads immediately", async () => {
+    const storage = memoryStorage();
+    const tabs = {query:async () => [{id:28,incognito:false,url:"https://example.test/"}]};
+    const store = createTemporaryActivationStore(storage,tabs,() => sessionID);
+    await store.ready;
+    await store.set(28,false,"example.test",true);
+    const baseSet = storage.set.bind(storage);
+    let releaseTombstone;
+    storage.set = async next => {
+        if (next["temporary-activation-v1"]?.invalidated?.length) {
+            await new Promise(resolve => { releaseTombstone = resolve; });
+        }
+        return baseSet(next);
+    };
+
+    const invalidation = store.observeLocation(28,"https://other.test/");
+    assert.equal(store.read(28,false,"example.test"),undefined);
+    assert.equal(store.read(28,false,"other.test"),undefined);
+    await waitFor(() => typeof releaseTombstone === "function");
+    releaseTombstone();
+    assert.equal(await invalidation,true);
+    assert.equal(store.read(28,false,"example.test"),undefined);
+});
+
+test("navigation fences a temporary set that has not reached storage yet", async () => {
+    const storage = memoryStorage();
+    const store = createTemporaryActivationStore(storage,{query:async () => []},() => sessionID);
+    await store.ready;
+    const baseSet = storage.set.bind(storage);
+    let releaseSet;
+    let releaseTombstone;
+    storage.set = async next => {
+        const state = next["temporary-activation-v1"];
+        if (state?.overrides.some(item => item.tab === 33) && !releaseSet) {
+            await new Promise(resolve => { releaseSet = resolve; });
+        } else if (state?.invalidated?.some(item => item.tab === 33)) {
+            await new Promise(resolve => { releaseTombstone = resolve; });
+        }
+        return baseSet(next);
+    };
+    const settingA = store.set(33,false,"example.test",true);
+    await waitFor(() => typeof releaseSet === "function");
+    const toB = store.observeLocation(33,"https://other.test/");
+    const backToA = store.observeLocation(33,"https://example.test/");
+    assert.equal(store.read(33,false,"example.test"),undefined);
+    releaseSet();
+    await waitFor(() => typeof releaseTombstone === "function");
+    assert.equal(store.read(33,false,"example.test"),undefined);
+    releaseTombstone();
+    assert.equal(await settingA,true);
+    assert.equal(await toB,true);
+    assert.equal(await backToA,true);
+    assert.equal(store.read(33,false,"example.test"),undefined);
+});
+
+test("an older unrelated storage write cannot release a newer host fence", async () => {
+    const storage = memoryStorage();
+    const store = createTemporaryActivationStore(storage,{query:async () => []},() => sessionID);
+    await store.ready;
+    await store.set(29,false,"example.test",true);
+    const baseSet = storage.set.bind(storage);
+    let releaseUnrelated;
+    let releaseTombstone;
+    let holdUnrelated = true;
+    storage.set = async next => {
+        const state = next["temporary-activation-v1"];
+        if (holdUnrelated && state?.overrides.some(item => item.tab === 30)) {
+            holdUnrelated = false;
+            await new Promise(resolve => { releaseUnrelated = resolve; });
+        } else if (state?.invalidated?.some(item => item.tab === 29)) {
+            await new Promise(resolve => { releaseTombstone = resolve; });
+        }
+        return baseSet(next);
+    };
+
+    const unrelated = store.set(30,false,"other.test",false);
+    await waitFor(() => typeof releaseUnrelated === "function");
+    const invalidation = store.observeLocation(29,"https://other.test/");
+    assert.equal(store.read(29,false,"example.test"),undefined);
+    releaseUnrelated();
+    await waitFor(() => typeof releaseTombstone === "function");
+    assert.equal(store.read(29,false,"example.test"),undefined);
+    releaseTombstone();
+    assert.equal(await unrelated,true);
+    assert.equal(await invalidation,true);
+    assert.equal(store.read(29,false,"example.test"),undefined);
+});
+
+test("a second host invalidation releases its fence after the first removes the override", async () => {
+    const storage = memoryStorage();
+    const store = createTemporaryActivationStore(storage,{query:async () => []},() => sessionID);
+    await store.ready;
+    await store.set(31,false,"example.test",true);
+    const baseSet = storage.set.bind(storage);
+    let releaseUnrelated;
+    let releaseFirstTombstone;
+    let holdUnrelated = true;
+    storage.set = async next => {
+        const state = next["temporary-activation-v1"];
+        if (holdUnrelated && state?.overrides.some(item => item.tab === 32)) {
+            holdUnrelated = false;
+            await new Promise(resolve => { releaseUnrelated = resolve; });
+        } else if (state?.invalidated?.some(item => item.tab === 31) && !releaseFirstTombstone) {
+            await new Promise(resolve => { releaseFirstTombstone = resolve; });
+        }
+        return baseSet(next);
+    };
+
+    const unrelated = store.set(32,false,"unrelated.test",false);
+    await waitFor(() => typeof releaseUnrelated === "function");
+    const toB = store.observeLocation(31,"https://other.test/");
+    const toC = store.observeLocation(31,"https://third.test/");
+    assert.equal(store.read(31,false,"example.test"),undefined);
+    releaseUnrelated();
+    await waitFor(() => typeof releaseFirstTombstone === "function");
+    releaseFirstTombstone();
+    assert.equal(await unrelated,true);
+    assert.equal(await toB,true);
+    assert.equal(await toC,true);
+    assert.equal(await store.set(31,false,"fourth.test",true),true);
+    assert.equal(store.read(31,false,"fourth.test"),true);
+});
+
+test("save receipts must match every edit, including an absent cleared field", async () => {
+    const command = {
+        version:1,
+        operationID:sessionID,
+        baseRevision:10,
+        target:{scope:{kind:"host",host:"example.test"},expected:"00000000-0000-4000-8000-000000000003"},
+        action:"edit",
+        edits:{brightness:91,activation:null},
+    };
+    const receipt = {
+        version:1,
+        operationID:sessionID,
+        revision:11,
+        scope:{kind:"host",host:"example.test"},
+        incarnation:"00000000-0000-4000-8000-000000000003",
+        fields:{brightness:91,unrelated:true},
+    };
+    assert.equal(verifyCommittedReceipt(command,receipt),true);
+    assert.equal((await commitDraft(command,async () => receipt)).status,"saved");
+
+    for (const fields of [
+        {brightness:92},
+        {activation:null,brightness:91},
+        {activation:null},
+    ]) {
+        assert.equal(verifyCommittedReceipt(command,{...receipt,fields}),false);
+    }
+    assert.equal(verifyCommittedReceipt(command,{...receipt,operationID:secondID}),false);
+    assert.equal(verifyCommittedReceipt(command,{...receipt,scope:{kind:"global"}}),false);
+    assert.equal(verifyCommittedReceipt(command,{...receipt,revision:10}),false);
+    assert.equal(verifyCommittedReceipt(command,{...receipt,incarnation:"replacement"}),false);
+    const createHost = {...command,target:{scope:{kind:"host",host:"example.test"},expected:null}};
+    assert.equal(verifyCommittedReceipt(createHost,{...receipt,incarnation:"00000000-0000-4000-8000-000000000004"}),true);
+    assert.equal(verifyCommittedReceipt(createHost,{...receipt,incarnation:"new-host"}),false);
+    assert.equal((await commitDraft(command,async () => ({...receipt,fields:{brightness:91,activation:null}}))).status,"unverified");
+    assert.equal((await commitDraft(command,async () => { throw new Error("offline"); })).status,"unavailable");
+});
+
+test("popup client ignores late replies and correlates each request", async () => {
+    const port = new PopupPort();
+    const client = createPopupClient(port,() => sessionID,1000);
+    let firstSettled = false;
+    const first = client.request({action:"read"}).then(result => { firstSettled = true; return result; });
+    const firstID = port.sent[0].requestID;
+    port.receive({type:"popupResponse",requestID:secondID,status:"ready"});
+    await Promise.resolve();
+    assert.equal(firstSettled,false);
+    port.receive({type:"popupResponse",requestID:firstID,status:"ready"});
+    assert.equal((await first).status,"ready");
+
+    const ids = [secondID,"00000000-0000-4000-8000-000000000003"];
+    const nextClient = createPopupClient(port,() => ids.shift(),1000);
+    const next = nextClient.request({action:"read"});
+    const nextID = port.sent.at(-1).requestID;
+    port.receive({type:"popupResponse",requestID:firstID,status:"saved"});
+    port.receive({type:"popupResponse",requestID:nextID,status:"ready"});
+    assert.equal((await next).status,"ready");
+    nextClient.close();
+});
+
+test("popup client resolves pending work as unavailable after disconnect", async () => {
+    const port = new PopupPort();
+    const client = createPopupClient(port,() => sessionID,1000);
+    const pending = client.request({action:"read"});
+    port.disconnect();
+    assert.equal((await pending).status,"unavailable");
+});
+
+test("popup binding changes when receiver or saved revision changes", () => {
+    const binding = {
+        tab:4,profile:sessionID,session:secondID,permissionGeneration:2,selectionGeneration:3,
+        lifecycleGeneration:4,revision:7,
+        expectedHost:"host-incarnation",expectedDefault:"global",
+        privateBrowsing:false,host:"example.test",url:"https://example.test/",
+        document:"document-1",receiver:"receiver-1",navigation:9,
+    };
+    assert.equal(samePopupBinding(binding,{...binding}),true);
+    assert.equal(samePopupBinding(binding,{...binding,receiver:"receiver-2"}),false);
+    assert.equal(samePopupBinding(binding,{...binding,revision:8}),false);
+    assert.equal(samePopupEditor(binding,{...binding,revision:8,expectedHost:"advanced"}),true);
+    assert.equal(samePopupBinding(binding,{...binding,privateBrowsing:true}),false);
+});
+
+test("popup read rejects a same-URL result after a tab lifecycle changes during native lookup", async () => {
+    const original = {id:9,incognito:false,url:"https://example.test/",windowId:4,active:true};
+    let activeTab = original;
+    let finishRead;
+    let markReadStarted;
+    const readStarted = new Promise(resolve => { markReadStarted = resolve; });
+    const {browser,connect} = popupBrowser(original,(_application,message) => {
+        markReadStarted();
+        return new Promise(resolve => { finishRead = () => resolve({
+            version:1,requestID:message.requestID,operation:"readCommittedAppearance",status:"success",
+            projection:preferenceProjection(),
+        }); });
+    });
+    browser.tabs.query = async () => [{...activeTab,active:true}];
+    browser.tabs.get = async id => ({...activeTab,active:id === activeTab.id});
+    routeDocuments(browser,evaluate,async () => ({status:"unknown"}));
+    const popup = new PopupPort({id:"extension.test",url:browser.runtime.getURL("Generated/popup.html")});
+    connect.emit(popup);
+    popup.receive({type:"popupRequest",requestID:sessionID,action:"read"});
+    await readStarted;
+
+    activeTab = {...original,url:"https://other.test/"};
+    browser.tabs.onUpdated.emit(original.id,{url:activeTab.url});
+    activeTab = original;
+    browser.tabs.onUpdated.emit(original.id,{url:original.url});
+    finishRead();
+    await waitFor(() => popup.sent.length > 0);
+    assert.equal(popup.sent[0].status,"unavailable");
+    assert.equal(popup.sent[0].state,undefined);
+});
+
+test("popup read rejects a grant lookup completed after permission revocation", async () => {
+    const tab = {id:10,incognito:false,url:"https://example.test/",windowId:4,active:true};
+    let resolveGrant;
+    let markGrantStarted;
+    let grantCalls = 0;
+    const grantStarted = new Promise(resolve => { markGrantStarted = resolve; });
+    const {browser,connect} = popupBrowser(tab,async (_application,message) => ({
+        version:1,requestID:message.requestID,operation:"readCommittedAppearance",status:"success",
+        projection:preferenceProjection(),
+    }));
+    browser.permissions.contains = () => {
+        grantCalls++;
+        if (grantCalls === 1) {
+            markGrantStarted();
+            return new Promise(resolve => { resolveGrant = resolve; });
+        }
+        return Promise.resolve(true);
+    };
+    routeDocuments(browser,evaluate,async () => ({status:"unknown"}));
+    const popup = new PopupPort({id:"extension.test",url:browser.runtime.getURL("Generated/popup.html")});
+    connect.emit(popup);
+    popup.receive({type:"popupRequest",requestID:sessionID,action:"read"});
+    await grantStarted;
+    browser.permissions.onRemoved.emit();
+    resolveGrant(true);
+    await waitFor(() => popup.sent.length > 0);
+    assert.equal(popup.sent[0].status,"unavailable");
+    assert.equal(popup.sent[0].state,undefined);
+});
+
+test("popup read rejects a final grant after focus moves to another window", async () => {
+    const tab = {id:11,incognito:false,url:"https://example.test/",windowId:4,active:true};
+    let resolveGrant;
+    let markGrantStarted;
+    let grantCalls = 0;
+    const grantStarted = new Promise(resolve => { markGrantStarted = resolve; });
+    const {browser,connect} = popupBrowser(tab,async (_application,message) => ({
+        version:1,requestID:message.requestID,operation:"readCommittedAppearance",status:"success",
+        projection:preferenceProjection(),
+    }));
+    browser.permissions.contains = () => {
+        grantCalls++;
+        if (grantCalls === 2) {
+            markGrantStarted();
+            return new Promise(resolve => { resolveGrant = resolve; });
+        }
+        return Promise.resolve(true);
+    };
+    routeDocuments(browser,evaluate,async () => ({status:"unknown"}));
+    const popup = new PopupPort({id:"extension.test",url:browser.runtime.getURL("Generated/popup.html")});
+    connect.emit(popup);
+    popup.receive({type:"popupRequest",requestID:sessionID,action:"read"});
+    await grantStarted;
+    browser.windows.onFocusChanged.emit(9);
+    resolveGrant(true);
+    await waitFor(() => popup.sent.length > 0);
+    assert.equal(popup.sent[0].status,"unavailable");
+    assert.equal(popup.sent[0].state,undefined);
+});
+
+test("an unresolved save from editor A does not block editor B or duplicate A's write", async () => {
+    const tabA = {id:41,incognito:false,url:"https://example.test/",windowId:4,active:true};
+    let activeTab = tabA;
+    const native = async (_application,message) => ({
+        version:1,requestID:message.requestID,operation:"readCommittedAppearance",status:"success",
+        projection:preferenceProjection(),
+    });
+    const {browser,connect} = popupBrowser(tabA,native);
+    browser.tabs.query = async () => [{...activeTab,active:true}];
+    browser.tabs.get = async id => ({...tabA,active:id === activeTab.id});
+    const writes = [];
+    let finishA;
+    const write = command => {
+        writes.push(clone(command));
+        if (command.target.scope.kind === "host" && command.target.scope.host === "example.test" && writes.length === 1)
+            return new Promise(resolve => { finishA = () => resolve({
+                version:command.version,operationID:command.operationID,revision:command.baseRevision + 1,
+                scope:command.target.scope,incarnation:"00000000-0000-4000-8000-000000000003",fields:{brightness:91},
+            }); });
+        return Promise.resolve({
+            version:command.version,operationID:command.operationID,revision:command.baseRevision + 1,
+            scope:command.target.scope,incarnation:"00000000-0000-4000-8000-000000000003",fields:{brightness:92},
+        });
+    };
+    routeDocuments(browser,evaluate,async () => ({status:"valid",evidence:{validity:{kind:"nonExpiring"}}}),undefined,write);
+    const popup = new PopupPort({id:"extension.test",url:browser.runtime.getURL("Generated/popup.html")});
+    connect.emit(popup);
+    const read = async requestID => {
+        popup.receive({type:"popupRequest",requestID,action:"read"});
+        await waitFor(() => popup.sent.some(message => message.requestID === requestID));
+        const response = popup.sent.find(message => message.requestID === requestID);
+        assert.equal(response.status,"ready",`popup read failed for tab ${activeTab.id}`);
+        return response.state.binding;
+    };
+    await read(sessionID);
+    const pageA = new PopupPort({id:"extension.test",tab:tabA,frameId:0,documentId:"doc-41",url:tabA.url});
+    pageA.name = channel;
+    connect.emit(pageA);
+    const bindingA = await read("00000000-0000-4000-8000-000000000007");
+    const commandA = {version:1,operationID:secondID,baseRevision:7,target:{scope:{kind:"host",host:"example.test"},expected:null},action:"edit",edits:{brightness:91}};
+    popup.receive({type:"popupRequest",requestID:"00000000-0000-4000-8000-000000000003",action:"save",binding:bindingA,destination:"host",edits:{brightness:91},command:commandA});
+    await waitFor(() => writes.length === 1 && typeof finishA === "function");
+
+    browser.permissions.onRemoved.emit();
+    browser.permissions.onAdded.emit();
+    const bindingB = await read("00000000-0000-4000-8000-000000000004");
+    const commandB = {...commandA,operationID:"00000000-0000-4000-8000-000000000005",edits:{brightness:92}};
+    popup.receive({type:"popupRequest",requestID:"00000000-0000-4000-8000-000000000006",action:"save",binding:bindingB,destination:"host",edits:{brightness:92},command:commandB});
+    await waitFor(() => popup.sent.some(message => message.requestID === "00000000-0000-4000-8000-000000000006"));
+    assert.equal(popup.sent.find(message => message.requestID === "00000000-0000-4000-8000-000000000006").status,"saved");
+    assert.equal(writes.length,2);
+    assert.equal(writes[0].operationID,commandA.operationID);
+
+    finishA();
+    await waitFor(() => popup.sent.some(message => message.requestID === "00000000-0000-4000-8000-000000000003"));
+    assert.equal(writes.filter(command => command.operationID === commandA.operationID).length,1);
+    popup.disconnect();
+});
+
+test("popup read fails closed if the active tab changes while native data is pending", async () => {
+    const tabOne = {id:1,incognito:false,url:"https://example.test/",windowId:3,active:true};
+    const tabTwo = {id:2,incognito:false,url:"https://other.test/",windowId:3,active:true};
+    let activeTab = tabOne;
+    let resolveNative;
+    let markReadStarted;
+    const readStarted = new Promise(resolve => { markReadStarted = resolve; });
+    const {browser,connect} = popupBrowser(tabOne,(_application,message) => {
+        markReadStarted();
+        return new Promise(resolve => { resolveNative = () => resolve({
+            version:1,
+            requestID:message.requestID,
+            operation:"readCommittedAppearance",
+            status:"success",
+            projection:preferenceProjection(),
+        }); });
+    });
+    browser.tabs.query = async () => [{...activeTab,active:true}];
+    browser.tabs.get = async id => {
+        const tab = id === activeTab.id ? activeTab : tabOne;
+        return {...tab,active:id === activeTab.id};
+    };
+    routeDocuments(browser,evaluate,async () => ({status:"unknown"}));
+
+    const port = new PopupPort({
+        id:"extension.test",
+        url:browser.runtime.getURL("Generated/popup.html"),
+    });
+    connect.emit(port);
+    port.receive({type:"popupRequest",requestID:sessionID,action:"read"});
+    await readStarted;
+    activeTab = tabTwo;
+    resolveNative();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(port.sent.length,1);
+    assert.equal(port.sent[0].requestID,sessionID);
+    assert.equal(port.sent[0].status,"unavailable");
+});
+
+test("popup status binds saved data to the current active tab", async () => {
+    const tab = {id:7,incognito:false,url:"https://example.test/path",windowId:4,active:true};
+    const {browser,connect} = popupBrowser(tab,async (_application,message) => ({
+        version:1,
+        requestID:message.requestID,
+        operation:"readCommittedAppearance",
+        status:"success",
+        projection:preferenceProjection(),
+    }));
+    routeDocuments(browser,evaluate,async () => ({status:"unknown"}));
+    const port = new PopupPort({id:"extension.test",url:browser.runtime.getURL("Generated/popup.html")});
+    connect.emit(port);
+    port.receive({type:"popupRequest",requestID:sessionID,action:"read"});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(port.sent[0].status,"ready");
+    assert.equal(port.sent[0].state.binding.tab,7);
+    assert.equal(port.sent[0].state.binding.host,"example.test");
+    assert.equal(port.sent[0].state.binding.receiver,null);
+    assert.equal(port.sent[0].state.access.status,"unknown");
+});
+
+test("popup route rejects a sender outside the packaged extension", () => {
+    const tab = {id:7,incognito:false,url:"https://example.test/",windowId:4,active:true};
+    const {browser,connect} = popupBrowser(tab,async () => { throw new Error("unexpected native read"); });
+    routeDocuments(browser,evaluate,async () => ({status:"unknown"}));
+    const port = new PopupPort({id:"other-extension",url:browser.runtime.getURL("Generated/popup.html")});
+    connect.emit(port);
+    assert.equal(port.closed,true);
+});
+
+test("website permission removal retires a preview before permission returns", async () => {
+    const tab = {id:8,incognito:false,url:"https://example.test/",windowId:4,active:true};
+    const {browser,connect} = popupBrowser(tab,async (_application,message) => ({
+        version:1,
+        requestID:message.requestID,
+        operation:"readCommittedAppearance",
+        status:"success",
+        projection:preferenceProjection(),
+    }));
+    routeDocuments(browser,evaluate,async () => ({status:"valid",evidence:{validity:{kind:"nonExpiring"}}}));
+    const page = new PopupPort({
+        id:"extension.test",tab,frameId:0,documentId:"document-8",url:tab.url,
+    });
+    page.name = channel;
+    connect.emit(page);
+    await waitFor(() => page.sent.some(message => message.type === "decision"));
+
+    const popup = new PopupPort({id:"extension.test",url:browser.runtime.getURL("Generated/popup.html")});
+    connect.emit(popup);
+    popup.receive({type:"popupRequest",requestID:sessionID,action:"read"});
+    await waitFor(() => popup.sent.length > 0);
+    const state = popup.sent[0].state;
+    assert.equal(state.previewAvailable,true);
+    popup.receive({
+        type:"popupRequest",requestID:secondID,action:"preview",binding:state.binding,
+        edits:{brightness:91},
+    });
+    await waitFor(() => page.sent.some(message => message.type === "decision" && message.preview === true));
+
+    const priorDecisions = page.sent.filter(message => message.type === "decision").length;
+    browser.permissions.onRemoved.emit();
+    browser.permissions.onAdded.emit();
+    await waitFor(() => page.sent.filter(message => message.type === "decision").length > priorDecisions);
+    const latest = page.sent.filter(message => message.type === "decision").at(-1);
+    assert.equal(latest.preview,false);
+    popup.disconnect();
+});
+
+test("packaged popup reads device pause state on an internal Safari page", async () => {
+    const tab = {id:31,incognito:false,url:"safari-web-extension://extension.test/Generated/popup.html",windowId:4,active:true};
+    const {browser,connect} = popupBrowser(tab,async () => { throw new Error("site snapshot is not available"); });
+    routeDocuments(browser,evaluate,async () => ({status:"unknown"}),undefined,undefined,async () => true);
+    let id = 0;
+    const dom = await popupDOM(connect,() => `00000000-0000-4000-8000-${String(++id).padStart(12,"0")}`);
+    await waitFor(() => dom.popupPorts.length === 1);
+    assert.equal(dom.popupPorts[0].closed,false);
+    await waitFor(() => dom.popupPorts[0].sent.length > 0);
+    await waitFor(() => dom.popupPorts[0]?.peer?.sent.length > 0);
+    await waitFor(() => dom.window.document.querySelector(".pause")?.textContent.includes("On"));
+    const pause = dom.window.document.querySelector(".pause");
+    assert.match(pause.textContent,/Pause Everywhere: On/);
+    assert.equal(pause.disabled,true);
+    assert.equal(dom.window.document.querySelector(".host").textContent,"No confirmed website");
+    dom.window.close();
+});
+
+test("packaged popup preview, discard, and save reach the real document receiver", async () => {
+    const tab = {id:32,incognito:false,url:"https://example.test/",windowId:4,active:true};
+    let currentProjection = actualPreferenceProjection(7,{useMyTheme:true});
+    const {browser,connect} = popupBrowser(tab,async (_application,message) => ({
+        version:1,requestID:message.requestID,operation:"readCommittedAppearance",status:"success",
+        projection:clone(currentProjection),
+    }));
+    const written = [];
+    let writeCount = 0;
+    let finishFirstWrite;
+    const writePreference = async command => {
+        written.push(clone(command));
+        writeCount++;
+        if (writeCount === 1) return new Promise((_resolve,reject) => { finishFirstWrite = reject; });
+        const receiptRevision = command.baseRevision + 1;
+        currentProjection = actualPreferenceProjection(receiptRevision + 1,{useMyTheme:true,...command.edits});
+        return {
+            version:command.version,operationID:command.operationID,revision:receiptRevision,
+            scope:command.target.scope,incarnation:"00000000-0000-4000-8000-000000000003",
+            fields:{useMyTheme:true,...command.edits},
+        };
+    };
+    routeDocuments(browser,realEvaluate,async () => ({status:"valid",evidence:{validity:{kind:"nonExpiring"}}}),
+        undefined,writePreference);
+
+    const pageDOM = new JSDOM("<!doctype html><html><body><p>site content</p></body></html>",{
+        url:tab.url,pretendToBeVisual:true,
+    });
+    const media = {matches:false,addEventListener(){},removeEventListener(){}};
+    Object.defineProperty(pageDOM.window,"matchMedia",{value:() => media});
+    Object.defineProperty(pageDOM.window.document,"hasFocus",{value:() => true});
+    const effects = [];
+    const renderer = {createAppearanceEffect(options) {
+        const effect = {
+            appearance:{...options.appearance},disposed:false,
+            dispose() { this.disposed = true; },
+            refresh() {},invalidateResource() {},withOutputSuspended(read) { return read(); },
+        };
+        effects.push(effect);
+        return effect;
+    }};
+    const stopContent = installContent(pageDOM.window,() => connectedPort(connect,channel,{
+        id:"extension.test",tab,frameId:0,documentId:"document-32",url:tab.url,
+    }),renderer,{isOwnedNode:() => false});
+
+    let id = 0;
+    const popup = await popupDOM(connect,() => `00000000-0000-4000-8000-${String(++id).padStart(12,"0")}`);
+    const document = popup.window.document;
+    await waitFor(() => popup.popupPorts.length === 1);
+    assert.equal(popup.popupPorts[0].closed,false);
+    await waitFor(() => popup.popupPorts[0].sent.length > 0);
+    await waitFor(() => popup.popupPorts[0]?.peer?.sent.length > 0);
+    await waitFor(() => document.querySelector(".host")?.textContent === "example.test");
+    assert.equal(document.querySelector(".host").textContent,"example.test");
+
+    const brightness = document.querySelector("#brightness");
+    const setBrightness = value => {
+        brightness.value = String(value);
+        brightness.dispatchEvent(new popup.window.Event("input",{bubbles:true}));
+    };
+    const button = label => [...document.querySelectorAll("button")].find(item => item.textContent.includes(label));
+    const click = label => button(label).click();
+    setBrightness(91);
+    await waitFor(() => button("Preview").disabled === false);
+    click("Preview");
+    await waitFor(() => effects.some(effect => !effect.disposed && effect.appearance.brightness === 91));
+    const previewEffect = effects.filter(effect => effect.appearance.brightness === 91).at(-1);
+    assert.equal(previewEffect.disposed,false);
+
+    click("Discard");
+    await waitFor(() => effects.some(effect => !effect.disposed && effect.appearance.brightness === 100));
+    assert.equal(previewEffect.disposed,true);
+
+    setBrightness(91);
+    const hostSave = button("Save to this host");
+    await waitFor(() => hostSave.disabled === false);
+    hostSave.click();
+    await waitFor(() => writeCount === 1 && button("Retry save to this host").disabled === false);
+    button("Retry save to this host").click();
+    await delay(5);
+    assert.equal(writeCount,1);
+    finishFirstWrite(new Error("response was lost after dispatch"));
+    await waitFor(() => document.querySelector(".message").textContent.includes("unresolved"));
+    const operationID = written[0].operationID;
+    const retry = button("Retry save to this host");
+    assert.ok(retry);
+    retry.click();
+    await waitFor(() => document.querySelector(".message").textContent.includes("receipt matched every edited field"));
+    assert.equal(writeCount,2);
+    assert.equal(written[1].operationID,operationID);
+    assert.deepEqual(written[1],written[0]);
+    assert.equal(currentProjection.revision,9);
+    await waitFor(() => effects.at(-1)?.appearance.brightness === 91 && !effects.at(-1)?.disposed);
+    assert.equal(effects.at(-1).appearance.brightness,91);
+
+    stopContent();
+    pageDOM.window.close();
+    popup.window.close();
+});

@@ -29,10 +29,10 @@ function present(row: Entry) {
     if (row.scope.kind !== "global" && row.scope.kind !== "device") {
         requireValid(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(row.incarnation));
     }
-    return {scope: row.scope, fields: row.fields};
+    return {scope: row.scope, incarnation: row.incarnation, fields: row.fields};
 }
 
-/** Native receives only matching keys. Keep the expected set independent of the transport. */
+/** Requests only matching scopes and retains their committed identities for popup drafts. */
 export async function readCommittedAppearance(
     runtime: NativeMessagingRuntime, evaluate: Evaluate, url: string, requestID: string,
 ) {
@@ -104,5 +104,5 @@ export async function readCommittedAppearance(
     const resolved = evaluate({op:"render", source:"committed", url, saved:{revision, records, replacements}});
     requireValid(object(resolved) && resolved.revision === revision && Array.isArray(resolved.quarantined) &&
         !resolved.quarantined.length && !("error" in resolved));
-    return {revision, paused, resolved};
+    return {revision, paused, resolved, saved:{revision, records, replacements}};
 }

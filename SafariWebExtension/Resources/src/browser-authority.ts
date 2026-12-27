@@ -2,6 +2,11 @@ import { readCommittedAppearance, type Evaluate } from "./committed-appearance.t
 import type { NativeMessagingRuntime } from "./native-messages.ts";
 import type { AccessResult } from "./shared/activation.ts";
 import type { ReceiverAddress } from "./shared/receiver-address.ts";
+import {
+    commitDraft, isSaveCommand, popupChannel, sameSaveCommand, samePopupEditor,
+    isPopupBinding, samePopupBinding, type PopupBinding, type PopupRequest, type PopupResponse, type PopupState,
+    type SaveCommand, type SaveOutcome, type TemporaryActivationStore,
+} from "./popup-session.ts";
 
 interface EventSource<T extends unknown[]> { addListener(listener: (...args:T) => void): void }
 interface Tab { id?:number; incognito?:boolean; url?:string; windowId?:number; active?:boolean }
@@ -14,9 +19,10 @@ export interface Port {
     disconnect():void;
 }
 export interface Browser {
-    runtime:NativeMessagingRuntime & {onConnect:EventSource<[Port]>};
+    runtime:NativeMessagingRuntime & {onConnect:EventSource<[Port]>; getURL(path:string):string};
     tabs:{
         get(id:number):Promise<Tab>;
+        query(query:Record<string,unknown>):Promise<Tab[]>;
         onActivated:EventSource<[{tabId:number}]>;
         onUpdated:EventSource<[number,{url?:string; status?:string}]>;
         onRemoved:EventSource<[number]>;
@@ -27,6 +33,11 @@ export interface Browser {
         onRemoved:EventSource<[]>;
         onAdded:EventSource<[]>;
     };
+    storage?:{session?:{
+        get(key:string):Promise<Record<string,unknown>>;
+        set(values:Record<string,unknown>):Promise<void>;
+        remove(key:string):Promise<void>;
+    }};
 }
 export type Binding = {
     recipient:ReceiverAddress; topDocument:string; navigation:number;
@@ -36,14 +47,18 @@ export type Wire =
     | {type:"refresh" | "invalidate" | "checkLocation"}
     | {type:"location"; observed:string}
     | {type:"start"; binding:Binding}
-    | {type:"decision"; paused:false; generation:number; resolved:unknown; access:AccessResult}
+    | {type:"decision"; paused:false; generation:number; resolved:unknown; access:AccessResult;
+        editor?:string; preview?:boolean; temporaryActivation?:boolean}
     | {type:"resource"; generation:number; key:number; url:string}
-    | {type:"grant"; generation:number; key:number; granted:boolean};
+    | {type:"grant"; generation:number; key:number; granted:boolean}
+    | PopupRequest
+    | PopupResponse;
 
 type Frame = {port:Port; recipient:ReceiverAddress; url:string};
 type Page = {
     frames:Map<number,Frame>; top:Frame; generation:number; revision:number;
     locationPending:boolean; queued:boolean; active:boolean; navigation:number; windowId?:number;
+    preview?:{editor:string; baseRevision:number; scope:Record<string,unknown>; edits:Record<string,unknown>};
 };
 export const channel = "appearance-v1";
 
@@ -55,16 +70,31 @@ function website(value?:string): value is string {
     } catch { return false; }
 }
 
+function record(value:unknown): value is Record<string,unknown> {
+    return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
 function send(frame:Frame, message:Wire) {
     try { frame.port.postMessage(message); }
     catch { frame.port.disconnect(); }
 }
 
 /** Ports identify individual documents. A frame number alone survives navigation. */
-export function routeDocuments(browser:Browser, evaluate:Evaluate, access:()=>Promise<AccessResult>) {
+export function routeDocuments(
+    browser:Browser,
+    evaluate:Evaluate,
+    access:()=>Promise<AccessResult>,
+    temporary?:TemporaryActivationStore,
+    writePreference?:(command:SaveCommand)=>Promise<unknown>,
+    readPausedEverywhere?:()=>Promise<boolean|null>,
+) {
     const pages = new Map<number,Page>();
     const epoch = crypto.randomUUID();
     let navigation = 0;
+    let permissionGeneration = 0;
+    let selectionGeneration = 0;
+    const tabLifecycles = new Map<number,number>();
+    const advanceTabLifecycle = (tab:number) => tabLifecycles.set(tab,(tabLifecycles.get(tab) ?? 0) + 1);
     const granted = async (address:string) => website(address) &&
         await browser.permissions.contains({origins:[`${new URL(address).origin}/*`]}) === true;
 
@@ -74,6 +104,7 @@ export function routeDocuments(browser:Browser, evaluate:Evaluate, access:()=>Pr
     }
     function retire(page:Page) {
         if (pages.get(page.top.recipient.tab) !== page) return;
+        advanceTabLifecycle(page.top.recipient.tab);
         pages.delete(page.top.recipient.tab);
         invalidate(page);
         for (const frame of page.frames.values()) frame.port.disconnect();
@@ -109,6 +140,15 @@ export function routeDocuments(browser:Browser, evaluate:Evaluate, access:()=>Pr
             if (!current()) return;
             if (read.paused || read.revision < page.revision || !await bound()) throw new Error("ineligible");
             page.revision = read.revision;
+            const preview = page.preview?.baseRevision === read.revision ? page.preview : undefined;
+            if (page.preview && !preview) page.preview = undefined;
+            const resolved = preview ? evaluate({
+                op:"render", source:"committed", url:top.url, saved:read.saved,
+                draft:{scope:preview.scope, edits:preview.edits},
+            }) : read.resolved;
+            await temporary?.ready;
+            if (!current()) return;
+            const temporaryActivation = temporary?.read(tab, privateBrowsing, new URL(top.url).hostname);
             // The binding itself contains the top URL. Delay child bindings
             // until both grants are current, without blocking the top frame.
             await Promise.all([...page.frames.values()].map(async frame => {
@@ -120,7 +160,8 @@ export function routeDocuments(browser:Browser, evaluate:Evaluate, access:()=>Pr
                     start(frame);
                 }
                 if (attached() && valid()) {
-                    send(frame,{type:"decision", paused:false, generation, access:evidence, resolved:read.resolved});
+                    send(frame,{type:"decision", paused:false, generation, access:evidence, resolved,
+                        editor:preview?.editor, preview:!!preview, temporaryActivation});
                 }
             }));
         } catch {
@@ -146,6 +187,341 @@ export function routeDocuments(browser:Browser, evaluate:Evaluate, access:()=>Pr
         });
     }
 
+    /** Reads one active tab and binds any website state to its current authority generations. */
+    async function activePopupState(): Promise<PopupState | undefined> {
+        const permissionAtStart = permissionGeneration;
+        const selectionAtStart = selectionGeneration;
+        let candidates:Tab[];
+        try { candidates = await browser.tabs.query({active:true,currentWindow:true}); }
+        catch { return; }
+        if (!Array.isArray(candidates) || candidates.length !== 1) return;
+        const selected = candidates[0];
+        if (!selected || !Number.isSafeInteger(selected.id) || (selected.id as number) < 0 ||
+            selected.active === false || typeof selected.incognito !== "boolean") return;
+        const tab = selected.id as number;
+        const selectedURL = selected.url;
+        const selectedWindow = selected.windowId;
+        let latest:Tab;
+        try { latest = await browser.tabs.get(tab); }
+        catch { return; }
+        if (latest.id !== tab || latest.active === false || latest.incognito !== selected.incognito ||
+            latest.url !== selectedURL || (selectedWindow !== undefined && latest.windowId !== selectedWindow) ||
+            (latest.url !== undefined && typeof latest.url !== "string")) return;
+
+        const lifecycleAtStart = tabLifecycles.get(tab) ?? 0;
+        const generationsCurrent = () => permissionGeneration === permissionAtStart &&
+            selectionGeneration === selectionAtStart && (tabLifecycles.get(tab) ?? 0) === lifecycleAtStart;
+        const stillSelected = async () => {
+            const [activeTabs,currentTab] = await Promise.all([
+                browser.tabs.query({active:true,currentWindow:true}),browser.tabs.get(tab),
+            ]);
+            return Array.isArray(activeTabs) && activeTabs.length === 1 && activeTabs[0]?.id === tab &&
+                currentTab.id === tab && currentTab.active !== false && currentTab.incognito === selected.incognito &&
+                currentTab.url === selectedURL &&
+                (selectedWindow === undefined || currentTab.windowId === selectedWindow) ? currentTab : undefined;
+        };
+
+        if (!website(latest.url)) {
+            let paused: boolean | null = null;
+            try { paused = await readPausedEverywhere?.() ?? null; } catch { paused = null; }
+            let current:Tab | undefined;
+            try { current = await stillSelected(); } catch { return; }
+            if (!current || !generationsCurrent() || pages.has(tab)) return;
+            const binding:PopupBinding = {
+                tab,profile:null,session:temporary?.sessionID ?? null,
+                permissionGeneration,selectionGeneration,lifecycleGeneration:lifecycleAtStart,
+                revision:null,expectedHost:null,expectedDefault:null,privateBrowsing:selected.incognito,
+                host:null,url:null,document:null,receiver:null,navigation:null,
+            };
+            return {
+                binding,storageAvailable:temporary?.available() === true,temporaryActivation:null,
+                permission:"unknown",access:{status:"unknown"},paused,revision:null,savedActivation:null,
+                activationScope:null,brightness:null,brightnessScope:null,expectedHost:null,expectedDefault:null,
+                saveAvailable:false,previewAvailable:false,previewActive:false,
+            };
+        }
+
+        const pageAtStart = pages.get(tab);
+        const pageGenerationAtStart = pageAtStart?.generation;
+        const topAtStart = pageAtStart ? {
+            frame:pageAtStart.top,
+            url:pageAtStart.top.url,
+            document:pageAtStart.top.recipient.document,
+            receiver:pageAtStart.top.recipient.connection,
+            navigation:pageAtStart.navigation,
+        } : undefined;
+        let permission:PopupState["permission"] = "unknown";
+        let read:Awaited<ReturnType<typeof readCommittedAppearance>>|undefined;
+        let nativeAccess:AccessResult = {status:"unknown"};
+        const [permissionResult,readResult,accessResult] = await Promise.all([
+            granted(latest.url).then(value => value ? "granted" : "denied" as const).catch(() => "unknown" as const),
+            readCommittedAppearance(browser.runtime,evaluate,latest.url,crypto.randomUUID()).catch(() => undefined),
+            access().catch(() => ({status:"unknown"} as AccessResult)),
+        ]);
+        permission = permissionResult;
+        read = readResult;
+        nativeAccess = accessResult;
+        await temporary?.ready;
+
+        let currentTab:Tab | undefined;
+        try { currentTab = await stillSelected(); } catch { return; }
+        if (!currentTab || !website(currentTab.url) || !generationsCurrent() || pages.get(tab) !== pageAtStart ||
+            (pageAtStart && pageAtStart.generation !== pageGenerationAtStart)) return;
+        if (topAtStart && (pageAtStart?.top !== topAtStart.frame || pageAtStart.top.url !== topAtStart.url ||
+            pageAtStart.top.recipient.document !== topAtStart.document ||
+            pageAtStart.top.recipient.connection !== topAtStart.receiver || pageAtStart.navigation !== topAtStart.navigation)) return;
+
+        permission = await granted(selectedURL as string).then(value => value ? "granted" : "denied").catch(() => "unknown");
+        if (!generationsCurrent() || pages.get(tab) !== pageAtStart ||
+            (pageAtStart && pageAtStart.generation !== pageGenerationAtStart)) return;
+
+        const currentURL = currentTab.url as string;
+        const host = new URL(currentURL).hostname;
+        const attached = pageAtStart && pageAtStart.top.recipient.privateBrowsing === currentTab.incognito &&
+            pageAtStart.top.url === currentTab.url &&
+            (currentTab.windowId === undefined || pageAtStart.windowId === undefined || pageAtStart.windowId === currentTab.windowId)
+            ? pageAtStart : undefined;
+        const hostRecord = read?.saved.records.find(row => row.scope.kind === "host" && row.scope.host === host);
+        const defaultRecord = read?.saved.records.find(row => row.scope.kind === "global");
+        const resolved = record(read?.resolved) ? read.resolved : undefined;
+        const appearance = record(resolved?.appearance) ? resolved.appearance : undefined;
+        const sources = record(resolved?.sources) ? resolved.sources : undefined;
+        const validity = nativeAccess.evidence?.validity;
+        const accessValid = nativeAccess.status === "valid" && (validity?.kind === "nonExpiring" ||
+            (validity?.kind === "finite" && Number.isFinite(validity.validUntil) && Date.now() < validity.validUntil));
+        const binding:PopupBinding = {
+            tab,
+            profile:attached?.top.recipient.profile ?? null,
+            session:temporary?.sessionID ?? null,
+            permissionGeneration,
+            selectionGeneration,
+            lifecycleGeneration:lifecycleAtStart,
+            revision:read?.revision ?? null,
+            expectedHost:typeof hostRecord?.incarnation === "string" ? hostRecord.incarnation : null,
+            expectedDefault:typeof defaultRecord?.incarnation === "string" ? defaultRecord.incarnation : null,
+            privateBrowsing:selected.incognito,
+            host,
+            url:currentURL,
+            document:attached?.top.recipient.document ?? null,
+            receiver:attached?.top.recipient.connection ?? null,
+            navigation:attached?.navigation ?? null,
+        };
+        return {
+            binding,
+            storageAvailable:temporary?.available() === true,
+            temporaryActivation:temporary?.read(tab,selected.incognito,host) ?? null,
+            permission,
+            access:nativeAccess,
+            paused:read?.paused ?? null,
+            revision:read?.revision ?? null,
+            savedActivation:typeof resolved?.activation === "string" ? resolved.activation : null,
+            activationScope:record(sources?.activation) ? sources.activation : null,
+            brightness:typeof appearance?.brightness === "number" &&
+                Number.isFinite(appearance.brightness) ? appearance.brightness : null,
+            brightnessScope:record(sources?.brightness) ? sources.brightness : null,
+            expectedHost:typeof hostRecord?.incarnation === "string" ? hostRecord.incarnation : null,
+            expectedDefault:typeof defaultRecord?.incarnation === "string" ? defaultRecord.incarnation : null,
+            saveAvailable:typeof writePreference === "function",
+            previewAvailable:!!attached && permission === "granted" && accessValid && read?.paused === false,
+            previewActive:!!attached?.preview && attached.preview.baseRevision === read?.revision,
+        };
+    }
+
+    function validEdits(value:unknown): value is Record<string,unknown> {
+        if (!record(value)) return false;
+        const keys = Object.keys(value);
+        return keys.length > 0 && keys.length <= 2 && keys.every(key => key === "activation" || key === "brightness") &&
+            (value.activation === undefined || value.activation === null ||
+                ["on","off","follow-system","schedule"].includes(value.activation as string)) &&
+            (value.brightness === undefined || value.brightness === null || (typeof value.brightness === "number" &&
+                Number.isFinite(value.brightness) && value.brightness >= 0 && value.brightness <= 200));
+    }
+
+    function validPopupRequest(value:unknown): value is PopupRequest {
+        if (!record(value) || value.type !== "popupRequest" ||
+            typeof value.requestID !== "string" ||
+            !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value.requestID) ||
+            !["read","temporary","restore","preview","discard","save"].includes(value.action as string)) return false;
+        const fields = Object.keys(value);
+        if (value.action === "read") return fields.length === 3;
+        if (!isPopupBinding(value.binding)) return false;
+        if (value.action === "temporary") return fields.length === 5 && typeof value.active === "boolean";
+        if (value.action === "preview") return fields.length === 5 && validEdits(value.edits);
+        if (value.action === "save") return fields.length === 7 && validEdits(value.edits) &&
+            (value.destination === "host" || value.destination === "default") && isSaveCommand(value.command) &&
+            JSON.stringify(value.command.edits) === JSON.stringify(value.edits) &&
+            (value.destination === "host"
+                ? JSON.stringify(value.command.target.scope) === JSON.stringify({kind:"host",host:value.binding.host})
+                : JSON.stringify(value.command.target.scope) === JSON.stringify({kind:"global"}));
+        return fields.length === 4;
+    }
+
+    /** Accepts popup commands only from the packaged popup and a still-current tab binding. */
+    function routePopup(port:Port) {
+        if (port.name !== popupChannel) return;
+        const sender = port.sender;
+        const popupURL = browser.runtime.getURL("Generated/popup.html");
+        if (!sender || sender.id !== browser.runtime.id || sender.url !== popupURL || sender.tab) return port.disconnect();
+        const editor = crypto.randomUUID();
+        const requests = new Set<string>();
+        const seenRequestIDs = new Set<string>();
+        let pendingSave:{binding:PopupBinding;command:SaveCommand}|undefined;
+        const saveOperations = new Map<string,{command:SaveCommand;promise:Promise<SaveOutcome>}>();
+        let closed = false;
+        function reply(requestID:string, status:PopupResponse["status"], state?:PopupState) {
+            if (closed) return;
+            try { port.postMessage({type:"popupResponse",requestID,status,state}); }
+            catch { closed = true; port.disconnect(); }
+        }
+        function clearOwnedPreview() {
+            for (const page of pages.values()) {
+                if (page.preview?.editor === editor) {
+                    page.preview = undefined;
+                    schedule(page);
+                }
+            }
+        }
+        port.onDisconnect.addListener(() => { closed = true; clearOwnedPreview(); });
+        port.onMessage.addListener((value:unknown) => {
+            if (!validPopupRequest(value)) {
+                if (record(value) && value.type === "popupRequest" && typeof value.requestID === "string" &&
+                    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value.requestID))
+                    reply(value.requestID,"invalid");
+                return;
+            }
+            if (requests.has(value.requestID) || seenRequestIDs.has(value.requestID)) {
+                reply(value.requestID,"invalid");
+                return;
+            }
+            requests.add(value.requestID);
+            seenRequestIDs.add(value.requestID);
+            void (async () => {
+                try {
+                    if (value.action === "read") {
+                        const state = await activePopupState();
+                        reply(value.requestID,state ? "ready" : "unavailable",state);
+                        return;
+                    }
+                    const state = await activePopupState();
+                    if (closed) return;
+                    const bindingMatches = value.action === "save"
+                        ? !!state && samePopupEditor(value.binding,state.binding)
+                        : state && samePopupBinding(value.binding,state.binding);
+                    if (!state || !bindingMatches) {
+                        reply(value.requestID,"unavailable",state);
+                        return;
+                    }
+                    const page = pages.get(state.binding.tab);
+                    const hasReceiver = !!page && state.binding.receiver !== null &&
+                        page.top.recipient.connection === state.binding.receiver &&
+                        page.top.recipient.document === state.binding.document && page.navigation === state.binding.navigation;
+                    if (value.action === "temporary" || value.action === "restore") {
+                        if (!temporary || !state.storageAvailable || state.permission !== "granted" ||
+                            state.binding.host === null || !hasReceiver) {
+                            reply(value.requestID,"unavailable",state);
+                            return;
+                        }
+                        const changed = value.action === "temporary"
+                            ? await temporary.set(state.binding.tab,state.binding.privateBrowsing,state.binding.host,value.active === true)
+                            : await temporary.restore(state.binding.tab,state.binding.privateBrowsing);
+                        if (closed) return;
+                        if (changed && page && page.top.url === state.binding.url) schedule(page);
+                        const current = await activePopupState();
+                        reply(value.requestID,changed && current && samePopupBinding(state.binding,current.binding) ? "ready" : "unavailable",current);
+                        return;
+                    }
+                    if (value.action === "preview") {
+                        if (!state.previewAvailable || !page || !hasReceiver) {
+                            reply(value.requestID,"unavailable",state);
+                            return;
+                        }
+                        if (state.revision === null) {
+                            reply(value.requestID,"unavailable",state);
+                            return;
+                        }
+                        page.preview = {
+                            editor,baseRevision:state.revision,scope:{kind:"host",host:state.binding.host},edits:{...value.edits},
+                        };
+                        schedule(page);
+                        reply(value.requestID,"ready",{...state,previewActive:true});
+                        return;
+                    }
+                    if (value.action === "discard") {
+                        if (page?.preview?.editor === editor) {
+                            page.preview = undefined;
+                            schedule(page);
+                        }
+                        reply(value.requestID,"ready",{...state,previewActive:false});
+                        return;
+                    }
+                    if (value.action === "save") {
+                        const command = value.command;
+                        if (!writePreference) {
+                            reply(value.requestID,"unavailable",state);
+                            return;
+                        }
+                        if (!command || state.revision === null || !hasReceiver) {
+                            reply(value.requestID,"invalid",state);
+                            return;
+                        }
+                        const target = value.destination === "host"
+                            ? {scope:{kind:"host",host:state.binding.host},expected:state.expectedHost}
+                            : {scope:{kind:"global"},expected:state.expectedDefault};
+                        if (pendingSave) {
+                            if (samePopupEditor(pendingSave.binding,state.binding)) {
+                                if (!sameSaveCommand(pendingSave.command,command)) {
+                                    reply(value.requestID,"unavailable",state);
+                                    return;
+                                }
+                            } else pendingSave = undefined;
+                        }
+                        if (!pendingSave) {
+                            if (command.baseRevision !== state.revision ||
+                                JSON.stringify(command.target.scope) !== JSON.stringify(target.scope) ||
+                                command.target.expected !== target.expected) {
+                                reply(value.requestID,"invalid",state);
+                                return;
+                            }
+                            pendingSave = {binding:state.binding,command};
+                        }
+                        let operation = saveOperations.get(command.operationID);
+                        if (operation && !sameSaveCommand(operation.command,command)) {
+                            reply(value.requestID,"invalid",state);
+                            return;
+                        }
+                        if (!operation) {
+                            const promise = commitDraft(command,writePreference);
+                            operation = {command,promise};
+                            saveOperations.set(command.operationID,operation);
+                            void promise.then(outcome => {
+                                if (saveOperations.get(command.operationID) === operation)
+                                    saveOperations.delete(command.operationID);
+                            });
+                        }
+                        const outcome = await operation.promise;
+                        if (closed) return;
+                        if (outcome.status !== "saved") {
+                            const current = await activePopupState();
+                            reply(value.requestID,outcome.status === "unverified" ? "unverified" : "unavailable",
+                                current && samePopupEditor(state.binding,current.binding) ? current : state);
+                            return;
+                        }
+                        if (pendingSave && samePopupEditor(pendingSave.binding,state.binding) &&
+                            sameSaveCommand(pendingSave.command,command)) pendingSave = undefined;
+                        if (page && page.top.url === state.binding.url) schedule(page);
+                        const current = await activePopupState();
+                        reply(value.requestID,current && samePopupEditor(state.binding,current.binding) ? "saved" : "unavailable",current);
+                    }
+                } catch {
+                    reply(value.requestID,"unavailable");
+                } finally {
+                    requests.delete(value.requestID);
+                }
+            })();
+        });
+    }
+    browser.runtime.onConnect.addListener(routePopup);
+
     // Either side can observe a same-document transition first. The isolated
     // document can veto an old address, but only tabs.get supplies the new key.
     async function reconcileLocation(page:Page, observed:string) {
@@ -153,8 +529,10 @@ export function routeDocuments(browser:Browser, evaluate:Evaluate, access:()=>Pr
         // A pending navigation already retired the last binding. Returning to
         // that same URL must supersede the lookup and establish a new binding.
         if (!page.locationPending && observed === top.url) return;
+        page.preview = undefined;
         page.locationPending = true;
         page.queued = false;
+        advanceTabLifecycle(top.recipient.tab);
         invalidate(page);
         const generation = page.generation;
         const {tab, privateBrowsing} = top.recipient;
@@ -189,6 +567,7 @@ export function routeDocuments(browser:Browser, evaluate:Evaluate, access:()=>Pr
         const prior = pages.get(tab);
         if (!frame) {
             if (prior) retire(prior);
+            advanceTabLifecycle(tab);
             pages.set(tab,{top:item, frames:new Map(), generation:0, revision:-1,
                 locationPending:false, queued:false, active:sender.tab?.active === true, navigation:++navigation, windowId:sender.tab?.windowId});
         }
@@ -219,12 +598,17 @@ export function routeDocuments(browser:Browser, evaluate:Evaluate, access:()=>Pr
         schedule(page);
     });
     browser.tabs.onRemoved.addListener(tab => {
+        advanceTabLifecycle(tab);
         const page = pages.get(tab);
         if (page) retire(page);
+        void temporary?.closeTab(tab);
     });
     browser.tabs.onUpdated.addListener((tab,change) => {
+        advanceTabLifecycle(tab);
+        if (change.url) void temporary?.observeLocation(tab,change.url);
         const page = pages.get(tab);
         if (!page) return;
+        if (change.url && change.url !== page.top.url) page.preview = undefined;
         if (change.url && (page.locationPending || change.url !== page.top.url) && website(change.url) &&
             new URL(change.url).origin === new URL(page.top.url).origin) {
             page.locationPending = true;
@@ -235,23 +619,45 @@ export function routeDocuments(browser:Browser, evaluate:Evaluate, access:()=>Pr
         else if (change.status === "complete") schedule(page);
     });
     browser.tabs.onActivated.addListener(({tabId}) => {
-        const selected = pages.get(tabId);
-        if (!selected) return;
-        for (const page of pages.values()) {
-            if (page.windowId === selected.windowId) page.active = page === selected;
-        }
-        schedule(selected);
+        selectionGeneration++;
+        advanceTabLifecycle(tabId);
+        void browser.tabs.get(tabId).then(active => {
+            const selected = pages.get(tabId);
+            for (const page of pages.values()) {
+                if (active.windowId !== page.windowId) continue;
+                page.active = page === selected;
+                if (page !== selected && page.preview) {
+                    page.preview = undefined;
+                    schedule(page);
+                }
+            }
+            if (selected) schedule(selected);
+        }).catch(() => {
+            for (const page of pages.values()) if (page.preview) {
+                page.preview = undefined;
+                schedule(page);
+            }
+        });
     });
     browser.windows?.onFocusChanged.addListener(id => {
-        if (id >= 0) for (const page of pages.values()) if (page.active && page.windowId === id) schedule(page);
+        selectionGeneration++;
+        if (id >= 0) for (const page of pages.values()) {
+            if (page.windowId !== id && page.preview) {
+                page.preview = undefined;
+                schedule(page);
+            } else if (page.active && page.windowId === id) schedule(page);
+        }
     });
     browser.permissions.onRemoved.addListener(() => {
+        permissionGeneration++;
         for (const page of pages.values()) {
             page.queued = false;
+            page.preview = undefined;
             invalidate(page);
         }
     });
     browser.permissions.onAdded.addListener(() => {
+        permissionGeneration++;
         for (const page of pages.values()) schedule(page);
     });
 }

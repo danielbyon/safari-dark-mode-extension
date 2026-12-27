@@ -2,6 +2,12 @@
   "name": "safari-production-messaging",
   "private": true,
   "type": "module",
-  "scripts": { "build": "node build.mjs", "check-generated": "node build.mjs --check" },
-  "devDependencies": { "esbuild": "0.28.2" }
+  "scripts": {
+    "build": "node build.mjs",
+    "check-generated": "node build.mjs --check"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "preact": "11.3.0"
+  }
 }

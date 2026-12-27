@@ -3,6 +3,7 @@
   "name": "Dark Mode for Safari",
   "description": "Safari extension for Dark Mode for Safari.",
   "version": "1.0",
-  "permissions": ["nativeMessaging"],
+  "permissions": ["nativeMessaging", "storage"],
+  "action": { "default_popup": "Generated/popup.html" },
   "background": { "service_worker": "Generated/background.js", "type": "module" }
 }

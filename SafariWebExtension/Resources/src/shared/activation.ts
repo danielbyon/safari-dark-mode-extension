@@ -138,12 +138,16 @@ export class TabOverrides {
     set(tab: TabContext, host: string, active: boolean): void {
         this.entries.set(this.key(tab), { host, active });
     }
-    /** Call for each observed hostname change, including when the new page will not render. */
-    resolve(tab: TabContext, host: string, saved: boolean): boolean {
+    /** Returns the temporary choice for this host and removes an override after a host change. */
+    current(tab: TabContext, host: string): boolean | undefined {
         const entry = this.entries.get(this.key(tab));
         if (entry?.host === host) return entry.active;
         if (entry) this.forget(tab);
-        return saved;
+        return undefined;
+    }
+    /** Call for each observed hostname change, including when the new page will not render. */
+    resolve(tab: TabContext, host: string, saved: boolean): boolean {
+        return this.current(tab, host) ?? saved;
     }
     /** Explicit Restore, closure, and newly created/restored tab identities all reset the entry. */
     forget(tab: TabContext): void {

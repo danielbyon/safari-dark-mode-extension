@@ -26,6 +26,27 @@ for (const entry of ["background","content"]) {
     });
     files.set(entry + ".js", result.outputFiles[0].contents);
 }
+const popup = await build({
+    entryPoints:[fileURLToPath(new URL("src/popup.tsx", root))],
+    bundle:true, write:false, format:"iife", platform:"browser", target:"safari17", minify:true, charset:"ascii",
+    jsx:"automatic", jsxImportSource:"preact",
+});
+files.set("popup.js", popup.outputFiles[0].contents);
+files.set("popup.css", await read("src/popup.css"));
+files.set("popup.html", Buffer.from(`<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dark Mode for Safari</title>
+  <link rel="stylesheet" href="popup.css">
+  <script src="popup.js" defer></script>
+</head>
+<body>
+  <main id="popup"></main>
+</body>
+</html>
+`, "utf8"));
 
 // A comparison never updates production resources, even after a failed build.
 if (process.argv.includes("--check")) {
