@@ -5,6 +5,7 @@ import XCTest
 @testable import PreferencePersistence
 
 private struct SharedContractVectors: Decodable {
+    let appearanceScopes: [PreferenceScope]
     let unicodeVersion: String
     let themeNames: [ThemeNameVector]
     let copyName: CopyNameVector
@@ -145,6 +146,12 @@ final class SharedPreferenceContractVectorTests: XCTestCase {
             try store.resolveThemeReference(vectors.retirement.expected.savedReference),
             vectors.retirement.expected.resolvedTheme
         )
+        let projection = try store.database.read { db in
+            try PreferenceStore.projection(vectors.appearanceScopes, in: db)
+        }
+        XCTAssertEqual(projection.revision, vectors.retirement.expected.revision)
+        XCTAssertEqual(projection.themes.map(\.state), ["replace", "replace", "present"])
+        XCTAssertEqual(projection.themes.last?.fields?["text"], .string("linen"))
         XCTAssertEqual(try store.readThemeCatalog().revision, vectors.retirement.expected.revision)
 
         for fallback in vectors.retirement.fallbackCases {

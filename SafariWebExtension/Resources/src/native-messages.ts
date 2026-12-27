@@ -4,6 +4,7 @@ export type Message = {
   requestID: string;
   operation: string;
   scope?: unknown;
+  scopes?: readonly unknown[];
   preference?: unknown;
 };
 export type Reply = {
@@ -22,7 +23,7 @@ function isSwiftInteger(value: unknown): value is number {
     value >= -swiftIntegerLimit && value < swiftIntegerLimit;
 }
 
-function hasExactKeys(value: Record<string, unknown>, keys: string[]): boolean {
+export function hasExactKeys(value: Record<string, unknown>, keys: string[]): boolean {
   return Object.keys(value).length === keys.length &&
     keys.every(key => Object.hasOwn(value, key));
 }
@@ -55,11 +56,11 @@ function isSerializedPath(path: string): boolean {
   });
 }
 
-function isThemeID(value: string): boolean {
+export function isThemeID(value: string): boolean {
   return value.trim().length > 0 && !value.includes("\0");
 }
 
-function isScope(value: unknown): boolean {
+export function isScope(value: unknown): boolean {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const scope = value as Record<string, unknown>;
   const fields: Record<string, string[]> = {

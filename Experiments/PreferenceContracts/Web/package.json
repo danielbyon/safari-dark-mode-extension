@@ -15,10 +15,10 @@
   },
   "scripts": {
     "build": "node build.mjs && node build-bridge.mjs",
-    "lint": "biome lint src/*.ts Bridge/*.ts tests/*.test.mjs build.mjs build-bridge.mjs --error-on-warnings && (cd ../../../SafariWebExtension/Resources && ../../Experiments/PreferenceContracts/Web/node_modules/.bin/biome lint src/*.ts --error-on-warnings)",
+    "lint": "biome lint src/*.ts Bridge/*.ts tests/*.test.mjs build.mjs build-bridge.mjs --error-on-warnings && (cd ../../../SafariWebExtension/Resources && ../../Experiments/PreferenceContracts/Web/node_modules/.bin/biome lint src/*.ts src/shared/*.ts --error-on-warnings)",
     "typecheck": "tsc --noEmit",
     "test": "npm run build && node --test tests/*.test.mjs",
-    "coverage": "npm run build && node --experimental-test-coverage --test-coverage-include='src/*.ts' --test-coverage-include='Bridge/*.ts' --test tests/*.test.mjs"
+    "coverage": "npm run build && node --experimental-test-coverage --test-coverage-include='src/*.ts' --test-coverage-include='Bridge/*.ts' --test-coverage-include='../../../SafariWebExtension/Resources/src/shared/*.ts' --test tests/*.test.mjs"
   },
   "dependencies": {
     "tldts": "7.6.4",

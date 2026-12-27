@@ -409,3 +409,47 @@ test("browser grapheme segmentation passes the shared Unicode 16 conformance dat
     assert.deepEqual(themeNameGraphemes(expected.join("")), expected, `Unicode 16 test line ${lineNumber + 1}`);
   }
 });
+
+test("committed delivery requires an explicit result for every applicable scope", async () => {
+  const {readCommittedAppearance} = await import("../../../../SafariWebExtension/Resources/src/committed-appearance.ts");
+  const url = vectors.retirement.url;
+  assert.deepEqual(evaluate({op:"matching-scopes",url}), vectors.appearanceScopes);
+  const present = (scope, fields) => ({scope, state:"present", incarnation:["global","device"].includes(scope.kind) ? scope.kind : vectors.mutation.operationID, fields});
+  const scopes = [present({kind:"global"}, {}), present({kind:"device"}, {activation:"on"}),
+    ...vectors.appearanceScopes.map(scope => ({scope,state:"absent"}))];
+  scopes[scopes.length-1] = present(scopes.at(-1).scope, {activation:"off"});
+  const projection = {scopes,revision:6,paused:false,themes:[]};
+  let resolved = 0;
+  const run = mutate => readCommittedAppearance({
+    id:"extension", async sendNativeMessage(id,message) {
+      assert.equal(id,"extension");
+      assert.deepEqual(message.scopes,vectors.appearanceScopes);
+      const reply = {version:1, requestID:"current", operation:"readCommittedAppearance", status:"success",
+        projection:structuredClone(projection)};
+      mutate(reply.projection,reply);
+      return reply;
+    },
+  }, input => {
+    if (input.op === "render") resolved++;
+    return evaluate(input);
+  }, url, "current");
+  assert.equal((await run(()=>{})).resolved.activation,"off");
+  assert.equal((await run(p=>{ p.scopes[p.scopes.length-1]={scope:scopes.at(-1).scope,state:"absent"}; })).resolved.activation,"on");
+  for (const corrupt of [
+    p=>p.scopes.pop(), p=>p.scopes.push(p.scopes.at(-1)), p=>p.scopes.shift(),
+    p=>{p.scopes.at(-1).scope.path="/other";}, p=>{delete p.scopes.at(-1).incarnation;},
+    p=>{p.scopes[1]={scope:{kind:"device"},state:"absent"};},
+    p=>{p.paused=true;}, p=>{p.revision=-1;}, p=>{p.scopes[0].fields.theme="missing";},
+    p=>{p.scopes.at(-1).state="absent";}, (_,r)=>{r.requestID="old";},
+    (_,r)=>{r.operation="read";}, (_,r)=>{r.version=2;},
+  ]) await assert.rejects(run(corrupt), /invalid-committed/);
+  assert.equal(resolved,2);
+  const theme = await run(p=>{
+    p.scopes[0].fields.theme="forest";
+    p.themes = [
+      {scope:{kind:"theme",themeID:"forest"},state:"replace",replacement:"final"},
+      {...present({kind:"theme",themeID:"final"},{text:"linen"}),incarnation:vectors.mutation.operationID},
+    ];
+  });
+  assert.equal(theme.resolved.appearance.text,"linen");
+});

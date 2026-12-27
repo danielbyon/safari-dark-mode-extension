@@ -1,11 +1,7 @@
-import type { TabContext } from "./activation.ts";
+import { type ReceiverAddress, sameReceiver } from "../../../../SafariWebExtension/Resources/src/shared/receiver-address.ts";
+export { type ReceiverAddress, sameReceiver };
 import { addressOf, matches, PreferenceError, storedScope } from "./identity.ts";
 
-export interface ReceiverAddress extends TabContext {
-    frame: number;
-    document: string;
-    connection: string;
-}
 export interface EditingContext extends ReceiverAddress {
     navigation: number;
     /** Full URL observed by the background for the top frame, including search and fragment. */
@@ -68,16 +64,7 @@ interface Admission {
     inFlight: boolean;
 }
 
-export function sameReceiver(a: ReceiverAddress, b: ReceiverAddress): boolean {
-    return (
-        a.profile === b.profile &&
-        a.privateBrowsing === b.privateBrowsing &&
-        a.tab === b.tab &&
-        a.frame === b.frame &&
-        a.document === b.document &&
-        a.connection === b.connection
-    );
-}
+
 
 function freezeTarget(target: Target): Target {
     return Object.freeze({ expected: target.expected, scope: Object.freeze({ ...target.scope }) });

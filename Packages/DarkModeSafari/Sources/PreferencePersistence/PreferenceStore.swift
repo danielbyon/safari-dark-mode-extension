@@ -376,6 +376,10 @@ public final class PreferenceStore: @unchecked Sendable {
     }
 
     func accepts(_ field: String, value: PreferenceValue, kind: PreferenceScope.Kind) -> Bool {
+        Self.validField(field, value: value, kind: kind)
+    }
+
+    static func validField(_ field: String, value: PreferenceValue, kind: PreferenceScope.Kind) -> Bool {
         let site = kind == .domain || kind == .host || kind == .section || kind == .page
         let owned: Bool
         switch field {

@@ -47,10 +47,27 @@ public enum AppGroupPreferenceStore {
             FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: identifier)
         }
     ) throws -> PauseEverywhereReadPort {
-        let url = try databaseURL(groupIdentifier: groupIdentifier, containerURLProvider: containerURLProvider)
+        try PauseEverywhereReadPort(reader: existingReader(groupIdentifier, containerURLProvider))
+    }
+
+    /// Only the committed website operation may use this read-only connection.
+    public static func openAppearanceReader(
+        groupIdentifier: String,
+        containerURLProvider: (String) -> URL? = { identifier in
+            FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: identifier)
+        }
+    ) throws -> CommittedAppearanceReadPort {
+        try CommittedAppearanceReadPort(reader: existingReader(groupIdentifier, containerURLProvider))
+    }
+
+    private static func existingReader(
+        _ groupIdentifier: String,
+        _ provider: (String) -> URL?
+    ) throws -> DatabaseQueue {
+        let url = try databaseURL(groupIdentifier: groupIdentifier, containerURLProvider: provider)
         var configuration = Configuration()
         configuration.readonly = true
-        return try PauseEverywhereReadPort(reader: DatabaseQueue(path: url.path, configuration: configuration))
+        return try DatabaseQueue(path: url.path, configuration: configuration)
     }
 }
 

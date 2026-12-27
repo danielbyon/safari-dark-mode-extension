@@ -104,11 +104,12 @@ test("appearance monitoring coalesces page notices and retires pending refreshes
     const eventListeners = new Map();
     const mediaListeners = new Set();
     let mutationCallback;
+    let observedOptions;
     class MutationObserver {
         constructor(callback) {
             mutationCallback = callback;
         }
-        observe() {}
+        observe(_root, options) { observedOptions = options; }
         disconnect() {
             disconnectCount += 1;
         }
@@ -161,6 +162,7 @@ test("appearance monitoring coalesces page notices and retires pending refreshes
     const controller = new AbortController();
     let notifications = 0;
     const stop = monitor.observe(() => notifications++, controller.signal);
+    assert.ok(observedOptions.attributeFilter.includes("data-theme"));
     const dispatch = (name, event = {}) => {
         for (const listener of eventListeners.get(name) ?? []) listener(event);
     };
@@ -171,6 +173,7 @@ test("appearance monitoring coalesces page notices and retires pending refreshes
     dispatch("load", { target: { nodeType: 1, localName: "link", relList: { contains: (name) => name === "stylesheet" } } });
     mutationCallback([{ type: "childList", addedNodes: [ownedNode], removedNodes: [] }]);
     mutationCallback([{ type: "attributes", target: root, attributeName: "style" }]);
+    mutationCallback([{ type: "attributes", target: root, attributeName: "data-theme" }]);
     for (const listener of mediaListeners) listener({ matches: true });
     await Promise.resolve();
     assert.equal(notifications, 1);

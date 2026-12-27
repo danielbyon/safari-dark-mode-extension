@@ -25,7 +25,15 @@ jobs:
           cache-dependency-path: |
             Experiments/PreferenceContracts/Web/package-lock.json
             SafariWebExtension/Resources/package-lock.json
+            WebsiteRenderer/package-lock.json
       - run: npm ci
+      - name: Build canonical resolver before comparing packaged resources
+        run: |
+          npm run build
+          shasum -a 256 dist/resolver.js > "$RUNNER_TEMP/resolver.sha256"
+      - name: Build and verify maintained renderer inputs
+        working-directory: WebsiteRenderer
+        run: npm ci && npm run build && npm run verify:artifacts
       - name: Verify production extension bundle
         working-directory: SafariWebExtension/Resources
         run: npm ci && npm run check-generated
@@ -36,7 +44,9 @@ jobs:
         run: node --test ../../../Packages/DarkModeSafari/Tests/WebConformance/preference-contracts.test.mjs
       - name: Record the resolver evaluated by Node
         id: digest
-        run: echo "sha256=$(shasum -a 256 dist/resolver.js | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+        run: |
+          shasum -a 256 -c "$RUNNER_TEMP/resolver.sha256"
+          echo "sha256=$(shasum -a 256 dist/resolver.js | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
   native:
     needs: web

@@ -1,16 +1,48 @@
-import { readFile, writeFile, mkdir } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
-import { build } from "esbuild";
+import {readFile, writeFile, mkdir, readdir} from "node:fs/promises";
+import {fileURLToPath} from "node:url";
+import {createHash} from "node:crypto";
+import {build} from "esbuild";
 
 const root = new URL(".", import.meta.url);
-const output = new URL("Generated/background.js", root);
-const result = await build({ entryPoints: [fileURLToPath(new URL("src/background.ts", root))], bundle: true, write: false,
-  format: "iife", platform: "browser", target: "safari17", minify: true, charset: "ascii" });
-const generated = result.outputFiles[0].text;
+const generated = new URL("Generated/", root);
+const renderer = new URL("../../WebsiteRenderer/.build/", root);
+const {outputs} = JSON.parse(await readFile(new URL("artifact-digests.json", renderer), "utf8"));
+const files = new Map();
+const read = path => readFile(new URL(path, root));
+files.set("resolver.js", await read("../../Experiments/PreferenceContracts/Web/dist/resolver.js"));
+for (const name of [
+    "vendor/darkreader.js", "vendor/DARK_READER_LICENSE.txt", "main-world/inline-style-bridge.js",
+    "isolated/inline-style-lease.mjs", "isolated/applied-effect.mjs", "isolated/appearance-renderer.mjs",
+]) {
+    const bytes = await readFile(new URL(name,renderer));
+    if (createHash("sha256").update(bytes).digest("hex") !== outputs[name]) throw new Error("Invalid renderer input " + name);
+    files.set(name,bytes);
+}
+for (const entry of ["background","content"]) {
+    const result = await build({
+        entryPoints:[fileURLToPath(new URL("src/" + entry + ".ts", root))],
+        bundle:true, write:false, format:"iife", platform:"browser", target:"safari17", minify:true, charset:"ascii",
+        banner:entry === "background" ? {js:'import "./resolver.js";'} : undefined,
+    });
+    files.set(entry + ".js", result.outputFiles[0].contents);
+}
+
+// A comparison never updates production resources, even after a failed build.
 if (process.argv.includes("--check")) {
-  const checkedIn = await readFile(output, "utf8");
-  if (checkedIn !== generated) throw new Error("Generated Safari extension JavaScript is stale");
+    const entries = await readdir(generated,{recursive:true,withFileTypes:true});
+    for (const entry of entries) {
+        const name = entry.parentPath.slice(fileURLToPath(generated).length) + "/" + entry.name;
+        if (entry.isSymbolicLink() || (!entry.isDirectory() && !files.has(name.replace(/^\//,"")))) {
+            throw new Error("Unexpected generated resource " + name);
+        }
+    }
+    for (const [name,bytes] of files) {
+        if (!(await readFile(new URL(name,generated))).equals(bytes)) throw new Error("Stale generated resource " + name);
+    }
 } else {
-  await mkdir(new URL("Generated/", root), { recursive: true });
-  await writeFile(output, generated);
+    for (const [name,bytes] of files) {
+        const path = new URL(name,generated);
+        await mkdir(new URL(".",path), {recursive:true});
+        await writeFile(path,bytes);
+    }
 }
