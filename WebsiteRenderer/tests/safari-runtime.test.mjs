@@ -148,7 +148,7 @@ async function setup(t, overrides = {}) {
     }, overrides.actualRenderer ? window.DarkReader.outputOwnership : {isOwnedNode:()=>false});
     t.after(()=>{close(); window.close();});
     await settle();
-    return {browser,state,window,tab,activate:()=>browser.tabs.onActivated.emit({tabId:1})};
+    return {browser,state,window,tab,activate:()=>browser.tabs.onActivated.emit({tabId:1,windowId:tab.windowId})};
 }
 
 test("visible page stays stale until lifecycle return, coalesces triggers and restores on pause", async t => {

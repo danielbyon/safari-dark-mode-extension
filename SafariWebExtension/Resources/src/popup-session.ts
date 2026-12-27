@@ -216,7 +216,7 @@ export function createTemporaryActivationStore(
                 }
             }
         }
-        for (const [key,item] of selected) {
+        for (const key of selected.keys()) {
             const owner = Symbol(key);
             fenced.set(key,owner);
             ownedFences.set(key,owner);

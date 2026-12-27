@@ -711,6 +711,43 @@ test("website permission removal retires a preview before permission returns", a
     popup.disconnect();
 });
 
+test("a completed B update retires A preview while B activation lookup is pending", async () => {
+    const tabA = {id:81,incognito:false,url:"https://a.example.test/",windowId:4,active:true};
+    const tabB = {id:82,incognito:false,url:"https://b.example.test/",windowId:4,active:false};
+    let selectedTab = tabA;
+    const {browser,connect} = popupBrowser(tabA,async (_application,message) => ({
+        version:1,requestID:message.requestID,operation:"readCommittedAppearance",status:"success",
+        projection:preferenceProjection("a.example.test"),
+    }));
+    browser.tabs.query = async () => [{...selectedTab,active:true}];
+    browser.tabs.get = async id => {
+        const current = id === tabA.id ? tabA : tabB;
+        return {...current,active:id === selectedTab.id};
+    };
+    routeDocuments(browser,evaluate,async () => ({status:"valid",evidence:{validity:{kind:"nonExpiring"}}}));
+    const pageA = new PopupPort({id:"extension.test",tab:tabA,frameId:0,documentId:"doc-a",url:tabA.url});
+    pageA.name = channel;
+    connect.emit(pageA);
+    await waitFor(() => pageA.sent.some(message => message.type === "decision"));
+    const popup = new PopupPort({id:"extension.test",url:browser.runtime.getURL("Generated/popup.html")});
+    connect.emit(popup);
+    popup.receive({type:"popupRequest",requestID:sessionID,action:"read"});
+    await waitFor(() => popup.sent.length > 0);
+    popup.receive({type:"popupRequest",requestID:secondID,action:"preview",binding:popup.sent[0].state.binding,edits:{brightness:91}});
+    await waitFor(() => pageA.sent.some(message => message.type === "decision" && message.preview === true));
+
+    selectedTab = tabB;
+    browser.tabs.onActivated.emit({tabId:tabB.id,windowId:tabB.windowId});
+    const clearedBefore = pageA.sent.filter(message => message.type === "decision" && message.preview === false).length;
+    browser.tabs.onUpdated.emit(tabB.id,{status:"complete"});
+    browser.tabs.onUpdated.emit(tabB.id,{title:"B is still selected"});
+    browser.tabs.onUpdated.emit(tabB.id,{status:"loading"});
+    await waitFor(() => pageA.sent.filter(message => message.type === "decision" && message.preview === false).length > clearedBefore);
+    const clearedCount = pageA.sent.filter(message => message.type === "decision" && message.preview === false).length;
+    assert.equal(pageA.sent.filter(message => message.type === "decision" && message.preview === false).length,clearedCount);
+    popup.disconnect();
+});
+
 test("packaged popup reads device pause state on an internal Safari page", async () => {
     const tab = {id:31,incognito:false,url:"safari-web-extension://extension.test/Generated/popup.html",windowId:4,active:true};
     const {browser,connect} = popupBrowser(tab,async () => { throw new Error("site snapshot is not available"); });

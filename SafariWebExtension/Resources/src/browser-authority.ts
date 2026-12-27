@@ -23,7 +23,7 @@ export interface Browser {
     tabs:{
         get(id:number):Promise<Tab>;
         query(query:Record<string,unknown>):Promise<Tab[]>;
-        onActivated:EventSource<[{tabId:number}]>;
+        onActivated:EventSource<[{tabId:number; windowId:number}]>;
         onUpdated:EventSource<[number,{url?:string; status?:string}]>;
         onRemoved:EventSource<[number]>;
     };
@@ -250,15 +250,13 @@ export function routeDocuments(
             receiver:pageAtStart.top.recipient.connection,
             navigation:pageAtStart.navigation,
         } : undefined;
-        let permission:PopupState["permission"] = "unknown";
         let read:Awaited<ReturnType<typeof readCommittedAppearance>>|undefined;
         let nativeAccess:AccessResult = {status:"unknown"};
-        const [permissionResult,readResult,accessResult] = await Promise.all([
+        const [,readResult,accessResult] = await Promise.all([
             granted(latest.url).then(value => value ? "granted" : "denied" as const).catch(() => "unknown" as const),
             readCommittedAppearance(browser.runtime,evaluate,latest.url,crypto.randomUUID()).catch(() => undefined),
             access().catch(() => ({status:"unknown"} as AccessResult)),
         ]);
-        permission = permissionResult;
         read = readResult;
         nativeAccess = accessResult;
         await temporary?.ready;
@@ -271,7 +269,8 @@ export function routeDocuments(
             pageAtStart.top.recipient.document !== topAtStart.document ||
             pageAtStart.top.recipient.connection !== topAtStart.receiver || pageAtStart.navigation !== topAtStart.navigation)) return;
 
-        permission = await granted(selectedURL as string).then(value => value ? "granted" : "denied").catch(() => "unknown");
+        const permission:PopupState["permission"] = await granted(selectedURL as string)
+            .then(value => value ? "granted" as const : "denied" as const).catch(() => "unknown" as const);
         if (!generationsCurrent() || pages.get(tab) !== pageAtStart ||
             (pageAtStart && pageAtStart.generation !== pageGenerationAtStart)) return;
 
@@ -493,7 +492,7 @@ export function routeDocuments(
                             const promise = commitDraft(command,writePreference);
                             operation = {command,promise};
                             saveOperations.set(command.operationID,operation);
-                            void promise.then(outcome => {
+                            void promise.then(() => {
                                 if (saveOperations.get(command.operationID) === operation)
                                     saveOperations.delete(command.operationID);
                             });
@@ -604,7 +603,7 @@ export function routeDocuments(
         void temporary?.closeTab(tab);
     });
     browser.tabs.onUpdated.addListener((tab,change) => {
-        advanceTabLifecycle(tab);
+        if (change.url || change.status === "loading" || change.status === "complete") advanceTabLifecycle(tab);
         if (change.url) void temporary?.observeLocation(tab,change.url);
         const page = pages.get(tab);
         if (!page) return;
@@ -616,28 +615,24 @@ export function routeDocuments(
             invalidate(page);
             if (pages.get(tab) === page) send(page.top,{type:"checkLocation"});
         } else if (change.status === "loading" || (change.url && change.url !== page.top.url)) retire(page);
-        else if (change.status === "complete") schedule(page);
+        else if (change.status === "complete") {
+            schedule(page);
+        }
     });
-    browser.tabs.onActivated.addListener(({tabId}) => {
+    // Ignore delayed tab lookups when a later permission, selection, or tab event supersedes this activation.
+    browser.tabs.onActivated.addListener(({tabId,windowId}) => {
         selectionGeneration++;
         advanceTabLifecycle(tabId);
-        void browser.tabs.get(tabId).then(active => {
-            const selected = pages.get(tabId);
-            for (const page of pages.values()) {
-                if (active.windowId !== page.windowId) continue;
-                page.active = page === selected;
-                if (page !== selected && page.preview) {
-                    page.preview = undefined;
-                    schedule(page);
-                }
-            }
-            if (selected) schedule(selected);
-        }).catch(() => {
-            for (const page of pages.values()) if (page.preview) {
+        const selected = pages.get(tabId);
+        for (const page of pages.values()) {
+            if (page.windowId !== windowId) continue;
+            page.active = page === selected;
+            if (page !== selected && page.preview) {
                 page.preview = undefined;
                 schedule(page);
             }
-        });
+        }
+        if (selected) schedule(selected);
     });
     browser.windows?.onFocusChanged.addListener(id => {
         selectionGeneration++;
