@@ -106,16 +106,49 @@ public struct AppView: View {
 
     private var settingsView: some View {
         Form {
-            Section {
-                activationControl
-            } header: {
-                Text(verbatim: AppFeatureStrings.defaultActivation)
-            }
+            if store.hasConsistentDeviceSettings {
+                Section {
+                    activationControl
+                } header: {
+                    Text(verbatim: AppFeatureStrings.defaultActivation)
+                }
 
-            Section {
-                pauseControl
-            } header: {
-                Text(verbatim: AppFeatureStrings.pauseEverywhere)
+                Section {
+                    pauseControl
+                } header: {
+                    Text(verbatim: AppFeatureStrings.pauseEverywhere)
+                }
+            } else {
+                let hasPauseFailure = store.pauseRequestFailure != nil
+                let hasActivationFailure = store.activationRequestFailure != nil
+                let recoveryTitle = hasPauseFailure && hasActivationFailure
+                    ? AppFeatureStrings.deviceSettings
+                    : hasPauseFailure
+                        ? AppFeatureStrings.pauseEverywhere
+                        : AppFeatureStrings.defaultActivation
+                Section {
+                    if hasPauseFailure && hasActivationFailure {
+                        Text(verbatim: AppFeatureStrings.deviceSettingsUnavailable)
+                            .font(.footnote)
+                    } else if let failure = store.pauseRequestFailure {
+                        Text(verbatim: failure.message)
+                            .font(.footnote)
+                    } else if let failure = store.activationRequestFailure {
+                        Text(verbatim: failure.message)
+                            .font(.footnote)
+                    } else {
+                        ProgressView(AppFeatureStrings.loadingDefaultActivation)
+                            .font(.footnote)
+                    }
+                    if store.canRetryDeviceSettingsRead {
+                        Button(AppFeatureStrings.retry) {
+                            store.send(.retryActivationReadButtonTapped)
+                        }
+                        .disabled(store.isPauseRequestInFlight || store.isActivationRequestInFlight)
+                    }
+                } header: {
+                    Text(verbatim: recoveryTitle)
+                }
             }
         }
         .formStyle(.grouped)

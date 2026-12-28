@@ -71,7 +71,19 @@
         }
       }
     },
-    "Default activation mode" : {
+    "Device settings" : {
+    "extractionState" : "manual",
+    "localizations" : {
+      "en" : { "stringUnit" : { "state" : "translated", "value" : "Device settings" } }
+    }
+  },
+  "Device settings could not be read or updated." : {
+    "extractionState" : "manual",
+    "localizations" : {
+      "en" : { "stringUnit" : { "state" : "translated", "value" : "Device settings could not be read or updated." } }
+    }
+  },
+  "Default activation mode" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {

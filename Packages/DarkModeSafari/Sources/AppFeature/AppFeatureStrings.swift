@@ -6,6 +6,11 @@ enum AppFeatureStrings {
     static let settings = String(localized: "Settings", bundle: .module)
     static let applicationInformation = String(localized: "Application information", bundle: .module)
     static let defaultActivation = String(localized: "Default activation mode", bundle: .module)
+    static let deviceSettings = String(localized: "Device settings", bundle: .module)
+    static let deviceSettingsUnavailable = String(
+        localized: "Device settings could not be read or updated.",
+        bundle: .module
+    )
     static let alwaysOn = String(localized: "Always On", bundle: .module)
     static let alwaysOff = String(localized: "Always Off", bundle: .module)
     static let followSystem = String(localized: "Follow System", bundle: .module)
