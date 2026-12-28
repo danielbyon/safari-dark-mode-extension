@@ -126,7 +126,7 @@ public struct AppView: View {
         if !pauseSession.preferenceStorageAvailable {
             Text(verbatim: AppFeatureStrings.sharedPreferencesUnavailable)
                 .font(.footnote)
-        } else if let displayed = store.activationSnapshot {
+        } else if store.hasConsistentDeviceSettings, let displayed = store.activationSnapshot {
             switch displayed.mode {
             case .some(.schedule):
                 LabeledContent {
@@ -159,15 +159,21 @@ public struct AppView: View {
         } else if store.isActivationRequestInFlight {
             ProgressView(AppFeatureStrings.loadingDefaultActivation)
                 .font(.footnote)
+        } else if store.canRetryDeviceSettingsRead {
+            if let failure = store.pauseRequestFailure {
+                Text(verbatim: failure.message)
+                    .font(.footnote)
+            } else if let failure = store.activationRequestFailure {
+                Text(verbatim: failure.message)
+                    .font(.footnote)
+            }
+            Button(AppFeatureStrings.retry) {
+                store.send(.retryActivationReadButtonTapped)
+            }
+            .disabled(store.isPauseRequestInFlight)
         } else if let failure = store.activationRequestFailure {
             Text(verbatim: failure.message)
                 .font(.footnote)
-            if store.canRetryActivationRead {
-                Button(AppFeatureStrings.retry) {
-                    store.send(.retryActivationReadButtonTapped)
-                }
-                .disabled(store.isPauseRequestInFlight)
-            }
         } else {
             ProgressView(AppFeatureStrings.loadingDefaultActivation)
                 .font(.footnote)
@@ -222,7 +228,7 @@ public struct AppView: View {
         if !pauseSession.preferenceStorageAvailable {
             Text(verbatim: AppFeatureStrings.sharedPreferencesUnavailable)
                 .font(.footnote)
-        } else if let displayed = store.pauseSnapshot {
+        } else if store.hasConsistentDeviceSettings, let displayed = store.pauseSnapshot {
             Toggle(isOn: Binding(
                 get: { displayed.isPaused },
                 set: { store.send(.pauseEverywhereChanged($0, displayed: displayed)) }
@@ -237,19 +243,14 @@ public struct AppView: View {
                 Text(verbatim: failure.message)
                     .font(.footnote)
             }
-        } else if let failure = store.pauseRequestFailure {
+        } else if let failure = store.pauseRequestFailure, !store.canRetryDeviceSettingsRead {
             Text(verbatim: failure.message)
                 .font(.footnote)
+        } else if store.canRetryDeviceSettingsRead {
+            EmptyView()
         } else {
             ProgressView(AppFeatureStrings.loadingPauseEverywhere)
                 .font(.footnote)
-        }
-
-        if store.canRetryPauseRead {
-            Button(AppFeatureStrings.retry) {
-                store.send(.retryPauseReadButtonTapped)
-            }
-            .disabled(store.isActivationRequestInFlight)
         }
     }
 

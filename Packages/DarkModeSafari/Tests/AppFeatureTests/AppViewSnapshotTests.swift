@@ -43,7 +43,7 @@ struct AppViewSnapshotTests {
 
         let recoveryState = AppFeature.State(
             hasStartedPauseRead: true,
-            pauseSnapshot: PauseEverywhereSnapshot(isPaused: false, revision: 5, incarnation: "device"),
+            pauseRequestFailure: .conflictReadbackFailed,
             hasStartedActivationRead: true,
             activationRequestFailure: .conflictReadbackFailed
         )

@@ -86,6 +86,41 @@ private actor DeviceSettingsTrace {
     }
 }
 
+private actor PairedRecoveryTrace {
+    private let malformed: DeviceSettingsSnapshot
+    private let recovered: DeviceSettingsSnapshot
+    private var loads = 0
+    private var saves = 0
+
+    init(malformed: DeviceSettingsSnapshot, recovered: DeviceSettingsSnapshot) {
+        self.malformed = malformed
+        self.recovered = recovered
+    }
+
+    nonisolated var client: PauseEverywhereClient {
+        PauseEverywhereClient(
+            isAvailable: true,
+            load: { try await self.load() },
+            savePause: { _, _, _, _ in try await self.recordSave() },
+            saveActivation: { _, _, _, _ in try await self.recordSave() }
+        )
+    }
+
+    private func load() -> DeviceSettingsSnapshot {
+        loads += 1
+        return loads == 1 ? malformed : recovered
+    }
+
+    private func recordSave() throws -> DeviceSettingsSnapshot {
+        saves += 1
+        throw DeviceSettingsClientError.invalidResponse
+    }
+
+    var saveCount: Int {
+        saves
+    }
+}
+
 private final class TemporaryPreferenceDatabase {
     let store: PreferenceStore
     private let url: URL
@@ -382,12 +417,13 @@ struct AppFeatureTests {
         await featureStore.send(.pauseEverywhereChanged(false, displayed: displayed))
         await featureStore.receive(\.pauseRequestCompleted)
         #expect(featureStore.state.pauseSnapshot == nil)
+        #expect(featureStore.state.activationSnapshot == nil)
         #expect(featureStore.state.pauseRequestFailure == .conflictReadbackFailed)
         await featureStore.send(.pauseEverywhereChanged(false, displayed: displayed))
         #expect(await trace.events == [.load, .pauseSave(1), .load])
 
-        await featureStore.send(.retryPauseReadButtonTapped)
-        await featureStore.receive(\.pauseRequestCompleted)
+        await featureStore.send(.retryActivationReadButtonTapped)
+        await featureStore.receive(\.activationRequestCompleted)
         #expect(featureStore.state.pauseSnapshot?.revision == 2)
         #expect(featureStore.state.activationSnapshot?.revision == 2)
         try await featureStore.send(.pauseEverywhereChanged(
@@ -396,6 +432,51 @@ struct AppFeatureTests {
         ))
         await featureStore.receive(\.pauseRequestCompleted)
         #expect(await trace.events == [.load, .pauseSave(1), .load, .load, .pauseSave(2)])
+        await featureStore.finish()
+    }
+
+    @Test
+    func malformedPauseBlocksActivationEditUntilPairedRetrySucceeds() async throws {
+        let malformed = DeviceSettingsSnapshot(
+            version: 1,
+            operationID: nil,
+            revision: 4,
+            scope: .device,
+            incarnation: "device",
+            isPaused: false,
+            activationMode: .off,
+            isPauseValid: false
+        )
+        let recovered = DeviceSettingsSnapshot(
+            version: 1,
+            operationID: nil,
+            revision: 5,
+            scope: .device,
+            incarnation: "device",
+            isPaused: true,
+            activationMode: .on
+        )
+        let trace = PairedRecoveryTrace(malformed: malformed, recovered: recovered)
+        let featureStore = TestStore(initialState: AppFeature.State()) {
+            AppFeature().dependency(\.pauseEverywhereClient, trace.client)
+        }
+        featureStore.exhaustivity = .off
+
+        await featureStore.send(.task)
+        await featureStore.receive(\.pauseRequestCompleted)
+        #expect(featureStore.state.pauseSnapshot == nil)
+        #expect(featureStore.state.activationSnapshot?.mode == .off)
+        #expect(!featureStore.state.hasConsistentDeviceSettings)
+        #expect(featureStore.state.canRetryDeviceSettingsRead)
+        let displayed = try #require(featureStore.state.activationSnapshot)
+        await featureStore.send(.defaultActivationChanged(.on, displayed: displayed))
+        #expect(await trace.saveCount == 0)
+        await featureStore.send(.retryActivationReadButtonTapped)
+        await featureStore.receive(\.activationRequestCompleted)
+        #expect(featureStore.state.pauseSnapshot?.isPaused == true)
+        #expect(featureStore.state.activationSnapshot?.mode == .on)
+        #expect(featureStore.state.hasConsistentDeviceSettings)
+        #expect(!featureStore.state.canRetryDeviceSettingsRead)
         await featureStore.finish()
     }
 
@@ -460,6 +541,8 @@ struct AppFeatureTests {
         await featureStore.receive(\.pauseRequestCompleted)
         #expect(featureStore.state.pauseSnapshot?.isPaused == true)
         #expect(featureStore.state.activationSnapshot == nil)
+        #expect(featureStore.state.hasConsistentDeviceSettings)
+        #expect(featureStore.state.canRetryDeviceSettingsRead)
         #expect(featureStore.state.activationRequestFailure == .invalidResponse)
         let displayed = try #require(featureStore.state.pauseSnapshot)
         await featureStore.send(.pauseEverywhereChanged(false, displayed: displayed))
