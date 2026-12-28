@@ -123,7 +123,8 @@ function Popup() {
     const pendingForState = !!pendingSave.current && !!state &&
         samePopupEditor(pendingSave.current.editor,state.binding);
     const canToggle = !!state && state.storageAvailable && state.permission === "granted" && hasReceiver;
-    const canPreview = !!state && state.previewAvailable && hasDraft && !busy && !savePending;
+    const previewableDraft = hasDraft && Object.keys(draft).every(key => key === "brightness");
+    const canPreview = !!state && state.previewAvailable && previewableDraft && !busy && !savePending;
     const canSave = !!state && state.saveAvailable && hasReceiver &&
         (pendingForState || (state.revision !== null && !pendingSave.current && hasDraft)) && (!busy || pendingForState);
 
@@ -219,7 +220,6 @@ function Popup() {
                 })}>Preview</button>
                 <button type="button" disabled={!state || (!hasDraft && !state.previewActive) || busy || savePending} onClick={() => {
                     if (inFlight.current) return;
-                    setDraft({});
                     if (state) void run({action:"discard",binding:state.binding});
                 }}>Discard</button>
             </div>
@@ -233,6 +233,7 @@ function Popup() {
             </div>
             {!state?.saveAvailable && <p class="hint">Saving is unavailable because this build has no native save operation.</p>}
             {!state?.previewAvailable && <p class="hint">Preview needs a live page receiver and confirmed native access.</p>}
+            {state?.previewAvailable && hasDraft && !previewableDraft && <p class="hint">Preview supports brightness edits. Save activation changes to apply them.</p>}
             <p class="hint">A save is shown only after its receipt matches every edited value. A cleared field must be absent from the receipt.</p>
         </section>
     </div>;

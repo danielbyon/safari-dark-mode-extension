@@ -10,6 +10,7 @@ const {outputs} = JSON.parse(await readFile(new URL("artifact-digests.json", ren
 const files = new Map();
 const read = path => readFile(new URL(path, root));
 files.set("resolver.js", await read("../../Experiments/PreferenceContracts/Web/dist/resolver.js"));
+files.set("vendor/PREACT_LICENSE.txt", await read("node_modules/preact/LICENSE"));
 for (const name of [
     "vendor/darkreader.js", "vendor/DARK_READER_LICENSE.txt", "main-world/inline-style-bridge.js",
     "isolated/inline-style-lease.mjs", "isolated/applied-effect.mjs", "isolated/appearance-renderer.mjs",

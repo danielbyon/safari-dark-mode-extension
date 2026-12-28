@@ -845,6 +845,30 @@ test("website permission removal retires a preview before permission returns", a
     popup.disconnect();
 });
 
+test("permission addition alone retires an existing preview", async () => {
+    const tab = {id:84,incognito:false,url:"https://example.test/",windowId:4,active:true};
+    const {browser,connect} = popupBrowser(tab,async (_application,message) => ({
+        version:1,requestID:message.requestID,operation:"readCommittedAppearance",status:"success",
+        projection:preferenceProjection(),
+    }));
+    routeDocuments(browser,evaluate,async () => ({status:"valid",evidence:{validity:{kind:"nonExpiring"}}}));
+    const page = new PopupPort({id:"extension.test",tab,frameId:0,documentId:"doc-84",url:tab.url});
+    page.name = channel;
+    connect.emit(page);
+    await waitFor(() => page.sent.some(message => message.type === "decision"));
+    const popup = new PopupPort({id:"extension.test",url:browser.runtime.getURL("Generated/popup.html")});
+    connect.emit(popup);
+    popup.receive({type:"popupRequest",requestID:sessionID,action:"read"});
+    await waitFor(() => popup.sent.length > 0);
+    popup.receive({type:"popupRequest",requestID:secondID,action:"preview",binding:popup.sent[0].state.binding,edits:{brightness:91}});
+    await waitFor(() => page.sent.some(message => message.type === "decision" && message.preview === true));
+    const before = page.sent.filter(message => message.type === "decision").length;
+    browser.permissions.onAdded.emit();
+    await waitFor(() => page.sent.filter(message => message.type === "decision").length > before);
+    assert.equal(page.sent.filter(message => message.type === "decision").at(-1).preview,false);
+    popup.disconnect();
+});
+
 test("B activation retires A preview while its tab lookup is unresolved", async () => {
     const tabA = {id:81,incognito:false,url:"https://a.example.test/",windowId:4,active:true};
     const tabB = {id:82,incognito:false,url:"https://b.example.test/",windowId:4,active:false};
@@ -917,6 +941,12 @@ test("packaged popup preview, discard, and save reach the real document receiver
         return {version:1,requestID:message.requestID,operation:"readCommittedAppearance",status:"success",
             projection:clone(currentProjection)};
     });
+    const originalQuery = browser.tabs.query.bind(browser.tabs);
+    let failNextQuery = false;
+    browser.tabs.query = async query => {
+        if (failNextQuery) { failNextQuery = false; throw new Error("transient tab read failure"); }
+        return originalQuery(query);
+    };
     const written = [];
     let writeCount = 0;
     let finishFirstWrite;
@@ -979,6 +1009,10 @@ test("packaged popup preview, discard, and save reach the real document receiver
     const previewEffect = effects.filter(effect => effect.appearance.brightness === 91).at(-1);
     assert.equal(previewEffect.disposed,false);
 
+    failNextQuery = true;
+    click("Discard");
+    await waitFor(() => document.querySelector(".message").textContent.includes("could not be confirmed"));
+    assert.equal(brightness.value,"91");
     click("Discard");
     await waitFor(() => effects.some(effect => !effect.disposed && effect.appearance.brightness === 100));
     assert.equal(previewEffect.disposed,true);

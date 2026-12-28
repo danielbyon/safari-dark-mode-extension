@@ -660,6 +660,9 @@ export function routeDocuments(
     });
     browser.permissions.onAdded.addListener(() => {
         permissionGeneration++;
-        for (const page of pages.values()) schedule(page);
+        for (const page of pages.values()) {
+            page.preview = undefined;
+            schedule(page);
+        }
     });
 }
