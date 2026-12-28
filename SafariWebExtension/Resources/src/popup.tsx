@@ -95,7 +95,7 @@ function Popup() {
             }
             setMessage(bindingChanged
                 ? "The website or permission changed. The draft was cleared."
-                : command.action === "save" && response.status !== "saved"
+                : command.action === "save" && (response.status === "unavailable" || response.status === "unverified")
                     ? "The save receipt is unresolved. Retry the same operation to reconcile it."
                     : responseText(command.action,response.status));
         } finally {
@@ -124,15 +124,17 @@ function Popup() {
         samePopupEditor(pendingSave.current.editor,state.binding);
     const canToggle = !!state && state.storageAvailable && state.permission === "granted" && hasReceiver;
     const canPreview = !!state && state.previewAvailable && hasDraft && !busy && !savePending;
-    const canSave = !!state && state.saveAvailable && hasReceiver && state.revision !== null &&
-        (pendingForState || (!pendingSave.current && hasDraft)) && (!busy || pendingForState);
+    const canSave = !!state && state.saveAvailable && hasReceiver &&
+        (pendingForState || (state.revision !== null && !pendingSave.current && hasDraft)) && (!busy || pendingForState);
 
     function save(destination:"host"|"default") {
-        if (!state || state.revision === null || !hasDraft) return;
+        if (!state) return;
+        const existing = pendingSave.current;
+        if (!existing && (state.revision === null || !hasDraft)) return;
         const scope = destination === "host"
             ? {kind:"host",host:state.binding.host as string}
             : {kind:"global"};
-        let pending = pendingSave.current;
+        let pending = existing;
         if (pending) {
             const sameInput = samePopupEditor(pending.editor,state.binding) &&
                 JSON.stringify(pending.command.target.scope) === JSON.stringify(scope) &&

@@ -218,6 +218,76 @@ test("temporary activation fails closed when session storage cannot be read", as
     assert.equal(await store.set(1,false,"example.test",true),false);
 });
 
+test("startup navigation observed during storage read fences an A to B to A override", async () => {
+    const initial = {version:2,sessionID:sessionID,overrides:[{tab:29,privateBrowsing:false,host:"example.test",active:true}],invalidated:[]};
+    let releaseRead;
+    const storage = {
+        get:() => new Promise(resolve => { releaseRead = () => resolve({"temporary-activation-v1":clone(initial)}); }),
+        set:async () => {},remove:async () => {},
+    };
+    const store = createTemporaryActivationStore(storage,{query:async () => [{id:29,incognito:false,url:"https://example.test/"}]},() => secondID);
+    await waitFor(() => typeof releaseRead === "function");
+    await store.observeLocation(29,"https://other.test/");
+    await store.observeLocation(29,"https://example.test/");
+    releaseRead();
+    await store.ready;
+    assert.equal(store.read(29,false,"example.test"),undefined);
+});
+
+test("startup navigation during cleanup storage write cannot publish the sampled old override", async () => {
+    const initial = {version:2,sessionID:sessionID,
+        overrides:[{tab:29,privateBrowsing:false,host:"example.test",active:true}],
+        invalidated:[{tab:88,privateBrowsing:false}]};
+    let releaseCleanup;
+    let cleanupStarted;
+    const started = new Promise(resolve => { cleanupStarted = resolve; });
+    let writes = 0;
+    let stored = clone(initial);
+    const storage = {
+        get:async () => ({"temporary-activation-v1":clone(initial)}),
+        set:async values => {
+            writes++;
+            if (writes === 1) {
+                cleanupStarted();
+                await new Promise(resolve => { releaseCleanup = resolve; });
+            }
+            stored = clone(values["temporary-activation-v1"]);
+        },
+        remove:async () => {},
+    };
+    const store = createTemporaryActivationStore(storage,{query:async () => [
+        {id:29,incognito:false,url:"https://example.test/"},
+    ]},() => secondID);
+    await started;
+    await store.observeLocation(29,"https://other.test/");
+    await store.observeLocation(29,"safari-web-extension://extension.test/popup.html");
+    releaseCleanup();
+    await store.ready;
+    assert.equal(store.read(29,false,"example.test"),undefined);
+    assert.equal(stored.overrides.some(item => item.tab === 29),false);
+});
+
+test("startup same-host path changes preserve an override while non-website excursions clear it", async () => {
+    async function startWith(observations) {
+        const initial = {version:2,sessionID:sessionID,
+            overrides:[{tab:30,privateBrowsing:false,host:"example.test",active:true}],invalidated:[]};
+        let releaseRead;
+        const storage = {get:() => new Promise(resolve => {
+            releaseRead = () => resolve({"temporary-activation-v1":clone(initial)});
+        }),set:async () => {},remove:async () => {}};
+        const store = createTemporaryActivationStore(storage,{query:async () => [
+            {id:30,incognito:false,url:"https://example.test/final"},
+        ]},() => secondID);
+        await waitFor(() => typeof releaseRead === "function");
+        for (const url of observations) await store.observeLocation(30,url);
+        releaseRead();
+        await store.ready;
+        return store.read(30,false,"example.test");
+    }
+    assert.equal(await startWith(["https://example.test/one","https://example.test/two"]),true);
+    assert.equal(await startWith(["safari-web-extension://extension.test/popup.html"]),undefined);
+});
+
 test("temporary activation updates one private context identity at a time", async () => {
     const store = createTemporaryActivationStore(memoryStorage(),{query:async () => []},() => sessionID);
     await store.ready;
@@ -604,6 +674,63 @@ test("an unresolved save from editor A does not block editor B or duplicate A's 
     popup.disconnect();
 });
 
+test("a lost response after verified save retries the same operation without another write", async () => {
+    const tab = {id:43,incognito:false,url:"https://example.test/",windowId:4,active:true};
+    let revision = 7;
+    let failNextRead = false;
+    const native = async (_application,message) => {
+        if (failNextRead) { failNextRead = false; throw new Error("transient read failure"); }
+        return ({
+        version:1,requestID:message.requestID,operation:"readCommittedAppearance",status:"success",
+        projection:revision === 7 ? preferenceProjection() : {
+            revision,paused:false,scopes:[
+                {scope:{kind:"global"},state:"present",incarnation:"global",fields:{}},
+                {scope:{kind:"device"},state:"present",incarnation:"device",fields:{paused:false}},
+                {scope:{kind:"host",host:"example.test"},state:"present",incarnation:"00000000-0000-4000-8000-000000000003",fields:{brightness:91}},
+            ],themes:[],
+        },
+        });
+    };
+    const {browser,connect} = popupBrowser(tab,native);
+    let writes = 0;
+    const write = async command => {
+        writes++;
+        revision = command.baseRevision + 1;
+        return {version:command.version,operationID:command.operationID,revision,scope:command.target.scope,
+            incarnation:"00000000-0000-4000-8000-000000000003",fields:{brightness:91}};
+    };
+    routeDocuments(browser,evaluate,async () => ({status:"valid",evidence:{validity:{kind:"nonExpiring"}}}),undefined,write);
+    const page = new PopupPort({id:"extension.test",tab,frameId:0,documentId:"doc-43",url:tab.url});
+    page.name = channel;
+    connect.emit(page);
+    const popup = new PopupPort({id:"extension.test",url:browser.runtime.getURL("Generated/popup.html")});
+    connect.emit(popup);
+    popup.receive({type:"popupRequest",requestID:sessionID,action:"read"});
+    await waitFor(() => popup.sent.length === 1);
+    const binding = popup.sent[0].state.binding;
+    const command = {version:1,operationID:"00000000-0000-4000-8000-000000000011",baseRevision:7,
+        target:{scope:{kind:"host",host:"example.test"},expected:null},action:"edit",edits:{brightness:91}};
+    const post = popup.postMessage.bind(popup);
+    let dropped = false;
+    popup.postMessage = message => {
+        if (message.status === "saved" && !dropped) { dropped = true; return; }
+        post(message);
+    };
+    failNextRead = true;
+    popup.receive({type:"popupRequest",requestID:"00000000-0000-4000-8000-000000000012",action:"save",binding,destination:"host",edits:command.edits,command});
+    await waitFor(() => popup.sent.some(message => message.requestID === "00000000-0000-4000-8000-000000000012"));
+    assert.equal(popup.sent.find(message => message.requestID === "00000000-0000-4000-8000-000000000012").status,"unavailable");
+    assert.equal(writes,0);
+    popup.receive({type:"popupRequest",requestID:"00000000-0000-4000-8000-000000000014",action:"save",binding,destination:"host",edits:command.edits,command});
+    await waitFor(() => dropped);
+    assert.equal(writes,1);
+    popup.receive({type:"popupRequest",requestID:"00000000-0000-4000-8000-000000000013",action:"save",binding,destination:"host",edits:command.edits,command});
+    await waitFor(() => popup.sent.some(message => message.requestID === "00000000-0000-4000-8000-000000000013"));
+    assert.equal(popup.sent.find(message => message.requestID === "00000000-0000-4000-8000-000000000013").status,"saved");
+    assert.equal(writes,1);
+    popup.disconnect();
+});
+
 test("popup read fails closed if the active tab changes while native data is pending", async () => {
     const tabOne = {id:1,incognito:false,url:"https://example.test/",windowId:3,active:true};
     const tabTwo = {id:2,incognito:false,url:"https://other.test/",windowId:3,active:true};
@@ -701,6 +828,13 @@ test("website permission removal retires a preview before permission returns", a
         edits:{brightness:91},
     });
     await waitFor(() => page.sent.some(message => message.type === "decision" && message.preview === true));
+    popup.receive({
+        type:"popupRequest",requestID:"00000000-0000-4000-8000-000000000009",action:"preview",
+        binding:state.binding,edits:{brightness:91,activation:"off"},
+    });
+    await waitFor(() => popup.sent.some(message => message.requestID === "00000000-0000-4000-8000-000000000009"));
+    assert.equal(popup.sent.find(message => message.requestID === "00000000-0000-4000-8000-000000000009").status,"invalid");
+    assert.equal(page.sent.filter(message => message.type === "decision").at(-1).preview,true);
 
     const priorDecisions = page.sent.filter(message => message.type === "decision").length;
     browser.permissions.onRemoved.emit();
@@ -711,16 +845,19 @@ test("website permission removal retires a preview before permission returns", a
     popup.disconnect();
 });
 
-test("a completed B update retires A preview while B activation lookup is pending", async () => {
+test("B activation retires A preview while its tab lookup is unresolved", async () => {
     const tabA = {id:81,incognito:false,url:"https://a.example.test/",windowId:4,active:true};
     const tabB = {id:82,incognito:false,url:"https://b.example.test/",windowId:4,active:false};
     let selectedTab = tabA;
+    let resolveBLookup;
+    let holdBLookup = false;
     const {browser,connect} = popupBrowser(tabA,async (_application,message) => ({
         version:1,requestID:message.requestID,operation:"readCommittedAppearance",status:"success",
         projection:preferenceProjection("a.example.test"),
     }));
     browser.tabs.query = async () => [{...selectedTab,active:true}];
     browser.tabs.get = async id => {
+        if (id === tabB.id && holdBLookup) return new Promise(resolve => { resolveBLookup = () => resolve({...tabB,active:true}); });
         const current = id === tabA.id ? tabA : tabB;
         return {...current,active:id === selectedTab.id};
     };
@@ -737,6 +874,8 @@ test("a completed B update retires A preview while B activation lookup is pendin
     await waitFor(() => pageA.sent.some(message => message.type === "decision" && message.preview === true));
 
     selectedTab = tabB;
+    holdBLookup = true;
+    const obsoleteLookup = browser.tabs.get(tabB.id);
     browser.tabs.onActivated.emit({tabId:tabB.id,windowId:tabB.windowId});
     const clearedBefore = pageA.sent.filter(message => message.type === "decision" && message.preview === false).length;
     browser.tabs.onUpdated.emit(tabB.id,{status:"complete"});
@@ -744,6 +883,9 @@ test("a completed B update retires A preview while B activation lookup is pendin
     browser.tabs.onUpdated.emit(tabB.id,{status:"loading"});
     await waitFor(() => pageA.sent.filter(message => message.type === "decision" && message.preview === false).length > clearedBefore);
     const clearedCount = pageA.sent.filter(message => message.type === "decision" && message.preview === false).length;
+    resolveBLookup();
+    await obsoleteLookup;
+    await new Promise(resolve => setImmediate(resolve));
     assert.equal(pageA.sent.filter(message => message.type === "decision" && message.preview === false).length,clearedCount);
     popup.disconnect();
 });
@@ -769,10 +911,12 @@ test("packaged popup reads device pause state on an internal Safari page", async
 test("packaged popup preview, discard, and save reach the real document receiver", async () => {
     const tab = {id:32,incognito:false,url:"https://example.test/",windowId:4,active:true};
     let currentProjection = actualPreferenceProjection(7,{useMyTheme:true});
-    const {browser,connect} = popupBrowser(tab,async (_application,message) => ({
-        version:1,requestID:message.requestID,operation:"readCommittedAppearance",status:"success",
-        projection:clone(currentProjection),
-    }));
+    let failNextRead = false;
+    const {browser,connect} = popupBrowser(tab,async (_application,message) => {
+        if (failNextRead) { failNextRead = false; throw new Error("transient read failure"); }
+        return {version:1,requestID:message.requestID,operation:"readCommittedAppearance",status:"success",
+            projection:clone(currentProjection)};
+    });
     const written = [];
     let writeCount = 0;
     let finishFirstWrite;
@@ -847,11 +991,13 @@ test("packaged popup preview, discard, and save reach the real document receiver
     button("Retry save to this host").click();
     await delay(5);
     assert.equal(writeCount,1);
+    failNextRead = true;
     finishFirstWrite(new Error("response was lost after dispatch"));
     await waitFor(() => document.querySelector(".message").textContent.includes("unresolved"));
     const operationID = written[0].operationID;
     const retry = button("Retry save to this host");
     assert.ok(retry);
+    await waitFor(() => button("Retry save to this host").disabled === false);
     retry.click();
     await waitFor(() => document.querySelector(".message").textContent.includes("receipt matched every edited field"));
     assert.equal(writeCount,2);

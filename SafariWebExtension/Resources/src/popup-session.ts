@@ -120,6 +120,8 @@ export function createTemporaryActivationStore(
     const overrides = new TabOverrides(map);
     const fenced = new Map<string,symbol>();
     const pendingSets = new Map<string,Map<symbol,string>>();
+    const startupLocations = new Map<number,Set<string|undefined>>();
+    let startupLocationGeneration = 0;
 
     function rebuild() {
         map.clear();
@@ -174,6 +176,7 @@ export function createTemporaryActivationStore(
                 }
                 const accepted = querySucceeded ? state.overrides.filter(item => {
                     if (tombstoned.has(identityKey(item))) return false;
+                    if ([...(startupLocations.get(item.tab) ?? [])].some(host => host !== item.host)) return false;
                     const tab = byID.get(item.tab);
                     return !duplicate.has(item.tab) && tab?.incognito === item.privateBrowsing && hostOf(tab.url) === item.host;
                 }) : [];
@@ -193,6 +196,16 @@ export function createTemporaryActivationStore(
                     state = {version:2,sessionID:state.sessionID,overrides:accepted,invalidated:[]};
                     await storage.set({[storageKey]:state});
                 }
+            }
+            while (true) {
+                const generation = startupLocationGeneration;
+                const current = state.overrides.filter(item =>
+                    ![...(startupLocations.get(item.tab) ?? [])].some(host => host !== item.host));
+                if (current.length !== state.overrides.length) {
+                    state = {version:2,sessionID:state.sessionID,overrides:current,invalidated:[]};
+                    await storage.set({[storageKey]:state});
+                }
+                if (generation === startupLocationGeneration) break;
             }
             profile = state.sessionID;
             entries = state.overrides;
@@ -327,6 +340,12 @@ export function createTemporaryActivationStore(
         },
         observeLocation(tab, url) {
             const host = hostOf(url);
+            if (!usable) {
+                const observed = startupLocations.get(tab) ?? new Set<string|undefined>();
+                observed.add(host);
+                startupLocations.set(tab,observed);
+                startupLocationGeneration++;
+            }
             return removeWithTombstone(item => item.tab === tab && item.host !== host);
         },
         closeTab(tab) {

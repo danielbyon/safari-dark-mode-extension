@@ -250,14 +250,12 @@ export function routeDocuments(
             receiver:pageAtStart.top.recipient.connection,
             navigation:pageAtStart.navigation,
         } : undefined;
-        let read:Awaited<ReturnType<typeof readCommittedAppearance>>|undefined;
         let nativeAccess:AccessResult = {status:"unknown"};
-        const [,readResult,accessResult] = await Promise.all([
+        const [,read,accessResult] = await Promise.all([
             granted(latest.url).then(value => value ? "granted" : "denied" as const).catch(() => "unknown" as const),
             readCommittedAppearance(browser.runtime,evaluate,latest.url,crypto.randomUUID()).catch(() => undefined),
             access().catch(() => ({status:"unknown"} as AccessResult)),
         ]);
-        read = readResult;
         nativeAccess = accessResult;
         await temporary?.ready;
 
@@ -336,6 +334,10 @@ export function routeDocuments(
                 Number.isFinite(value.brightness) && value.brightness >= 0 && value.brightness <= 200));
     }
 
+    function validPreviewEdits(value:unknown): value is Record<string,unknown> {
+        return validEdits(value) && Object.keys(value).every(key => key === "brightness");
+    }
+
     function validPopupRequest(value:unknown): value is PopupRequest {
         if (!record(value) || value.type !== "popupRequest" ||
             typeof value.requestID !== "string" ||
@@ -345,7 +347,7 @@ export function routeDocuments(
         if (value.action === "read") return fields.length === 3;
         if (!isPopupBinding(value.binding)) return false;
         if (value.action === "temporary") return fields.length === 5 && typeof value.active === "boolean";
-        if (value.action === "preview") return fields.length === 5 && validEdits(value.edits);
+        if (value.action === "preview") return fields.length === 5 && validPreviewEdits(value.edits);
         if (value.action === "save") return fields.length === 7 && validEdits(value.edits) &&
             (value.destination === "host" || value.destination === "default") && isSaveCommand(value.command) &&
             JSON.stringify(value.command.edits) === JSON.stringify(value.edits) &&
@@ -459,13 +461,23 @@ export function routeDocuments(
                             reply(value.requestID,"unavailable",state);
                             return;
                         }
-                        if (!command || state.revision === null || !hasReceiver) {
+                        if (state.revision === null) {
+                            reply(value.requestID,"unavailable",state);
+                            return;
+                        }
+                        if (!command || !hasReceiver) {
                             reply(value.requestID,"invalid",state);
                             return;
                         }
                         const target = value.destination === "host"
                             ? {scope:{kind:"host",host:state.binding.host},expected:state.expectedHost}
                             : {scope:{kind:"global"},expected:state.expectedDefault};
+                        let operation = saveOperations.get(command.operationID);
+                        if (operation && !sameSaveCommand(operation.command,command)) {
+                            reply(value.requestID,"invalid",state);
+                            return;
+                        }
+                        const verifiedRetry = operation ? (await operation.promise).status === "saved" : false;
                         if (pendingSave) {
                             if (samePopupEditor(pendingSave.binding,state.binding)) {
                                 if (!sameSaveCommand(pendingSave.command,command)) {
@@ -475,25 +487,20 @@ export function routeDocuments(
                             } else pendingSave = undefined;
                         }
                         if (!pendingSave) {
-                            if (command.baseRevision !== state.revision ||
+                            if (!verifiedRetry && (command.baseRevision !== state.revision ||
                                 JSON.stringify(command.target.scope) !== JSON.stringify(target.scope) ||
-                                command.target.expected !== target.expected) {
+                                command.target.expected !== target.expected)) {
                                 reply(value.requestID,"invalid",state);
                                 return;
                             }
                             pendingSave = {binding:state.binding,command};
                         }
-                        let operation = saveOperations.get(command.operationID);
-                        if (operation && !sameSaveCommand(operation.command,command)) {
-                            reply(value.requestID,"invalid",state);
-                            return;
-                        }
                         if (!operation) {
                             const promise = commitDraft(command,writePreference);
                             operation = {command,promise};
                             saveOperations.set(command.operationID,operation);
-                            void promise.then(() => {
-                                if (saveOperations.get(command.operationID) === operation)
+                            void promise.then(outcome => {
+                                if (outcome.status !== "saved" && saveOperations.get(command.operationID) === operation)
                                     saveOperations.delete(command.operationID);
                             });
                         }
