@@ -493,6 +493,68 @@ test("host change observed during a pending first write fences a return to its o
     }
 });
 
+test("a host read during a tombstone fences a pending write for another host", async () => {
+    const storage = memoryStorage();
+    const store = createTemporaryActivationStore(storage,{query:async () => []},() => sessionID);
+    await store.ready;
+    await store.set(97,false,"a.example.test",true);
+    const baseSet = storage.set.bind(storage);
+    let releaseTombstone;
+    let tombstoneStarted;
+    const started = new Promise(resolve => { tombstoneStarted = resolve; });
+    storage.set = async value => {
+        const session = value["temporary-activation-v1"];
+        if (session?.invalidated.length && !releaseTombstone) {
+            tombstoneStarted();
+            await new Promise(resolve => { releaseTombstone = resolve; });
+        }
+        return baseSet(value);
+    };
+    try {
+        assert.equal(store.read(97,false,"b.example.test"),undefined);
+        await started;
+        const pendingB = store.set(97,false,"b.example.test",true);
+        assert.equal(store.read(97,false,"c.example.test"),undefined);
+        assert.equal(store.read(97,false,"b.example.test"),undefined);
+        releaseTombstone();
+        assert.equal(await pendingB,true);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(store.read(97,false,"b.example.test"),undefined);
+    } finally {
+        releaseTombstone?.();
+    }
+});
+
+test("a same-host pending write remains valid while its prior cleanup fence is held", async () => {
+    const storage = memoryStorage();
+    const store = createTemporaryActivationStore(storage,{query:async () => []},() => sessionID);
+    await store.ready;
+    await store.set(98,false,"a.example.test",true);
+    const baseSet = storage.set.bind(storage);
+    let releaseTombstone;
+    let markTombstone;
+    const tombstoneStarted = new Promise(resolve => { markTombstone = resolve; });
+    storage.set = async value => {
+        if (value["temporary-activation-v1"]?.invalidated.length && !releaseTombstone) {
+            markTombstone();
+            await new Promise(resolve => { releaseTombstone = resolve; });
+        }
+        return baseSet(value);
+    };
+    try {
+        assert.equal(store.read(98,false,"b.example.test"),undefined);
+        await tombstoneStarted;
+        const pendingB = store.set(98,false,"b.example.test",true);
+        assert.equal(store.read(98,false,"b.example.test"),undefined);
+        releaseTombstone();
+        assert.equal(await pendingB,true);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(store.read(98,false,"b.example.test"),true);
+    } finally {
+        releaseTombstone?.();
+    }
+});
+
 test("navigation fences a temporary set that has not reached storage yet", async () => {
     const storage = memoryStorage();
     const store = createTemporaryActivationStore(storage,{query:async () => []},() => sessionID);
@@ -1811,10 +1873,14 @@ test("packaged popup preview, discard, and save reach the real document receiver
     finishFirstWrite(new Error("response was lost after dispatch"));
     await waitFor(() => document.querySelector(".message").textContent.includes("unresolved"));
     const operationID = written[0].operationID;
+    popup.popupPorts[0].disconnect();
+    assert.equal(popup.popupPorts[0].closed,true);
     const retry = button("Retry save to this host");
     assert.ok(retry);
     await waitFor(() => button("Retry save to this host").disabled === false);
     retry.click();
+    await waitFor(() => popup.popupPorts.length === 2 && written.length === 2);
+    assert.equal(written[1].operationID,operationID);
     await waitFor(() => document.querySelector(".message").textContent.includes("completed for the previous editor"));
     assert.match(document.querySelector(".message").textContent,/draft is cleared/);
     assert.equal(document.querySelector(".host").textContent,"replacement.test");
@@ -1882,9 +1948,10 @@ test("verified mounted save stays saved when the post-commit editor read fails",
 
 test("late saved receipt settles its operation without replacing a newer confirmed read", async () => {
     const tab = {id:51,incognito:false,url:"https://example.test/",windowId:4,active:true};
+    let revision = 7;
     const {browser,connect} = popupBrowser(tab,async (_application,message) => ({
         version:1,requestID:message.requestID,operation:"readCommittedAppearance",status:"success",
-        projection:actualPreferenceProjection(7,{useMyTheme:true}),
+        projection:actualPreferenceProjection(revision,{useMyTheme:true,...(revision > 7 ? {brightness:91} : {})}),
     }));
     const originalQuery = browser.tabs.query.bind(browser.tabs);
     let failNextQuery = false;
@@ -1894,14 +1961,14 @@ test("late saved receipt settles its operation without replacing a newer confirm
         if (failNextQuery) { failNextQuery = false; throw new Error("retry editor read unavailable"); }
         if (holdNextQuery) {
             holdNextQuery = false;
-            return new Promise((resolve,reject) => { releaseHeldQuery = () => reject(new Error("late editor read unavailable")); });
+            return new Promise(resolve => { releaseHeldQuery = () => resolve(originalQuery(query)); });
         }
         return originalQuery(query);
     };
     let finishWrite;
-    let writes = 0;
+    const writes = [];
     const write = command => {
-        writes++;
+        writes.push(clone(command));
         return new Promise(resolve => { finishWrite = () => resolve({
             version:command.version,operationID:command.operationID,revision:command.baseRevision + 1,
             scope:command.target.scope,incarnation:"00000000-0000-4000-8000-000000000003",
@@ -1923,7 +1990,7 @@ test("late saved receipt settles its operation without replacing a newer confirm
         brightness.dispatchEvent(new popup.window.Event("input",{bubbles:true}));
         await waitFor(() => button("Save to this host")?.disabled === false);
         button("Save to this host").click();
-        await waitFor(() => writes === 1 && !!finishWrite);
+        await waitFor(() => writes.length === 1 && !!finishWrite);
         await waitFor(() => button("Retry save to this host")?.disabled === false);
         holdNextQuery = true;
         failNextQuery = true;
@@ -1934,12 +2001,24 @@ test("late saved receipt settles its operation without replacing a newer confirm
         assert.equal(document.querySelector(".host").textContent,"No confirmed website");
         button("Retry reading current website").click();
         await waitFor(() => document.querySelector(".host").textContent === "example.test");
+        assert.equal(revision,7);
+        revision = 8;
         releaseHeldQuery();
         await waitFor(() => document.querySelector(".message")?.textContent.includes("receipt matched every edited field"));
         assert.equal(document.querySelector(".host").textContent,"example.test");
         assert.equal(brightness.disabled,false);
         assert.equal(button("Retry save to this host"),undefined);
-        assert.equal(writes,1);
+        brightness.value = "84";
+        brightness.dispatchEvent(new popup.window.Event("input",{bubbles:true}));
+        await waitFor(() => button("Save to this host").disabled === false);
+        button("Save to this host").click();
+        const initialOperationID = writes[0].operationID;
+        await waitFor(() => popup.popupPorts[0].sent.some(message => message.action === "save" &&
+            message.command.operationID !== initialOperationID));
+        const nextSave = popup.popupPorts[0].sent.filter(message => message.action === "save")
+            .find(message => message.command.operationID !== initialOperationID);
+        assert.equal(nextSave.command.baseRevision,8);
+        await waitFor(() => writes.some(command => command.operationID === nextSave.command.operationID));
     } finally {
         releaseHeldQuery?.();
         popup.window.close();

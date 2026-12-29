@@ -321,7 +321,6 @@ export function createTemporaryActivationStore(
         available:() => usable,
         read(tab, privateBrowsing, host) {
             const key = identityKey({tab,privateBrowsing});
-            if (fenced.has(key)) return undefined;
             if (!usable || !profile) return undefined;
             const entry = entries.find(item => item.tab === tab && item.privateBrowsing === privateBrowsing);
             const pendingHostMismatch = [...(pendingSets.get(key)?.values() ?? [])]
@@ -330,6 +329,7 @@ export function createTemporaryActivationStore(
                 void removeWithTombstone(item => item.tab === tab && item.privateBrowsing === privateBrowsing && item.host !== host);
                 return undefined;
             }
+            if (fenced.has(key)) return undefined;
             return overrides.current(tabContext(profile, tab, privateBrowsing), host);
         },
         set(tab, privateBrowsing, host, active) {
@@ -525,6 +525,7 @@ export function createPopupClient(
     });
 
     return {
+        get isClosed() { return closed; },
         request(command: PopupCommand): Promise<PopupResponse> {
             if (closed) return Promise.resolve({type:"popupResponse", requestID:"", status:"unavailable"});
             let requestID: string;

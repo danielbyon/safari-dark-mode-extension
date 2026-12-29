@@ -67,7 +67,7 @@ function Popup() {
     const [message,setMessage] = useState("Loading the current website…");
 
     async function run(command:PopupCommand) {
-        if (!client.current) client.current = connectPopup();
+        if (!client.current || client.current.isClosed) client.current = connectPopup();
         const activeClient = client.current;
         if (!activeClient) {
             setMessage("The popup connection is unavailable.");
@@ -90,6 +90,12 @@ function Popup() {
                 samePopupEditor(pendingSave.current.editor,latestState.binding) &&
                 pendingSave.current.command.operationID === command.command.operationID;
             if (resolvesCurrentOperation) {
+                if (response.state && samePopupEditor(latestState.binding,response.state.binding) &&
+                    response.state.revision !== null &&
+                    (latestState.revision === null || response.state.revision > latestState.revision)) {
+                    currentState.current = response.state;
+                    setState(response.state);
+                }
                 pendingSave.current = undefined;
                 setSavePending(false);
                 setDraft({});
