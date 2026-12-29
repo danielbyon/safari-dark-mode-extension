@@ -58,6 +58,7 @@ function Popup() {
     const requestSequence = useRef(0);
     const pendingSave = useRef<{editor:PopupBinding;command:SaveCommand}|undefined>(undefined);
     const [state,setState] = useState<PopupState>();
+    const currentState = useRef<PopupState>();
     const [draft,setDraft] = useState<DraftEdits>({});
     const [busy,setBusy] = useState(false);
     const [savePending,setSavePending] = useState(false);
@@ -77,18 +78,22 @@ function Popup() {
             if (!mounted.current) return;
             const staleVerifiedSave = sequence !== requestSequence.current &&
                 command.action === "save" && response.status === "saved";
-            const resolvesCurrentOperation = staleVerifiedSave && !!pendingSave.current && !!state &&
-                samePopupEditor(pendingSave.current.editor,state.binding) &&
-                command.action === "save" && pendingSave.current.command.operationID === command.command.operationID;
+            const latestState = currentState.current;
+            const staleReceiptMatchesEditor = staleVerifiedSave && command.action === "save" && !!latestState &&
+                samePopupEditor(latestState.binding,command.binding);
+            const resolvesCurrentOperation = staleReceiptMatchesEditor && !!pendingSave.current &&
+                samePopupEditor(pendingSave.current.editor,latestState.binding) &&
+                pendingSave.current.command.operationID === command.command.operationID;
             if (sequence !== requestSequence.current && !resolvesCurrentOperation) {
-                if (staleVerifiedSave) setMessage("Save completed for the previous editor. The current editor and its draft are unchanged.");
+                if (staleVerifiedSave && latestState && !staleReceiptMatchesEditor)
+                    setMessage("Save completed for the previous editor. The current editor and its draft are unchanged.");
                 return;
             }
             const bindingChanged = !!state && !!response.state &&
                 !samePopupEditor(state.binding,response.state.binding);
             const savedWithoutCurrentState = command.action === "save" && response.status === "saved" && !response.state;
-            if (response.state) setState(response.state);
-            else if (savedWithoutCurrentState) setState(undefined);
+            if (response.state) { currentState.current = response.state; setState(response.state); }
+            else if (savedWithoutCurrentState) { currentState.current = undefined; setState(undefined); }
             if (bindingChanged) {
                 pendingSave.current = undefined;
                 setSavePending(false);

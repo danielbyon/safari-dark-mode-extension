@@ -1206,6 +1206,79 @@ test("late verified A receipt is reported without replacing B editor or draft", 
     popup.window.close();
 });
 
+test("a settled duplicate receipt cannot erase a newer same-editor draft", async () => {
+    const tab = {id:40,incognito:false,url:"https://example.test/",windowId:4,active:true};
+    const {browser,connect} = popupBrowser(tab,async (_application,message) => ({
+        version:1,requestID:message.requestID,operation:"readCommittedAppearance",status:"success",
+        projection:actualPreferenceProjection(7,{useMyTheme:true}),
+    }));
+    let writes = 0;
+    let releaseWrite;
+    let markWriteStarted;
+    const writeStarted = new Promise(resolve => { markWriteStarted = resolve; });
+    routeDocuments(browser,realEvaluate,async () => ({status:"valid",evidence:{validity:{kind:"nonExpiring"}}}),undefined,
+        command => {
+            writes++;
+            markWriteStarted();
+            return new Promise(resolve => { releaseWrite = () => resolve({version:command.version,
+                operationID:command.operationID,revision:command.baseRevision + 1,scope:command.target.scope,
+                incarnation:"00000000-0000-4000-8000-000000000003",fields:{useMyTheme:true,...command.edits}}); });
+        });
+    const receiver = new PopupPort({id:"extension.test",tab,frameId:0,documentId:"doc-40",url:tab.url});
+    receiver.name = channel;
+    connect.emit(receiver);
+    let id = 0;
+    const popup = await popupDOM(connect,() => `00000000-0000-4000-8000-${String(++id).padStart(12,"0")}`);
+    const document = popup.window.document;
+    await waitFor(() => document.querySelector(".host")?.textContent === "example.test");
+    const brightness = document.querySelector("#brightness");
+    const setBrightness = value => {
+        brightness.value = String(value);
+        brightness.dispatchEvent(new popup.window.Event("input",{bubbles:true}));
+    };
+    const button = label => [...document.querySelectorAll("button")].find(item => item.textContent.includes(label));
+    setBrightness(91);
+    await waitFor(() => button("Save to this host").disabled === false);
+    button("Save to this host").click();
+    await writeStarted;
+    await waitFor(() => button("Retry save to this host").disabled === false);
+    const port = popup.popupPorts[0];
+    const saveRequests = () => port.sent.filter(message => message.type === "popupRequest" && message.action === "save");
+    const firstRequest = saveRequests()[0];
+    let retryRequest;
+    let delayedFirstReceipt;
+    let retryReceipt;
+    const deliverMessage = port.onMessage.emit.bind(port.onMessage);
+    port.onMessage.emit = message => {
+        if (message.requestID === firstRequest.requestID && message.status === "saved") {
+            delayedFirstReceipt = message;
+            return;
+        }
+        if (retryRequest && message.requestID === retryRequest.requestID) retryReceipt = message;
+        deliverMessage(message);
+    };
+    releaseWrite();
+    await waitFor(() => delayedFirstReceipt !== undefined);
+    button("Retry save to this host").click();
+    await waitFor(() => saveRequests().length === 2);
+    retryRequest = saveRequests()[1];
+    await waitFor(() => retryReceipt !== undefined);
+    assert.equal(retryReceipt.status,"saved",JSON.stringify(retryReceipt));
+    assert.ok(delayedFirstReceipt);
+    await waitFor(() => document.querySelector(".message").textContent.includes("receipt matched every edited field"));
+    assert.notEqual(retryRequest.requestID,firstRequest.requestID);
+    setBrightness(84);
+    assert.equal(brightness.value,"84");
+    deliverMessage(delayedFirstReceipt);
+    await new Promise(resolve => popup.window.setTimeout(resolve,0));
+    assert.equal(document.querySelector(".host").textContent,"example.test");
+    assert.equal(brightness.value,"84");
+    assert.match(document.querySelector(".message").textContent,/receipt matched every edited field/);
+    assert.equal(button("Save to this host").disabled,false);
+    assert.equal(writes,1);
+    popup.window.close();
+});
+
 test("same-editor verified receipt resolves a newer retry that could not reread the tab", async () => {
     const tab = {id:39,incognito:false,url:"https://example.test/",windowId:4,active:true};
     const {browser,connect} = popupBrowser(tab,async (_application,message) => ({
