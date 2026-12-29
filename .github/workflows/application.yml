@@ -30,6 +30,7 @@ jobs:
           q="$GITHUB_WORKSPACE/.build/qualification"
           mkdir -p "$q/tmp"
           export TMPDIR="$q/tmp/"
+          export SNAPSHOT_ARTIFACTS="$RUNNER_TEMP/application-snapshot-raw"
           args=(--package-path Packages/DarkModeSafari --scratch-path "$q/swiftpm/scratch"
                 --cache-path "$q/swiftpm/cache" --disable-automatic-resolution)
           swift build "${args[@]}"
@@ -58,6 +59,42 @@ jobs:
             | awk '/^SF:.*\/Sources\/PreferencePersistence\/.*\.swift$/ { file=substr($0,4); in_target=1; covered=0; next } in_target && /^DA:/ { split(substr($0,4), fields, ","); if (fields[2] > 0) covered=1; next } in_target && /^end_of_record$/ { if (covered) { print file; count++ } in_target=0 } END { print "covered production Swift files:", count+0; exit count < 8 }' \
             | tee "$preference_coverage"
           git diff --exit-code -- ':(glob)**/Package.resolved'
+
+      - name: Preserve application snapshot failure evidence
+        if: failure()
+        env:
+          SNAPSHOT_ARTIFACTS: ${{ runner.temp }}/application-snapshot-failure
+        run: |
+          mkdir -p "$SNAPSHOT_ARTIFACTS/actual" "$SNAPSHOT_ARTIFACTS/reference"
+          if [[ -f .build/qualification/tests.log ]]; then
+            cp .build/qualification/tests.log "$SNAPSHOT_ARTIFACTS/tests.log"
+          else
+            printf '%s\n' 'Package test log was not produced.' > "$SNAPSHOT_ARTIFACTS/tests-log-missing.txt"
+          fi
+          snapshot_dir=Packages/DarkModeSafari/Tests/AppFeatureTests/__Snapshots__/AppViewSnapshotTests
+          artifacts_source="$RUNNER_TEMP/application-snapshot-raw/AppViewSnapshotTests"
+          for name in compact-settings regular-settings mac-settings large-text-recovery; do
+            reference="$snapshot_dir/adaptiveSettingsAndLargeTextRecovery.$name.png"
+            filename="adaptiveSettingsAndLargeTextRecovery.$name.png"
+            actual="$artifacts_source/$filename"
+            if [[ -f "$reference" ]]; then
+              cp "$reference" "$SNAPSHOT_ARTIFACTS/reference/"
+            else
+              printf 'Missing checked-in reference: %s\n' "$filename" >> "$SNAPSHOT_ARTIFACTS/missing-files.txt"
+            fi
+            if [[ -f "$actual" ]]; then
+              cp "$actual" "$SNAPSHOT_ARTIFACTS/actual/"
+            else
+              printf 'Missing generated snapshot: %s\n' "$filename" >> "$SNAPSHOT_ARTIFACTS/missing-files.txt"
+            fi
+          done
+      - name: Upload application snapshot failure evidence
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: application-snapshot-failure-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/application-snapshot-failure/
+          if-no-files-found: warn
 
   application-build:
     name: application-${{ matrix.platform }}

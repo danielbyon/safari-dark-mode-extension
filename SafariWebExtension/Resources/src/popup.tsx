@@ -77,7 +77,9 @@ function Popup() {
             if (!mounted.current || sequence !== requestSequence.current) return;
             const bindingChanged = !!state && !!response.state &&
                 !samePopupEditor(state.binding,response.state.binding);
+            const savedWithoutCurrentState = command.action === "save" && response.status === "saved" && !response.state;
             if (response.state) setState(response.state);
+            else if (savedWithoutCurrentState) setState(undefined);
             if (bindingChanged) {
                 pendingSave.current = undefined;
                 setSavePending(false);
@@ -94,7 +96,11 @@ function Popup() {
                 setDraft({});
             }
             setMessage(bindingChanged
-                ? "The website or permission changed. The draft was cleared."
+                ? command.action === "save" && response.status === "saved"
+                    ? "The save completed for the previous editor. The current editor is loaded and its draft is cleared."
+                    : "The website or permission changed. The draft was cleared."
+                : savedWithoutCurrentState
+                    ? "Save completed, but the current website could not be confirmed."
                 : command.action === "save" && (response.status === "unavailable" || response.status === "unverified")
                     ? "The save receipt is unresolved. Retry the same operation to reconcile it."
                     : responseText(command.action,response.status));

@@ -670,6 +670,7 @@ test("an unresolved save from editor A does not block editor B or duplicate A's 
 
     finishA();
     await waitFor(() => popup.sent.some(message => message.requestID === "00000000-0000-4000-8000-000000000003"));
+    assert.equal(popup.sent.find(message => message.requestID === "00000000-0000-4000-8000-000000000003").status,"saved");
     assert.equal(writes.filter(command => command.operationID === commandA.operationID).length,1);
     popup.disconnect();
 });
@@ -934,6 +935,8 @@ test("packaged popup reads device pause state on an internal Safari page", async
 
 test("packaged popup preview, discard, and save reach the real document receiver", async () => {
     const tab = {id:32,incognito:false,url:"https://example.test/",windowId:4,active:true};
+    const replacementTab = {id:33,incognito:false,url:"https://replacement.test/",windowId:4,active:false};
+    let selectedTab = tab;
     let currentProjection = actualPreferenceProjection(7,{useMyTheme:true});
     let failNextRead = false;
     const {browser,connect} = popupBrowser(tab,async (_application,message) => {
@@ -941,6 +944,8 @@ test("packaged popup preview, discard, and save reach the real document receiver
         return {version:1,requestID:message.requestID,operation:"readCommittedAppearance",status:"success",
             projection:clone(currentProjection)};
     });
+    browser.tabs.query = async () => [{...selectedTab,active:true}];
+    browser.tabs.get = async id => ({...(id === tab.id ? tab : replacementTab),active:id === selectedTab.id});
     const originalQuery = browser.tabs.query.bind(browser.tabs);
     let failNextQuery = false;
     browser.tabs.query = async query => {
@@ -956,6 +961,7 @@ test("packaged popup preview, discard, and save reach the real document receiver
         if (writeCount === 1) return new Promise((_resolve,reject) => { finishFirstWrite = reject; });
         const receiptRevision = command.baseRevision + 1;
         currentProjection = actualPreferenceProjection(receiptRevision + 1,{useMyTheme:true,...command.edits});
+        selectedTab = replacementTab;
         return {
             version:command.version,operationID:command.operationID,revision:receiptRevision,
             scope:command.target.scope,incarnation:"00000000-0000-4000-8000-000000000003",
@@ -1033,7 +1039,10 @@ test("packaged popup preview, discard, and save reach the real document receiver
     assert.ok(retry);
     await waitFor(() => button("Retry save to this host").disabled === false);
     retry.click();
-    await waitFor(() => document.querySelector(".message").textContent.includes("receipt matched every edited field"));
+    await waitFor(() => document.querySelector(".message").textContent.includes("completed for the previous editor"));
+    assert.match(document.querySelector(".message").textContent,/draft is cleared/);
+    assert.equal(document.querySelector(".host").textContent,"replacement.test");
+    assert.equal(brightness.value,"100");
     assert.equal(writeCount,2);
     assert.equal(written[1].operationID,operationID);
     assert.deepEqual(written[1],written[0]);
@@ -1043,5 +1052,47 @@ test("packaged popup preview, discard, and save reach the real document receiver
 
     stopContent();
     pageDOM.window.close();
+    popup.window.close();
+});
+
+test("verified mounted save stays saved when the post-commit editor read fails", async () => {
+    const tab = {id:35,incognito:false,url:"https://example.test/",windowId:4,active:true};
+    const {browser,connect} = popupBrowser(tab,async (_application,message) => ({
+        version:1,requestID:message.requestID,operation:"readCommittedAppearance",status:"success",
+        projection:actualPreferenceProjection(7,{useMyTheme:true}),
+    }));
+    const originalQuery = browser.tabs.query.bind(browser.tabs);
+    let failNextQuery = false;
+    browser.tabs.query = async query => {
+        if (failNextQuery) { failNextQuery = false; throw new Error("post-commit editor unavailable"); }
+        return originalQuery(query);
+    };
+    let writes = 0;
+    const write = async command => {
+        writes++;
+        failNextQuery = true;
+        return {version:command.version,operationID:command.operationID,revision:command.baseRevision + 1,
+            scope:command.target.scope,incarnation:"00000000-0000-4000-8000-000000000003",fields:{useMyTheme:true,...command.edits}};
+    };
+    routeDocuments(browser,realEvaluate,async () => ({status:"valid",evidence:{validity:{kind:"nonExpiring"}}}),undefined,write);
+    const receiver = new PopupPort({id:"extension.test",tab,frameId:0,documentId:"doc-35",url:tab.url});
+    receiver.name = channel;
+    connect.emit(receiver);
+    let id = 0;
+    const popup = await popupDOM(connect,() => `00000000-0000-4000-8000-${String(++id).padStart(12,"0")}`);
+    const document = popup.window.document;
+    await waitFor(() => document.querySelector(".host")?.textContent === "example.test");
+    const brightness = document.querySelector("#brightness");
+    brightness.value = "91";
+    brightness.dispatchEvent(new popup.window.Event("input",{bubbles:true}));
+    const save = [...document.querySelectorAll("button")].find(button => button.textContent.includes("Save to this host"));
+    await waitFor(() => save.disabled === false);
+    save.click();
+    await waitFor(() => document.querySelector(".message").textContent.includes("current website could not be confirmed"));
+    assert.equal(writes,1);
+    assert.equal(document.querySelector(".host").textContent,"No confirmed website");
+    assert.equal(document.querySelector("#brightness").value,"100");
+    assert.equal(save.disabled,true);
+    assert.match(document.querySelector(".message").textContent,/Save completed/);
     popup.window.close();
 });

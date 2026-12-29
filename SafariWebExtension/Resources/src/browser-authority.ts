@@ -515,8 +515,9 @@ export function routeDocuments(
                         if (pendingSave && samePopupEditor(pendingSave.binding,state.binding) &&
                             sameSaveCommand(pendingSave.command,command)) pendingSave = undefined;
                         if (page && page.top.url === state.binding.url) schedule(page);
-                        const current = await activePopupState();
-                        reply(value.requestID,current && samePopupEditor(state.binding,current.binding) ? "saved" : "unavailable",current);
+                        let current:PopupState|undefined;
+                        try { current = await activePopupState(); } catch { current = undefined; }
+                        reply(value.requestID,"saved",current);
                     }
                 } catch {
                     reply(value.requestID,"unavailable");
