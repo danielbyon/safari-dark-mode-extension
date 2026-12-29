@@ -121,6 +121,7 @@ export function createTemporaryActivationStore(
     const fenced = new Map<string,symbol>();
     const pendingSets = new Map<string,Map<symbol,string>>();
     const startupLocations = new Map<number,Set<string|undefined>>();
+    const startupClosedTabs = new Set<number>();
     let startupLocationGeneration = 0;
 
     function rebuild() {
@@ -176,6 +177,7 @@ export function createTemporaryActivationStore(
                 }
                 const accepted = querySucceeded ? state.overrides.filter(item => {
                     if (tombstoned.has(identityKey(item))) return false;
+                    if (startupClosedTabs.has(item.tab)) return false;
                     if ([...(startupLocations.get(item.tab) ?? [])].some(host => host !== item.host)) return false;
                     const tab = byID.get(item.tab);
                     return !duplicate.has(item.tab) && tab?.incognito === item.privateBrowsing && hostOf(tab.url) === item.host;
@@ -200,6 +202,7 @@ export function createTemporaryActivationStore(
             while (true) {
                 const generation = startupLocationGeneration;
                 const current = state.overrides.filter(item =>
+                    !startupClosedTabs.has(item.tab) &&
                     ![...(startupLocations.get(item.tab) ?? [])].some(host => host !== item.host));
                 if (current.length !== state.overrides.length) {
                     state = {version:2,sessionID:state.sessionID,overrides:current,invalidated:[]};
@@ -352,6 +355,10 @@ export function createTemporaryActivationStore(
             return removeWithTombstone(item => item.tab === tab && item.host !== host);
         },
         closeTab(tab) {
+            if (!usable) {
+                startupClosedTabs.add(tab);
+                startupLocationGeneration++;
+            }
             return removeWithTombstone(item => item.tab === tab);
         },
     };

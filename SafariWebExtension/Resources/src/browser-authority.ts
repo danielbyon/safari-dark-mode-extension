@@ -485,9 +485,9 @@ export function routeDocuments(
                                     reply(value.requestID,"unavailable",state);
                                     return;
                                 }
-                            } else pendingSave = undefined;
+                            } else if (!operation) pendingSave = undefined;
                         }
-                        if (!pendingSave) {
+                        if (!pendingSave && !operation) {
                             if (!verifiedRetry && (command.baseRevision !== state.revision ||
                                 JSON.stringify(command.target.scope) !== JSON.stringify(target.scope) ||
                                 command.target.expected !== target.expected)) {
@@ -499,7 +499,7 @@ export function routeDocuments(
                         }
                         if (!operation) {
                             const promise = commitDraft(command,writePreference);
-                            operation = {command,promise,preview:pendingSave.preview};
+                            operation = {command,promise,preview:pendingSave?.preview};
                             saveOperations.set(command.operationID,operation);
                             void promise.then(outcome => {
                                 if (outcome.status !== "saved" && saveOperations.get(command.operationID) === operation)
@@ -511,7 +511,7 @@ export function routeDocuments(
                         if (outcome.status !== "saved") {
                             const current = await activePopupState();
                             reply(value.requestID,outcome.status === "unverified" ? "unverified" : "unavailable",
-                                current && samePopupEditor(state.binding,current.binding) ? current : state);
+                                current);
                             return;
                         }
                         if (pendingSave && samePopupEditor(pendingSave.binding,state.binding) &&

@@ -203,7 +203,7 @@ function Popup() {
         <header>
             <h1>Dark Mode for Safari</h1>
             <p class="host">{editorConfirmed ? state?.binding.host ?? "No confirmed website" : "No confirmed website"}</p>
-            {!state && <button type="button" disabled={busy} onClick={() => void run({action:"read"})}>
+            {!editorConfirmed && <button type="button" disabled={busy} onClick={() => void run({action:"read"})}>
                 Retry reading current website
             </button>}
         </header>

@@ -307,6 +307,47 @@ test("startup navigation during cleanup storage write cannot publish the sampled
     assert.equal(stored.overrides.some(item => item.tab === 29),false);
 });
 
+test("startup closure during cleanup excludes the closed tab and keeps its sibling", async () => {
+    const initial = {version:2,sessionID:sessionID,
+        overrides:[
+            {tab:29,privateBrowsing:false,host:"example.test",active:true},
+            {tab:30,privateBrowsing:false,host:"sibling.test",active:false},
+        ],invalidated:[{tab:88,privateBrowsing:false}]};
+    let releaseCleanup;
+    let markCleanupStarted;
+    const cleanupStarted = new Promise(resolve => { markCleanupStarted = resolve; });
+    let writes = 0;
+    let stored = clone(initial);
+    const storage = {
+        get:async () => ({"temporary-activation-v1":clone(initial)}),
+        set:async values => {
+            writes++;
+            if (writes === 1) {
+                markCleanupStarted();
+                await new Promise(resolve => { releaseCleanup = resolve; });
+            }
+            stored = clone(values["temporary-activation-v1"]);
+        },
+        remove:async () => {},
+    };
+    const store = createTemporaryActivationStore(storage,{query:async () => [
+        {id:29,incognito:false,url:"https://example.test/"},
+        {id:30,incognito:false,url:"https://sibling.test/"},
+    ]},() => secondID);
+    try {
+        await cleanupStarted;
+        await store.closeTab(29);
+        releaseCleanup();
+        await store.ready;
+        assert.equal(store.read(29,false,"example.test"),undefined);
+        assert.equal(store.read(30,false,"sibling.test"),false);
+        assert.equal(stored.overrides.some(item => item.tab === 29),false);
+        assert.equal(stored.overrides.some(item => item.tab === 30),true);
+    } finally {
+        releaseCleanup?.();
+    }
+});
+
 test("startup same-host path changes preserve an override while non-website excursions clear it", async () => {
     async function startWith(observations) {
         const initial = {version:2,sessionID:sessionID,
@@ -727,26 +768,36 @@ test("popup read rejects a final grant after focus moves to another window", asy
 test("an unresolved save from editor A does not block editor B or duplicate A's write", async () => {
     const tabA = {id:41,incognito:false,url:"https://example.test/",windowId:4,active:true};
     let activeTab = tabA;
-    const native = async (_application,message) => ({
+    let revision = 7;
+    let nativeReads = 0;
+    const native = async (_application,message) => {
+        nativeReads++;
+        return ({
         version:1,requestID:message.requestID,operation:"readCommittedAppearance",status:"success",
-        projection:preferenceProjection(),
-    });
+        projection:revision === 7 ? preferenceProjection() : {
+            revision,paused:false,scopes:[
+                {scope:{kind:"global"},state:"present",incarnation:"global",fields:{}},
+                {scope:{kind:"device"},state:"present",incarnation:"device",fields:{paused:false}},
+                {scope:{kind:"host",host:"example.test"},state:"present",incarnation:"00000000-0000-4000-8000-000000000003",fields:{brightness:92}},
+            ],themes:[],
+        },
+        });
+    };
     const {browser,connect} = popupBrowser(tabA,native);
     browser.tabs.query = async () => [{...activeTab,active:true}];
     browser.tabs.get = async id => ({...tabA,active:id === activeTab.id});
     const writes = [];
-    let finishA;
+    const finish = new Map();
     const write = command => {
         writes.push(clone(command));
-        if (command.target.scope.kind === "host" && command.target.scope.host === "example.test" && writes.length === 1)
-            return new Promise(resolve => { finishA = () => resolve({
+        return new Promise(resolve => { finish.set(command.operationID,() => {
+            revision = command.baseRevision + 1;
+            resolve({
                 version:command.version,operationID:command.operationID,revision:command.baseRevision + 1,
-                scope:command.target.scope,incarnation:"00000000-0000-4000-8000-000000000003",fields:{brightness:91},
-            }); });
-        return Promise.resolve({
-            version:command.version,operationID:command.operationID,revision:command.baseRevision + 1,
-            scope:command.target.scope,incarnation:"00000000-0000-4000-8000-000000000003",fields:{brightness:92},
-        });
+                scope:command.target.scope,incarnation:"00000000-0000-4000-8000-000000000003",
+                fields:{brightness:command.edits.brightness},
+            });
+        }); });
     };
     routeDocuments(browser,evaluate,async () => ({status:"valid",evidence:{validity:{kind:"nonExpiring"}}}),undefined,write);
     const popup = new PopupPort({id:"extension.test",url:browser.runtime.getURL("Generated/popup.html")});
@@ -765,22 +816,80 @@ test("an unresolved save from editor A does not block editor B or duplicate A's 
     const bindingA = await read("00000000-0000-4000-8000-000000000007");
     const commandA = {version:1,operationID:secondID,baseRevision:7,target:{scope:{kind:"host",host:"example.test"},expected:null},action:"edit",edits:{brightness:91}};
     popup.receive({type:"popupRequest",requestID:"00000000-0000-4000-8000-000000000003",action:"save",binding:bindingA,destination:"host",edits:{brightness:91},command:commandA});
-    await waitFor(() => writes.length === 1 && typeof finishA === "function");
+    await waitFor(() => writes.length === 1 && finish.has(commandA.operationID));
+    const retryAID = "00000000-0000-4000-8000-000000000011";
+    popup.receive({type:"popupRequest",requestID:retryAID,action:"save",binding:bindingA,
+        destination:"host",edits:commandA.edits,command:commandA});
+    const readsBeforeRetry = nativeReads;
+    await waitFor(() => nativeReads > readsBeforeRetry);
 
     browser.permissions.onRemoved.emit();
     browser.permissions.onAdded.emit();
     const bindingB = await read("00000000-0000-4000-8000-000000000004");
     const commandB = {...commandA,operationID:"00000000-0000-4000-8000-000000000005",edits:{brightness:92}};
     popup.receive({type:"popupRequest",requestID:"00000000-0000-4000-8000-000000000006",action:"save",binding:bindingB,destination:"host",edits:{brightness:92},command:commandB});
-    await waitFor(() => popup.sent.some(message => message.requestID === "00000000-0000-4000-8000-000000000006"));
-    assert.equal(popup.sent.find(message => message.requestID === "00000000-0000-4000-8000-000000000006").status,"saved");
+    await waitFor(() => writes.length === 2 && finish.has(commandB.operationID));
     assert.equal(writes.length,2);
     assert.equal(writes[0].operationID,commandA.operationID);
 
-    finishA();
-    await waitFor(() => popup.sent.some(message => message.requestID === "00000000-0000-4000-8000-000000000003"));
-    assert.equal(popup.sent.find(message => message.requestID === "00000000-0000-4000-8000-000000000003").status,"saved");
+    finish.get(commandA.operationID)();
+    await waitFor(() => popup.sent.some(message => message.requestID === retryAID && message.status === "saved"));
+    const commandC = {...commandB,operationID:"00000000-0000-4000-8000-000000000012",edits:{brightness:93}};
+    const requestC = "00000000-0000-4000-8000-000000000013";
+    popup.receive({type:"popupRequest",requestID:requestC,action:"save",binding:bindingB,
+        destination:"host",edits:commandC.edits,command:commandC});
+    await waitFor(() => popup.sent.some(message => message.requestID === requestC));
+    assert.equal(popup.sent.find(message => message.requestID === requestC).status,"unavailable");
+    assert.equal(writes.length,2);
+    finish.get(commandB.operationID)();
+    await waitFor(() => popup.sent.some(message => message.requestID === "00000000-0000-4000-8000-000000000006" &&
+        message.status === "saved"));
+    const retryBID = "00000000-0000-4000-8000-000000000014";
+    popup.receive({type:"popupRequest",requestID:retryBID,action:"save",binding:bindingB,
+        destination:"host",edits:commandB.edits,command:commandB});
+    await waitFor(() => popup.sent.some(message => message.requestID === retryBID));
+    assert.equal(popup.sent.find(message => message.requestID === retryBID).status,"saved");
+    assert.equal(popup.sent.find(message => message.requestID === "00000000-0000-4000-8000-000000000006").status,"saved");
+    assert.equal(writes.filter(command => command.operationID === commandB.operationID).length,1);
     assert.equal(writes.filter(command => command.operationID === commandA.operationID).length,1);
+    popup.disconnect();
+});
+
+test("a failed save reply reports the current editor after a binding change", async () => {
+    const tab = {id:48,incognito:false,url:"https://example.test/",windowId:4,active:true};
+    let rejectWrite;
+    const {browser,connect} = popupBrowser(tab,async (_application,message) => ({
+        version:1,requestID:message.requestID,operation:"readCommittedAppearance",status:"success",
+        projection:preferenceProjection(),
+    }));
+    routeDocuments(browser,evaluate,async () => ({status:"valid",evidence:{validity:{kind:"nonExpiring"}}}),undefined,
+        () => new Promise((_resolve,reject) => { rejectWrite = reject; }));
+    const page = new PopupPort({id:"extension.test",tab,frameId:0,documentId:"doc-48",url:tab.url});
+    page.name = channel;
+    connect.emit(page);
+    const popup = new PopupPort({id:"extension.test",url:browser.runtime.getURL("Generated/popup.html")});
+    connect.emit(popup);
+    const read = async requestID => {
+        popup.receive({type:"popupRequest",requestID,action:"read"});
+        await waitFor(() => popup.sent.some(message => message.requestID === requestID));
+        return popup.sent.find(message => message.requestID === requestID).state;
+    };
+    const stateA = await read("00000000-0000-4000-8000-000000000015");
+    const command = {version:1,operationID:"00000000-0000-4000-8000-000000000016",
+        baseRevision:stateA.revision,target:{scope:{kind:"host",host:stateA.binding.host},expected:stateA.expectedHost},
+        action:"edit",edits:{brightness:91}};
+    const saveID = "00000000-0000-4000-8000-000000000017";
+    popup.receive({type:"popupRequest",requestID:saveID,action:"save",binding:stateA.binding,
+        destination:"host",edits:command.edits,command});
+    await waitFor(() => typeof rejectWrite === "function");
+    browser.permissions.onRemoved.emit();
+    browser.permissions.onAdded.emit();
+    const stateB = await read("00000000-0000-4000-8000-000000000018");
+    rejectWrite(new Error("write unavailable"));
+    await waitFor(() => popup.sent.some(message => message.requestID === saveID));
+    const reply = popup.sent.find(message => message.requestID === saveID);
+    assert.equal(reply.status,"unavailable");
+    assert.equal(reply.state?.binding.permissionGeneration,stateB.binding.permissionGeneration);
     popup.disconnect();
 });
 
@@ -1472,6 +1581,14 @@ test("popup hides stale editor and blocks new edits after an unavailable state r
     assert.equal(document.querySelector("#activation").disabled,true);
     assert.equal(button("Temporary On").disabled,true);
     assert.equal(button("Save to this host").disabled,true);
+    await waitFor(() => !!button("Retry reading current website") && !button("Retry reading current website").disabled);
+    const sentBeforeRetry = dom.popupPorts[0].sent.length;
+    button("Retry reading current website").click();
+    await waitFor(() => document.querySelector(".host").textContent === "example.test" && !brightness.disabled);
+    assert.equal(brightness.value,"91");
+    assert.equal(button("Retry reading current website"),undefined);
+    assert.equal(dom.popupPorts[0].sent.length,sentBeforeRetry + 1);
+    assert.equal(dom.popupPorts[0].sent.filter(message => message.action === "save").length,0);
     dom.window.close();
 });
 
