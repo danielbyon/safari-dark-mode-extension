@@ -141,8 +141,7 @@ export function routeDocuments(
             if (!current()) return;
             if (read.paused || read.revision < page.revision || !await bound()) throw new Error("ineligible");
             page.revision = read.revision;
-            const preview = page.preview?.baseRevision === read.revision ? page.preview : undefined;
-            if (page.preview && !preview) page.preview = undefined;
+            const preview = page.preview;
             const resolved = preview ? evaluate({
                 op:"render", source:"committed", url:top.url, saved:read.saved,
                 draft:{scope:preview.scope, edits:preview.edits},
@@ -322,7 +321,7 @@ export function routeDocuments(
             expectedDefault:typeof defaultRecord?.incarnation === "string" ? defaultRecord.incarnation : null,
             saveAvailable:typeof writePreference === "function",
             previewAvailable:!!attached && permission === "granted" && accessValid && read?.paused === false,
-            previewActive:!!attached?.preview && attached.preview.baseRevision === read?.revision,
+            previewActive:!!attached?.preview,
         };
     }
 
@@ -368,8 +367,8 @@ export function routeDocuments(
         const editor = crypto.randomUUID();
         const requests = new Set<string>();
         const seenRequestIDs = new Set<string>();
-        let pendingSave:{binding:PopupBinding;command:SaveCommand}|undefined;
-        const saveOperations = new Map<string,{command:SaveCommand;promise:Promise<SaveOutcome>}>();
+        let pendingSave:{binding:PopupBinding;command:SaveCommand;preview?:Page["preview"]}|undefined;
+        const saveOperations = new Map<string,{command:SaveCommand;promise:Promise<SaveOutcome>;preview?:Page["preview"]}>();
         let closed = false;
         function reply(requestID:string, status:PopupResponse["status"], state?:PopupState) {
             if (closed) return;
@@ -428,8 +427,8 @@ export function routeDocuments(
                             ? await temporary.set(state.binding.tab,state.binding.privateBrowsing,state.binding.host,value.active === true)
                             : await temporary.restore(state.binding.tab,state.binding.privateBrowsing);
                         if (closed) return;
-                        if (changed && page && page.top.url === state.binding.url) schedule(page);
                         const current = await activePopupState();
+                        if (changed && page && page.top.url === state.binding.url) schedule(page);
                         reply(value.requestID,changed && current && samePopupBinding(state.binding,current.binding) ? "ready" : "unavailable",current);
                         return;
                     }
@@ -495,11 +494,12 @@ export function routeDocuments(
                                 reply(value.requestID,"invalid",state);
                                 return;
                             }
-                            pendingSave = {binding:state.binding,command};
+                            pendingSave = {binding:state.binding,command,
+                                preview:page?.preview?.editor === editor ? page.preview : undefined};
                         }
                         if (!operation) {
                             const promise = commitDraft(command,writePreference);
-                            operation = {command,promise};
+                            operation = {command,promise,preview:pendingSave.preview};
                             saveOperations.set(command.operationID,operation);
                             void promise.then(outcome => {
                                 if (outcome.status !== "saved" && saveOperations.get(command.operationID) === operation)
@@ -516,6 +516,8 @@ export function routeDocuments(
                         }
                         if (pendingSave && samePopupEditor(pendingSave.binding,state.binding) &&
                             sameSaveCommand(pendingSave.command,command)) pendingSave = undefined;
+                        const previewAtAdmission = operation.preview;
+                        if (previewAtAdmission && page?.preview === previewAtAdmission) page.preview = undefined;
                         if (page && page.top.url === state.binding.url) schedule(page);
                         let current:PopupState|undefined;
                         try { current = await activePopupState(); } catch { current = undefined; }

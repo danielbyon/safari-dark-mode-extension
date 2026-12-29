@@ -60,6 +60,7 @@ function Popup() {
     const [state,setState] = useState<PopupState>();
     const currentState = useRef<PopupState>();
     const [editorConfirmed,setEditorConfirmed] = useState(false);
+    const editorConfirmationGeneration = useRef(0);
     const [draft,setDraft] = useState<DraftEdits>({});
     const [busy,setBusy] = useState(false);
     const [savePending,setSavePending] = useState(false);
@@ -73,6 +74,7 @@ function Popup() {
         if (inFlight.current && command.action !== "save") return;
         inFlight.current = true;
         const sequence = ++requestSequence.current;
+        const confirmationAtStart = editorConfirmationGeneration.current;
         setBusy(true);
         try {
             const response = await client.request(command);
@@ -96,12 +98,13 @@ function Popup() {
             if (response.state) {
                 currentState.current = response.state;
                 setState(response.state);
-                setEditorConfirmed(true);
+                if (confirmationAtStart === editorConfirmationGeneration.current) setEditorConfirmed(true);
             } else if (savedWithoutCurrentState) {
                 currentState.current = undefined;
                 setState(undefined);
                 setEditorConfirmed(false);
             } else if (response.status === "unavailable" || response.status === "unverified") {
+                editorConfirmationGeneration.current++;
                 setEditorConfirmed(false);
             }
             if (bindingChanged) {

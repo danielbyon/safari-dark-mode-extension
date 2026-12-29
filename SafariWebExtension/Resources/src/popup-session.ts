@@ -321,7 +321,7 @@ export function createTemporaryActivationStore(
             if (!usable || !profile) return undefined;
             const entry = entries.find(item => item.tab === tab && item.privateBrowsing === privateBrowsing);
             if (entry && entry.host !== host) {
-                void removeWithTombstone(item => item === entry);
+                void removeWithTombstone(item => item.tab === tab && item.privateBrowsing === privateBrowsing && item.host !== host);
                 return undefined;
             }
             return overrides.current(tabContext(profile, tab, privateBrowsing), host);
