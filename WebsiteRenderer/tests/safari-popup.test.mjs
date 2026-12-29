@@ -164,12 +164,13 @@ function actualPreferenceProjection(revision = 7, hostFields) {
     return {revision,paused:false,scopes,themes:[]};
 }
 
-async function popupDOM(connect, nextID) {
+async function popupDOM(connect, nextID, runtimeConnect = () => {}) {
     const html = await readFile(new URL("../../SafariWebExtension/Resources/Generated/popup.html",import.meta.url),"utf8");
     const bundle = await readFile(new URL("../../SafariWebExtension/Resources/Generated/popup.js",import.meta.url),"utf8");
     const dom = new JSDOM(html,{url:"safari-extension://extension.test/Generated/popup.html",runScripts:"outside-only",pretendToBeVisual:true});
     const clients = [];
     Object.defineProperty(dom.window,"browser",{value:{runtime:{connect:({name}) => {
+        runtimeConnect();
         const client = connectedPort(connect,name,{
             id:"extension.test",url:"safari-extension://extension.test/Generated/popup.html",
         });
@@ -1246,6 +1247,26 @@ test("save from another popup port cannot retire the preview owner", async () =>
     assert.equal(popupA.sent.find(message => message.requestID === saveID).state.previewActive,true);
     assert.equal(page.sent.filter(message => message.type === "decision").at(-1).preview,true);
     assert.equal(page.sent.filter(message => message.type === "decision").at(-1).resolved.appearance.brightness,84);
+    const refreshAID = "00000000-0000-4000-8000-000000000100";
+    const refreshBID = "00000000-0000-4000-8000-000000000101";
+    popupA.receive({type:"popupRequest",requestID:refreshAID,action:"read"});
+    popupB.receive({type:"popupRequest",requestID:refreshBID,action:"read"});
+    await waitFor(() => popupA.sent.some(message => message.requestID === refreshAID && message.status === "ready") &&
+        popupB.sent.some(message => message.requestID === refreshBID && message.status === "ready"));
+    const currentA = popupA.sent.find(message => message.requestID === refreshAID).state;
+    const currentB = popupB.sent.find(message => message.requestID === refreshBID).state;
+    const discardBID = "00000000-0000-4000-8000-000000000098";
+    popupA.receive({type:"popupRequest",requestID:discardBID,action:"discard",binding:currentA.binding});
+    await waitFor(() => popupA.sent.some(message => message.requestID === discardBID));
+    const discardB = popupA.sent.find(message => message.requestID === discardBID);
+    assert.equal(discardB.status,"ready");
+    assert.equal(discardB.state.previewActive,true);
+    assert.equal(page.sent.filter(message => message.type === "decision").at(-1).preview,true);
+    const discardOwnerID = "00000000-0000-4000-8000-000000000099";
+    popupB.receive({type:"popupRequest",requestID:discardOwnerID,action:"discard",binding:currentB.binding});
+    await waitFor(() => popupB.sent.some(message => message.requestID === discardOwnerID));
+    assert.equal(popupB.sent.find(message => message.requestID === discardOwnerID).state.previewActive,false);
+    await waitFor(() => page.sent.filter(message => message.type === "decision").at(-1)?.preview === false);
     popupA.disconnect();
     popupB.disconnect();
 });
@@ -1600,8 +1621,13 @@ test("popup can retry an unavailable initial read without enabling edits", async
     }));
     const originalQuery = browser.tabs.query.bind(browser.tabs);
     let failInitialRead = false;
+    let failedQueries = 0;
     browser.tabs.query = async query => {
-        if (failInitialRead) { failInitialRead = false; throw new Error("initial active tab read failed"); }
+        if (failInitialRead && query?.active && query?.currentWindow) {
+            failInitialRead = false;
+            failedQueries++;
+            throw new Error("initial active tab read failed");
+        }
         return originalQuery(query);
     };
     routeDocuments(browser,realEvaluate,async () => ({status:"valid",evidence:{validity:{kind:"nonExpiring"}}}));
@@ -1609,14 +1635,16 @@ test("popup can retry an unavailable initial read without enabling edits", async
     receiver.name = channel;
     connect.emit(receiver);
     await waitFor(() => receiver.sent.some(message => message.type === "decision"));
-    failInitialRead = true;
     let id = 0;
-    const dom = await popupDOM(connect,() => `00000000-0000-4000-8000-${String(++id).padStart(12,"0")}`);
+    const dom = await popupDOM(connect,() => `00000000-0000-4000-8000-${String(++id).padStart(12,"0")}`,() => {
+        failInitialRead = true;
+    });
     const document = dom.window.document;
     const button = label => [...document.querySelectorAll("button")].find(item => item.textContent.includes(label));
     try {
-        await waitFor(() => dom.popupPorts[0].peer.sent.some(message => message.type === "popupResponse" &&
+        await waitFor(() => dom.popupPorts[0]?.peer?.sent.some(message => message.type === "popupResponse" &&
             message.status === "unavailable" && message.state === undefined));
+        assert.equal(failedQueries,1);
         const firstRequest = dom.popupPorts[0].sent.find(message => message.action === "read");
         assert.ok(firstRequest);
         assert.equal(dom.popupPorts[0].sent.filter(message => message.action === "save").length,0);
@@ -1638,6 +1666,37 @@ test("popup can retry an unavailable initial read without enabling edits", async
         assert.equal(button("Retry reading current website"),undefined);
         assert.equal(document.querySelector("#brightness").disabled,false);
         assert.equal(dom.popupPorts[0].sent.filter(message => message.action === "save").length,0);
+    } finally {
+        dom.window.close();
+    }
+});
+
+test("popup reconnects only after explicit retry when its initial connection throws", async () => {
+    const tab = {id:50,incognito:false,url:"https://example.test/",windowId:4,active:true};
+    const {browser,connect} = popupBrowser(tab,async (_application,message) => ({
+        version:1,requestID:message.requestID,operation:"readCommittedAppearance",status:"success",
+        projection:actualPreferenceProjection(7,{useMyTheme:true}),
+    }));
+    routeDocuments(browser,realEvaluate,async () => ({status:"valid",evidence:{validity:{kind:"nonExpiring"}}}));
+    const receiver = new PopupPort({id:"extension.test",tab,frameId:0,documentId:"doc-50",url:tab.url});
+    receiver.name = channel;
+    connect.emit(receiver);
+    let id = 0;
+    let attempts = 0;
+    const dom = await popupDOM(connect,() => `00000000-0000-4000-8000-${String(++id).padStart(12,"0")}`,() => {
+        attempts++;
+        if (attempts === 1) throw new Error("temporary popup connection failure");
+    });
+    const button = label => [...dom.window.document.querySelectorAll("button")].find(item => item.textContent.includes(label));
+    try {
+        await waitFor(() => dom.window.document.querySelector(".message")?.textContent.includes("connection is unavailable"));
+        await waitFor(() => !!button("Retry reading current website") && !button("Retry reading current website").disabled);
+        assert.equal(attempts,1);
+        assert.equal(dom.window.document.querySelector(".host").textContent,"No confirmed website");
+        button("Retry reading current website").click();
+        await waitFor(() => dom.window.document.querySelector(".host").textContent === "example.test");
+        assert.equal(attempts,2);
+        assert.equal(dom.popupPorts.length,1);
     } finally {
         dom.window.close();
     }
@@ -1819,6 +1878,72 @@ test("verified mounted save stays saved when the post-commit editor read fails",
     assert.equal(save.disabled,true);
     assert.match(document.querySelector(".message").textContent,/Save completed/);
     popup.window.close();
+});
+
+test("late saved receipt settles its operation without replacing a newer confirmed read", async () => {
+    const tab = {id:51,incognito:false,url:"https://example.test/",windowId:4,active:true};
+    const {browser,connect} = popupBrowser(tab,async (_application,message) => ({
+        version:1,requestID:message.requestID,operation:"readCommittedAppearance",status:"success",
+        projection:actualPreferenceProjection(7,{useMyTheme:true}),
+    }));
+    const originalQuery = browser.tabs.query.bind(browser.tabs);
+    let failNextQuery = false;
+    let holdNextQuery = false;
+    let releaseHeldQuery;
+    browser.tabs.query = async query => {
+        if (failNextQuery) { failNextQuery = false; throw new Error("retry editor read unavailable"); }
+        if (holdNextQuery) {
+            holdNextQuery = false;
+            return new Promise((resolve,reject) => { releaseHeldQuery = () => reject(new Error("late editor read unavailable")); });
+        }
+        return originalQuery(query);
+    };
+    let finishWrite;
+    let writes = 0;
+    const write = command => {
+        writes++;
+        return new Promise(resolve => { finishWrite = () => resolve({
+            version:command.version,operationID:command.operationID,revision:command.baseRevision + 1,
+            scope:command.target.scope,incarnation:"00000000-0000-4000-8000-000000000003",
+            fields:{useMyTheme:true,...command.edits},
+        }); });
+    };
+    routeDocuments(browser,realEvaluate,async () => ({status:"valid",evidence:{validity:{kind:"nonExpiring"}}}),undefined,write);
+    const receiver = new PopupPort({id:"extension.test",tab,frameId:0,documentId:"doc-51",url:tab.url});
+    receiver.name = channel;
+    connect.emit(receiver);
+    let id = 0;
+    const popup = await popupDOM(connect,() => `00000000-0000-4000-8000-${String(++id).padStart(12,"0")}`);
+    const document = popup.window.document;
+    const button = label => [...document.querySelectorAll("button")].find(item => item.textContent.includes(label));
+    try {
+        await waitFor(() => document.querySelector(".host")?.textContent === "example.test");
+        const brightness = document.querySelector("#brightness");
+        brightness.value = "91";
+        brightness.dispatchEvent(new popup.window.Event("input",{bubbles:true}));
+        await waitFor(() => button("Save to this host")?.disabled === false);
+        button("Save to this host").click();
+        await waitFor(() => writes === 1 && !!finishWrite);
+        await waitFor(() => button("Retry save to this host")?.disabled === false);
+        holdNextQuery = true;
+        failNextQuery = true;
+        button("Retry save to this host").click();
+        finishWrite();
+        await waitFor(() => !!releaseHeldQuery);
+        await waitFor(() => document.querySelector(".message")?.textContent.includes("unresolved"));
+        assert.equal(document.querySelector(".host").textContent,"No confirmed website");
+        button("Retry reading current website").click();
+        await waitFor(() => document.querySelector(".host").textContent === "example.test");
+        releaseHeldQuery();
+        await waitFor(() => document.querySelector(".message")?.textContent.includes("receipt matched every edited field"));
+        assert.equal(document.querySelector(".host").textContent,"example.test");
+        assert.equal(brightness.disabled,false);
+        assert.equal(button("Retry save to this host"),undefined);
+        assert.equal(writes,1);
+    } finally {
+        releaseHeldQuery?.();
+        popup.window.close();
+    }
 });
 
 test("mounted popup rejects activation in default scope but allows appearance saves", async () => {

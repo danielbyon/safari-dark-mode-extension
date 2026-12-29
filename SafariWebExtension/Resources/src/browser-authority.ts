@@ -453,7 +453,7 @@ export function routeDocuments(
                             page.preview = undefined;
                             schedule(page);
                         }
-                        reply(value.requestID,"ready",{...state,previewActive:false});
+                        reply(value.requestID,"ready",{...state,previewActive:!!page?.preview});
                         return;
                     }
                     if (value.action === "save") {

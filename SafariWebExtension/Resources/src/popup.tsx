@@ -52,7 +52,7 @@ function responseText(action:PopupCommand["action"], status:string): string {
 
 /** Renders page status and keeps each draft and pending save tied to one receiver. */
 function Popup() {
-    const [client] = useState(connectPopup);
+    const client = useRef<ReturnType<typeof connectPopup>>(undefined);
     const mounted = useRef(true);
     const inFlight = useRef(false);
     const requestSequence = useRef(0);
@@ -67,7 +67,9 @@ function Popup() {
     const [message,setMessage] = useState("Loading the current website…");
 
     async function run(command:PopupCommand) {
-        if (!client) {
+        if (!client.current) client.current = connectPopup();
+        const activeClient = client.current;
+        if (!activeClient) {
             setMessage("The popup connection is unavailable.");
             return;
         }
@@ -77,7 +79,7 @@ function Popup() {
         const confirmationAtStart = editorConfirmationGeneration.current;
         setBusy(true);
         try {
-            const response = await client.request(command);
+            const response = await activeClient.request(command);
             if (!mounted.current) return;
             const staleVerifiedSave = sequence !== requestSequence.current &&
                 command.action === "save" && response.status === "saved";
@@ -87,6 +89,13 @@ function Popup() {
             const resolvesCurrentOperation = staleReceiptMatchesEditor && !!pendingSave.current &&
                 samePopupEditor(pendingSave.current.editor,latestState.binding) &&
                 pendingSave.current.command.operationID === command.command.operationID;
+            if (resolvesCurrentOperation) {
+                pendingSave.current = undefined;
+                setSavePending(false);
+                setDraft({});
+                setMessage("Save completed. The receipt matched every edited field.");
+                return;
+            }
             if (sequence !== requestSequence.current && !resolvesCurrentOperation) {
                 if (staleVerifiedSave && latestState && !staleReceiptMatchesEditor)
                     setMessage("Save completed for the previous editor. The current editor and its draft are unchanged.");
@@ -130,6 +139,8 @@ function Popup() {
                     ? "Save completed, but the current website could not be confirmed."
                 : command.action === "save" && (response.status === "unavailable" || response.status === "unverified")
                     ? "The save receipt is unresolved. Retry the same operation to reconcile it."
+                    : command.action === "discard" && response.state?.previewActive
+                        ? "Local draft cleared. A preview from another popup remains active."
                     : responseText(command.action,response.status));
         } finally {
             if (sequence === requestSequence.current) {
@@ -144,9 +155,9 @@ function Popup() {
         void run({action:"read"});
         return () => {
             mounted.current = false;
-            client?.close();
+            client.current?.close();
         };
-    },[client]);
+    },[]);
 
     const activation = draft.activation ?? state?.savedActivation ?? "follow-system";
     const brightness = typeof draft.brightness === "number" ? draft.brightness : state?.brightness ?? 100;
