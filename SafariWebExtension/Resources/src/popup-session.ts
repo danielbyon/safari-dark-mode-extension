@@ -140,8 +140,8 @@ export function createTemporaryActivationStore(
     }
 
     async function clearPersistedSession() {
-        try { await storage?.remove(storageKey); } catch { /* A failed storage area stays unavailable. */ }
         unavailable();
+        try { await storage?.remove(storageKey); } catch { /* A failed storage area stays unavailable. */ }
     }
 
     async function initialize() {
@@ -317,10 +317,13 @@ export function createTemporaryActivationStore(
         get sessionID() { return usable ? profile : undefined; },
         available:() => usable,
         read(tab, privateBrowsing, host) {
-            if (fenced.has(identityKey({tab,privateBrowsing}))) return undefined;
+            const key = identityKey({tab,privateBrowsing});
+            if (fenced.has(key)) return undefined;
             if (!usable || !profile) return undefined;
             const entry = entries.find(item => item.tab === tab && item.privateBrowsing === privateBrowsing);
-            if (entry && entry.host !== host) {
+            const pendingHostMismatch = [...(pendingSets.get(key)?.values() ?? [])]
+                .some(pendingHost => pendingHost !== undefined && pendingHost !== host);
+            if ((entry && entry.host !== host) || pendingHostMismatch) {
                 void removeWithTombstone(item => item.tab === tab && item.privateBrowsing === privateBrowsing && item.host !== host);
                 return undefined;
             }

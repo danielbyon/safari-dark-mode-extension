@@ -239,6 +239,25 @@ test("temporary activation fails closed when session storage cannot be read", as
     assert.equal(await store.set(1,false,"example.test",true),false);
 });
 
+test("temporary activation becomes unavailable before a failed storage removal finishes", async () => {
+    const storage = memoryStorage();
+    const store = createTemporaryActivationStore(storage,{query:async () => []},() => sessionID);
+    await store.ready;
+    let releaseRemove;
+    storage.failOnNextSet();
+    storage.remove = async () => new Promise(resolve => { releaseRemove = resolve; });
+    try {
+        const failedSet = store.set(26,false,"example.test",true);
+        await waitFor(() => typeof releaseRemove === "function");
+        assert.equal(store.available(),false);
+        assert.equal(store.read(26,false,"example.test"),undefined);
+        releaseRemove();
+        assert.equal(await failedSet,false);
+    } finally {
+        releaseRemove?.();
+    }
+});
+
 test("startup navigation observed during storage read fences an A to B to A override", async () => {
     const initial = {version:2,sessionID:sessionID,overrides:[{tab:29,privateBrowsing:false,host:"example.test",active:true}],invalidated:[]};
     let releaseRead;
@@ -393,6 +412,42 @@ test("host mismatch removal follows an entry replaced by a pending temporary wri
         assert.equal(store.read(90,false,"a.example.test"),undefined);
     } finally {
         releaseReplacement?.();
+    }
+});
+
+test("host change observed during a pending first write fences a return to its old host", async () => {
+    const storage = memoryStorage();
+    const store = createTemporaryActivationStore(storage,{query:async () => []},() => sessionID);
+    await store.ready;
+    const baseSet = storage.set.bind(storage);
+    let releaseFirstSet;
+    let releaseTombstone;
+    let tombstoneStarted;
+    const tombstoneReady = new Promise(resolve => { tombstoneStarted = resolve; });
+    storage.set = async next => {
+        const state = next["temporary-activation-v1"];
+        if (state?.invalidated.length && !releaseTombstone) {
+            tombstoneStarted();
+            await new Promise(resolve => { releaseTombstone = resolve; });
+        } else if (state?.overrides.some(item => item.tab === 95) && !releaseFirstSet) {
+            await new Promise(resolve => { releaseFirstSet = resolve; });
+        }
+        return baseSet(next);
+    };
+    try {
+        const firstWrite = store.set(95,false,"a.example.test",true);
+        await waitFor(() => typeof releaseFirstSet === "function");
+        assert.equal(store.read(95,false,"b.example.test"),undefined);
+        releaseFirstSet();
+        await tombstoneReady;
+        assert.equal(store.read(95,false,"a.example.test"),undefined);
+        releaseTombstone();
+        assert.equal(await firstWrite,true);
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(store.read(95,false,"a.example.test"),undefined);
+    } finally {
+        releaseFirstSet?.();
+        releaseTombstone?.();
     }
 });
 
@@ -971,9 +1026,8 @@ test("revision-only refresh keeps preview edits and rebases them on saved settin
     popup.receive({type:"popupRequest",requestID:secondID,action:"preview",binding:popup.sent[0].state.binding,edits:{brightness:91}});
     await waitFor(() => page.sent.some(message => message.type === "decision" && message.preview === true));
     revision = 8;
-    const previous = page.sent.length;
-    browser.tabs.onUpdated.emit(tab.id,{status:"complete"});
-    await waitFor(() => page.sent.length > previous);
+    page.receive({type:"refresh"});
+    await waitFor(() => page.sent.some(message => message.type === "decision" && message.resolved.revision === 8));
     const latest = page.sent.filter(message => message.type === "decision").at(-1);
     assert.equal(latest.preview,true);
     assert.equal(latest.resolved.appearance.brightness,91);
@@ -1419,6 +1473,57 @@ test("popup hides stale editor and blocks new edits after an unavailable state r
     assert.equal(button("Temporary On").disabled,true);
     assert.equal(button("Save to this host").disabled,true);
     dom.window.close();
+});
+
+test("popup can retry an unavailable initial read without enabling edits", async () => {
+    const tab = {id:47,incognito:false,url:"https://example.test/",windowId:4,active:true};
+    const {browser,connect} = popupBrowser(tab,async (_application,message) => ({
+        version:1,requestID:message.requestID,operation:"readCommittedAppearance",status:"success",
+        projection:actualPreferenceProjection(7,{useMyTheme:true}),
+    }));
+    const originalQuery = browser.tabs.query.bind(browser.tabs);
+    let failInitialRead = false;
+    browser.tabs.query = async query => {
+        if (failInitialRead) { failInitialRead = false; throw new Error("initial active tab read failed"); }
+        return originalQuery(query);
+    };
+    routeDocuments(browser,realEvaluate,async () => ({status:"valid",evidence:{validity:{kind:"nonExpiring"}}}));
+    const receiver = new PopupPort({id:"extension.test",tab,frameId:0,documentId:"doc-47",url:tab.url});
+    receiver.name = channel;
+    connect.emit(receiver);
+    await waitFor(() => receiver.sent.some(message => message.type === "decision"));
+    failInitialRead = true;
+    let id = 0;
+    const dom = await popupDOM(connect,() => `00000000-0000-4000-8000-${String(++id).padStart(12,"0")}`);
+    const document = dom.window.document;
+    const button = label => [...document.querySelectorAll("button")].find(item => item.textContent.includes(label));
+    try {
+        await waitFor(() => dom.popupPorts[0].peer.sent.some(message => message.type === "popupResponse" &&
+            message.status === "unavailable" && message.state === undefined));
+        const firstRequest = dom.popupPorts[0].sent.find(message => message.action === "read");
+        assert.ok(firstRequest);
+        assert.equal(dom.popupPorts[0].sent.filter(message => message.action === "save").length,0);
+        await waitFor(() => !!button("Retry reading current website") && !button("Retry reading current website").disabled);
+        assert.equal(document.querySelector(".host").textContent,"No confirmed website");
+        assert.equal(button("Temporary On").disabled,true);
+        assert.equal(button("Restore").disabled,true);
+        assert.equal(button("Preview").disabled,true);
+        assert.equal(button("Save to this host").disabled,true);
+        button("Retry reading current website").click();
+        await waitFor(() => dom.popupPorts[0].peer.sent.some(message => message.type === "popupResponse" &&
+            message.requestID !== firstRequest.requestID && message.status === "ready"));
+        const retryRequest = dom.popupPorts[0].sent.filter(message => message.action === "read")
+            .find(message => message.requestID !== firstRequest.requestID);
+        assert.ok(retryRequest);
+        const retryResponse = dom.popupPorts[0].peer.sent.find(message => message.requestID === retryRequest.requestID);
+        assert.equal(retryResponse.status,"ready",JSON.stringify(retryResponse));
+        await waitFor(() => document.querySelector(".host").textContent === "example.test");
+        assert.equal(button("Retry reading current website"),undefined);
+        assert.equal(document.querySelector("#brightness").disabled,false);
+        assert.equal(dom.popupPorts[0].sent.filter(message => message.action === "save").length,0);
+    } finally {
+        dom.window.close();
+    }
 });
 
 test("packaged popup preview, discard, and save reach the real document receiver", async () => {
