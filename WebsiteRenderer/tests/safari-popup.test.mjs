@@ -6,11 +6,32 @@ import test from "node:test";
 import {commitDraft, createPopupClient, createTemporaryActivationStore, popupChannel, samePopupBinding, samePopupEditor, verifyCommittedReceipt} from "../../SafariWebExtension/Resources/src/popup-session.ts";
 import {channel, routeDocuments} from "../../SafariWebExtension/Resources/src/browser-authority.ts";
 import {installContent} from "../../SafariWebExtension/Resources/src/content.ts";
+import {createPauseEverywhereReader, readPauseEverywhereValue} from "../../SafariWebExtension/Resources/src/native-messages.ts";
 import {evaluate as realEvaluate} from "../../Experiments/PreferenceContracts/Web/src/resolver.ts";
 
 const sessionID = "00000000-0000-4000-8000-000000000001";
 const secondID = "00000000-0000-4000-8000-000000000002";
 const clone = value => JSON.parse(JSON.stringify(value));
+
+test("production pause adapter distinguishes absent value from failed native reads", async () => {
+    const absentRuntime = {
+        id:"extension.test",
+        async sendNativeMessage(_application,message) {
+            return {version:1,requestID:message.requestID,status:"success",snapshot:{
+                version:1,revision:0,scope:{kind:"device"},incarnation:"device",fields:{},
+            }};
+        },
+    };
+    const absentReader = createPauseEverywhereReader(absentRuntime,() => sessionID);
+    assert.equal(await readPauseEverywhereValue(absentReader),false);
+
+    const failedRuntime = {id:"extension.test",async sendNativeMessage() {
+        return {version:1,requestID:sessionID,status:"failure",error:"unavailable"};
+    }};
+    assert.equal(await readPauseEverywhereValue(createPauseEverywhereReader(failedRuntime,() => sessionID)),null);
+    const throwingRuntime = {id:"extension.test",async sendNativeMessage() { throw new Error("native unavailable"); }};
+    assert.equal(await readPauseEverywhereValue(createPauseEverywhereReader(throwingRuntime,() => sessionID)),null);
+});
 
 function eventSource() {
     const listeners = new Set();
@@ -939,6 +960,49 @@ test("B activation retires A preview while its tab lookup is unresolved", async 
     popup.disconnect();
 });
 
+test("activation in another window does not invalidate the still-focused A preview", async () => {
+    const tabA = {id:86,incognito:false,url:"https://a.example.test/",windowId:4,active:true};
+    const tabB = {id:87,incognito:false,url:"https://b.example.test/",windowId:5,active:true};
+    let holdARead = false;
+    let markAReadStarted;
+    let releaseARead;
+    const aReadStarted = new Promise(resolve => { markAReadStarted = resolve; });
+    const {browser,connect} = popupBrowser(tabA,async (_application,message) => ({
+        version:1,requestID:message.requestID,operation:"readCommittedAppearance",status:"success",
+        projection:preferenceProjection("a.example.test"),
+    }));
+    browser.tabs.query = async () => [{...tabA,active:true}];
+    browser.tabs.get = async id => {
+        if (id === tabA.id && holdARead) return new Promise(resolve => {
+            holdARead = false;
+            markAReadStarted();
+            releaseARead = () => resolve({...tabA,active:true});
+        });
+        return id === tabA.id ? {...tabA,active:true} : {...tabB,active:false};
+    };
+    routeDocuments(browser,evaluate,async () => ({status:"valid",evidence:{validity:{kind:"nonExpiring"}}}));
+    const pageA = new PopupPort({id:"extension.test",tab:tabA,frameId:0,documentId:"doc-a-86",url:tabA.url});
+    pageA.name = channel;
+    connect.emit(pageA);
+    await waitFor(() => pageA.sent.some(message => message.type === "decision"));
+    const popup = new PopupPort({id:"extension.test",url:browser.runtime.getURL("Generated/popup.html")});
+    connect.emit(popup);
+    popup.receive({type:"popupRequest",requestID:sessionID,action:"read"});
+    await waitFor(() => popup.sent.length > 0);
+    popup.receive({type:"popupRequest",requestID:secondID,action:"preview",binding:popup.sent[0].state.binding,edits:{brightness:91}});
+    await waitFor(() => pageA.sent.some(message => message.type === "decision" && message.preview === true));
+    const clearedBefore = pageA.sent.filter(message => message.type === "decision" && message.preview === false).length;
+    holdARead = true;
+    popup.receive({type:"popupRequest",requestID:"00000000-0000-4000-8000-000000000003",action:"read"});
+    await aReadStarted;
+    browser.tabs.onActivated.emit({tabId:tabB.id,windowId:tabB.windowId});
+    releaseARead();
+    await waitFor(() => popup.sent.some(message =>
+        message.requestID === "00000000-0000-4000-8000-000000000003" && message.status === "ready"));
+    assert.equal(pageA.sent.filter(message => message.type === "decision" && message.preview === false).length,clearedBefore);
+    popup.disconnect();
+});
+
 test("packaged popup reads device pause state on an internal Safari page", async () => {
     const tab = {id:31,incognito:false,url:"safari-web-extension://extension.test/Generated/popup.html",windowId:4,active:true};
     const {browser,connect} = popupBrowser(tab,async () => { throw new Error("site snapshot is not available"); });
@@ -954,6 +1018,76 @@ test("packaged popup reads device pause state on an internal Safari page", async
     assert.match(pause.textContent,/Pause Everywhere: On/);
     assert.equal(pause.disabled,true);
     assert.equal(dom.window.document.querySelector(".host").textContent,"No confirmed website");
+    dom.window.close();
+});
+
+test("packaged popup treats an absent pause value as off after a successful read", async () => {
+    const tab = {id:44,incognito:false,url:"safari-web-extension://extension.test/Generated/popup.html",windowId:4,active:true};
+    const {browser,connect} = popupBrowser(tab,async () => { throw new Error("site snapshot is not available"); });
+    const nativeRuntime = {id:"extension.test",async sendNativeMessage(_application,message) {
+        return {version:1,requestID:message.requestID,status:"success",snapshot:{
+            version:1,revision:0,scope:{kind:"device"},incarnation:"device",fields:{},
+        }};
+    }};
+    const pauseValue = () => readPauseEverywhereValue(createPauseEverywhereReader(nativeRuntime,() => sessionID));
+    routeDocuments(browser,evaluate,async () => ({status:"unknown"}),undefined,undefined,pauseValue);
+    let id = 0;
+    const dom = await popupDOM(connect,() => `00000000-0000-4000-8000-${String(++id).padStart(12,"0")}`);
+    await waitFor(() => dom.window.document.querySelector(".pause")?.textContent.includes("Off"));
+    assert.match(dom.window.document.querySelector(".pause").textContent,/Pause Everywhere: Off/);
+    assert.equal(dom.window.document.querySelector(".pause").disabled,true);
+    dom.window.close();
+});
+
+test("packaged popup keeps pause unknown when its native read fails", async () => {
+    const tab = {id:45,incognito:false,url:"safari-web-extension://extension.test/Generated/popup.html",windowId:4,active:true};
+    const {browser,connect} = popupBrowser(tab,async () => { throw new Error("site snapshot is not available"); });
+    const nativeRuntime = {id:"extension.test",async sendNativeMessage() {
+        return {version:1,requestID:sessionID,status:"failure",error:"unavailable"};
+    }};
+    const pauseValue = () => readPauseEverywhereValue(createPauseEverywhereReader(nativeRuntime,() => sessionID));
+    routeDocuments(browser,evaluate,async () => ({status:"unknown"}),undefined,undefined,pauseValue);
+    let id = 0;
+    const dom = await popupDOM(connect,() => `00000000-0000-4000-8000-${String(++id).padStart(12,"0")}`);
+    await waitFor(() => dom.popupPorts[0]?.peer?.sent.some(message => message.status === "ready"));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.match(dom.window.document.querySelector(".pause").textContent,/Pause Everywhere: Unknown/);
+    dom.window.close();
+});
+
+test("popup hides stale editor and blocks new edits after an unavailable state read", async () => {
+    const tab = {id:46,incognito:false,url:"https://example.test/",windowId:4,active:true};
+    const {browser,connect} = popupBrowser(tab,async (_application,message) => ({
+        version:1,requestID:message.requestID,operation:"readCommittedAppearance",status:"success",
+        projection:actualPreferenceProjection(7,{useMyTheme:true}),
+    }));
+    const originalQuery = browser.tabs.query.bind(browser.tabs);
+    let failNextQuery = false;
+    browser.tabs.query = async query => {
+        if (failNextQuery) { failNextQuery = false; throw new Error("transient active tab failure"); }
+        return originalQuery(query);
+    };
+    routeDocuments(browser,realEvaluate,async () => ({status:"valid",evidence:{validity:{kind:"nonExpiring"}}}));
+    const receiver = new PopupPort({id:"extension.test",tab,frameId:0,documentId:"doc-46",url:tab.url});
+    receiver.name = channel;
+    connect.emit(receiver);
+    let id = 0;
+    const dom = await popupDOM(connect,() => `00000000-0000-4000-8000-${String(++id).padStart(12,"0")}`);
+    const document = dom.window.document;
+    await waitFor(() => document.querySelector(".host")?.textContent === "example.test");
+    const brightness = document.querySelector("#brightness");
+    brightness.value = "91";
+    brightness.dispatchEvent(new dom.window.Event("input",{bubbles:true}));
+    const button = label => [...document.querySelectorAll("button")].find(item => item.textContent.includes(label));
+    await waitFor(() => button("Discard")?.disabled === false);
+    failNextQuery = true;
+    button("Discard").click();
+    await waitFor(() => document.querySelector(".host")?.textContent === "No confirmed website");
+    assert.equal(brightness.value,"91");
+    assert.equal(brightness.disabled,true);
+    assert.equal(document.querySelector("#activation").disabled,true);
+    assert.equal(button("Temporary On").disabled,true);
+    assert.equal(button("Save to this host").disabled,true);
     dom.window.close();
 });
 
@@ -1321,7 +1455,7 @@ test("same-editor verified receipt resolves a newer retry that could not reread 
     failNextQuery = true;
     button("Retry save to this host").click();
     await waitFor(() => document.querySelector(".message").textContent.includes("unresolved"));
-    assert.equal(document.querySelector(".host").textContent,"example.test");
+    assert.equal(document.querySelector(".host").textContent,"No confirmed website");
     assert.equal(button("Retry save to this host").disabled,false);
     releaseWrite();
     await waitFor(() => !document.querySelector(".message").textContent.includes("unresolved"));

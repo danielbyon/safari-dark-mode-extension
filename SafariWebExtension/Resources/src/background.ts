@@ -1,6 +1,6 @@
 import {routeDocuments, type Browser} from "./browser-authority.ts";
 import type {Evaluate} from "./committed-appearance.ts";
-import {dispatch} from "./native-messages.ts";
+import {dispatch, readPauseEverywhereValue} from "./native-messages.ts";
 import { createPauseEverywhereReader, type NativeMessagingRuntime } from "./native-messages.js";
 import {createTemporaryActivationStore} from "./popup-session.ts";
 
@@ -28,12 +28,5 @@ if (browser?.runtime.onConnect && browser.permissions && browser.tabs && host.Pr
         const reply = await dispatch({version:1, requestID:crypto.randomUUID(), operation:"access"},
             message => browser.runtime.sendNativeMessage(browser.runtime.id, message));
         return {status:reply.error === "access-inactive" ? "inactive" : "unknown"};
-    }, temporary, undefined, async () => {
-        // Device pause status is useful on Safari's internal pages, where no site receiver can attach.
-        const reply = pauseReader ? await pauseReader() : undefined;
-        const snapshot = reply?.status === "success" && reply.snapshot !== null &&
-            typeof reply.snapshot === "object" ? reply.snapshot as {fields?:Record<string,unknown>} : undefined;
-        const paused = snapshot?.fields?.paused;
-        return typeof paused === "boolean" ? paused : null;
-    });
+    }, temporary, undefined, () => readPauseEverywhereValue(pauseReader));
 }

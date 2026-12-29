@@ -204,3 +204,19 @@ export function createPauseEverywhereReader(
     return reply;
   };
 }
+
+/** Converts a validated device pause read into its display value. */
+export async function readPauseEverywhereValue(
+  reader: (() => Promise<Reply>) | undefined,
+): Promise<boolean|null> {
+  if (!reader) return null;
+  try {
+    const reply = await reader();
+    if (reply.status !== "success") return null;
+    const snapshot = reply.snapshot as {fields?:Record<string,unknown>} | undefined;
+    const paused = snapshot?.fields?.paused;
+    return typeof paused === "boolean" ? paused : false;
+  } catch {
+    return null;
+  }
+}

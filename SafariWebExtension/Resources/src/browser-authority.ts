@@ -93,6 +93,7 @@ export function routeDocuments(
     let navigation = 0;
     let permissionGeneration = 0;
     let selectionGeneration = 0;
+    let selectedWindowId:number|undefined;
     const tabLifecycles = new Map<number,number>();
     const advanceTabLifecycle = (tab:number) => tabLifecycles.set(tab,(tabLifecycles.get(tab) ?? 0) + 1);
     const granted = async (address:string) => website(address) &&
@@ -261,6 +262,7 @@ export function routeDocuments(
 
         let currentTab:Tab | undefined;
         try { currentTab = await stillSelected(); } catch { return; }
+        if (currentTab && generationsCurrent()) selectedWindowId = selectedWindow;
         if (!currentTab || !website(currentTab.url) || !generationsCurrent() || pages.get(tab) !== pageAtStart ||
             (pageAtStart && pageAtStart.generation !== pageGenerationAtStart)) return;
         if (topAtStart && (pageAtStart?.top !== topAtStart.frame || pageAtStart.top.url !== topAtStart.url ||
@@ -630,7 +632,7 @@ export function routeDocuments(
     });
     // Ignore delayed tab lookups when a later permission, selection, or tab event supersedes this activation.
     browser.tabs.onActivated.addListener(({tabId,windowId}) => {
-        selectionGeneration++;
+        if (selectedWindowId === undefined || selectedWindowId === windowId) selectionGeneration++;
         advanceTabLifecycle(tabId);
         const selected = pages.get(tabId);
         for (const page of pages.values()) {
@@ -645,6 +647,7 @@ export function routeDocuments(
     });
     browser.windows?.onFocusChanged.addListener(id => {
         selectionGeneration++;
+        selectedWindowId = id >= 0 ? id : undefined;
         if (id >= 0) for (const page of pages.values()) {
             if (page.windowId !== id && page.preview) {
                 page.preview = undefined;

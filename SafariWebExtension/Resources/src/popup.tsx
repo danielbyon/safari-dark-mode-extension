@@ -59,6 +59,7 @@ function Popup() {
     const pendingSave = useRef<{editor:PopupBinding;command:SaveCommand}|undefined>(undefined);
     const [state,setState] = useState<PopupState>();
     const currentState = useRef<PopupState>();
+    const [editorConfirmed,setEditorConfirmed] = useState(false);
     const [draft,setDraft] = useState<DraftEdits>({});
     const [busy,setBusy] = useState(false);
     const [savePending,setSavePending] = useState(false);
@@ -92,8 +93,17 @@ function Popup() {
             const bindingChanged = !!state && !!response.state &&
                 !samePopupEditor(state.binding,response.state.binding);
             const savedWithoutCurrentState = command.action === "save" && response.status === "saved" && !response.state;
-            if (response.state) { currentState.current = response.state; setState(response.state); }
-            else if (savedWithoutCurrentState) { currentState.current = undefined; setState(undefined); }
+            if (response.state) {
+                currentState.current = response.state;
+                setState(response.state);
+                setEditorConfirmed(true);
+            } else if (savedWithoutCurrentState) {
+                currentState.current = undefined;
+                setState(undefined);
+                setEditorConfirmed(false);
+            } else if (response.status === "unavailable" || response.status === "unverified") {
+                setEditorConfirmed(false);
+            }
             if (bindingChanged) {
                 pendingSave.current = undefined;
                 setSavePending(false);
@@ -142,17 +152,17 @@ function Popup() {
     const hasReceiver = !!state?.binding.receiver;
     const pendingForState = !!pendingSave.current && !!state &&
         samePopupEditor(pendingSave.current.editor,state.binding);
-    const canToggle = !!state && state.storageAvailable && state.permission === "granted" && hasReceiver;
+    const canToggle = editorConfirmed && !!state && state.storageAvailable && state.permission === "granted" && hasReceiver;
     const previewableDraft = hasDraft && Object.keys(draft).every(key => key === "brightness");
-    const canPreview = !!state && state.previewAvailable && previewableDraft && !busy && !savePending;
+    const canPreview = editorConfirmed && !!state && state.previewAvailable && previewableDraft && !busy && !savePending;
     const canSave = !!state && state.saveAvailable && hasReceiver &&
-        (pendingForState || (state.revision !== null && !pendingSave.current && hasDraft)) && (!busy || pendingForState);
+        (pendingForState || (editorConfirmed && state.revision !== null && !pendingSave.current && hasDraft)) && (!busy || pendingForState);
     const retryingGlobalActivation = pendingForState && pendingSave.current?.command.target.scope.kind === "global" &&
         Object.hasOwn(pendingSave.current.command.edits,"activation");
     const canSaveDefault = canSave && (!Object.hasOwn(draft,"activation") || retryingGlobalActivation);
 
     function save(destination:"host"|"default") {
-        if (!state) return;
+        if (!state || (!editorConfirmed && !pendingSave.current)) return;
         const existing = pendingSave.current;
         if (destination === "default" && Object.hasOwn(draft,"activation") &&
             !(existing && existing.command.target.scope.kind === "global" && samePopupEditor(existing.editor,state.binding) &&
@@ -189,7 +199,7 @@ function Popup() {
     return <div class="popup">
         <header>
             <h1>Dark Mode for Safari</h1>
-            <p class="host">{state?.binding.host ?? "No confirmed website"}</p>
+            <p class="host">{editorConfirmed ? state?.binding.host ?? "No confirmed website" : "No confirmed website"}</p>
         </header>
         <p class="message" role="status" aria-live="polite">{message}</p>
 
@@ -203,14 +213,14 @@ function Popup() {
                 <dt>Temporary choice</dt><dd>{state?.temporaryActivation === null || !state ? "None" : state.temporaryActivation ? "On" : "Off"}</dd>
             </dl>
             <div class="button-row">
-                <button type="button" disabled={!canToggle || busy} onClick={() => state && void run({
+                <button type="button" disabled={!canToggle || busy} onClick={() => editorConfirmed && state && void run({
                     action:"temporary", binding:state.binding, active:true,
                 })}>Temporary On</button>
-                <button type="button" disabled={!canToggle || busy} onClick={() => state && void run({
+                <button type="button" disabled={!canToggle || busy} onClick={() => editorConfirmed && state && void run({
                     action:"temporary", binding:state.binding, active:false,
                 })}>Temporary Off</button>
                 <button type="button" disabled={!canToggle || state?.temporaryActivation === null || busy}
-                    onClick={() => state && void run({action:"restore",binding:state.binding})}>Restore</button>
+                    onClick={() => editorConfirmed && state && void run({action:"restore",binding:state.binding})}>Restore</button>
             </div>
             <p class="hint">Temporary choices stay with this tab, private context, and host for this browser session.</p>
             <button type="button" class="pause" disabled aria-describedby="pause-help">
@@ -223,7 +233,7 @@ function Popup() {
             <h2 id="saved-heading">Saved settings</h2>
             <p>Resolved activation: {state?.savedActivation ?? "Unknown"} ({scopeName(state?.activationScope ?? null)})</p>
             <label for="activation">Activation draft</label>
-            <select id="activation" value={activation} disabled={busy || savePending} onChange={event =>
+            <select id="activation" value={activation} disabled={!editorConfirmed || busy || savePending} onChange={event =>
                 setDraft(current => ({...current,activation:event.currentTarget.value as ActivationMode}))}>
                 <option value="follow-system">Follow System</option>
                 <option value="on">Always On</option>
@@ -232,16 +242,16 @@ function Popup() {
             </select>
             <p>Resolved brightness: {state?.brightness ?? "Unknown"} ({scopeName(state?.brightnessScope ?? null)})</p>
             <label for="brightness">Brightness draft: {clearBrightness ? "inherit saved value" : brightness}</label>
-            <input id="brightness" type="range" min="0" max="200" step="1" value={brightness} disabled={busy || savePending}
+            <input id="brightness" type="range" min="0" max="200" step="1" value={brightness} disabled={!editorConfirmed || busy || savePending}
                 onInput={event => setDraft(current => ({...current,brightness:Number(event.currentTarget.value)}))}
                 onChange={event => setDraft(current => ({...current,brightness:Number(event.currentTarget.value)}))}/>
             <label class="check-row">
-                <input type="checkbox" checked={clearBrightness} disabled={busy || savePending} onChange={event =>
+                <input type="checkbox" checked={clearBrightness} disabled={!editorConfirmed || busy || savePending} onChange={event =>
                     setDraft(current => ({...current,brightness:event.currentTarget.checked ? null : state?.brightness ?? 100}))}/>
                 Clear the saved brightness field
             </label>
             <div class="button-row">
-                <button type="button" disabled={!canPreview} onClick={() => state && void run({
+                <button type="button" disabled={!canPreview} onClick={() => editorConfirmed && state && void run({
                     action:"preview",binding:state.binding,edits:{...draft},
                 })}>Preview</button>
                 <button type="button" disabled={!state || (!hasDraft && !state.previewActive) || busy || savePending} onClick={() => {
