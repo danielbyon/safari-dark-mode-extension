@@ -870,6 +870,30 @@ test("permission addition alone retires an existing preview", async () => {
     popup.disconnect();
 });
 
+test("load completion retires a preview whose editor binding advanced", async () => {
+    const tab = {id:85,incognito:false,url:"https://example.test/",windowId:4,active:true};
+    const {browser,connect} = popupBrowser(tab,async (_application,message) => ({
+        version:1,requestID:message.requestID,operation:"readCommittedAppearance",status:"success",
+        projection:preferenceProjection(),
+    }));
+    routeDocuments(browser,evaluate,async () => ({status:"valid",evidence:{validity:{kind:"nonExpiring"}}}));
+    const page = new PopupPort({id:"extension.test",tab,frameId:0,documentId:"doc-85",url:tab.url});
+    page.name = channel;
+    connect.emit(page);
+    await waitFor(() => page.sent.some(message => message.type === "decision"));
+    const popup = new PopupPort({id:"extension.test",url:browser.runtime.getURL("Generated/popup.html")});
+    connect.emit(popup);
+    popup.receive({type:"popupRequest",requestID:sessionID,action:"read"});
+    await waitFor(() => popup.sent.length > 0);
+    popup.receive({type:"popupRequest",requestID:secondID,action:"preview",binding:popup.sent[0].state.binding,edits:{brightness:91}});
+    await waitFor(() => page.sent.some(message => message.type === "decision" && message.preview === true));
+    const before = page.sent.filter(message => message.type === "decision").length;
+    browser.tabs.onUpdated.emit(tab.id,{status:"complete"});
+    await waitFor(() => page.sent.filter(message => message.type === "decision").length > before);
+    assert.equal(page.sent.filter(message => message.type === "decision").at(-1).preview,false);
+    popup.disconnect();
+});
+
 test("B activation retires A preview while its tab lookup is unresolved", async () => {
     const tabA = {id:81,incognito:false,url:"https://a.example.test/",windowId:4,active:true};
     const tabB = {id:82,incognito:false,url:"https://b.example.test/",windowId:4,active:false};
@@ -1009,6 +1033,7 @@ test("packaged popup preview, discard, and save reach the real document receiver
     const button = label => [...document.querySelectorAll("button")].find(item => item.textContent.includes(label));
     const click = label => button(label).click();
     setBrightness(91);
+    await waitFor(() => button("Save as default").disabled === false);
     await waitFor(() => button("Preview").disabled === false);
     click("Preview");
     await waitFor(() => effects.some(effect => !effect.disposed && effect.appearance.brightness === 91));
@@ -1043,6 +1068,9 @@ test("packaged popup preview, discard, and save reach the real document receiver
     assert.match(document.querySelector(".message").textContent,/draft is cleared/);
     assert.equal(document.querySelector(".host").textContent,"replacement.test");
     assert.equal(brightness.value,"100");
+    setBrightness(84);
+    await waitFor(() => brightness.value === "84");
+    assert.equal(document.querySelector(".host").textContent,"replacement.test");
     assert.equal(writeCount,2);
     assert.equal(written[1].operationID,operationID);
     assert.deepEqual(written[1],written[0]);
@@ -1094,5 +1122,142 @@ test("verified mounted save stays saved when the post-commit editor read fails",
     assert.equal(document.querySelector("#brightness").value,"100");
     assert.equal(save.disabled,true);
     assert.match(document.querySelector(".message").textContent,/Save completed/);
+    popup.window.close();
+});
+
+test("mounted popup rejects activation in default scope but allows appearance saves", async () => {
+    const tab = {id:36,incognito:false,url:"https://example.test/",windowId:4,active:true};
+    const {browser,connect} = popupBrowser(tab,async (_application,message) => ({
+        version:1,requestID:message.requestID,operation:"readCommittedAppearance",status:"success",
+        projection:actualPreferenceProjection(7,{useMyTheme:true}),
+    }));
+    let writes = 0;
+    routeDocuments(browser,realEvaluate,async () => ({status:"valid",evidence:{validity:{kind:"nonExpiring"}}}),undefined,async () => { writes++; return {}; });
+    const receiver = new PopupPort({id:"extension.test",tab,frameId:0,documentId:"doc-36",url:tab.url});
+    receiver.name = channel;
+    connect.emit(receiver);
+    let id = 0;
+    const popup = await popupDOM(connect,() => `00000000-0000-4000-8000-${String(++id).padStart(12,"0")}`);
+    const document = popup.window.document;
+    await waitFor(() => document.querySelector(".host")?.textContent === "example.test");
+    const activation = document.querySelector("#activation");
+    activation.value = "off";
+    activation.dispatchEvent(new popup.window.Event("change",{bubbles:true}));
+    const button = label => [...document.querySelectorAll("button")].find(item => item.textContent.includes(label));
+    await waitFor(() => button("Save to this host").disabled === false);
+    assert.equal(button("Save as default").disabled,true);
+    assert.equal(writes,0);
+    popup.window.close();
+});
+
+test("late verified A receipt is reported without replacing B editor or draft", async () => {
+    const tabA = {id:37,incognito:false,url:"https://example.test/",windowId:4,active:true};
+    const tabB = {id:38,incognito:false,url:"https://replacement.test/",windowId:4,active:false};
+    let selectedTab = tabA;
+    const {browser,connect} = popupBrowser(tabA,async (_application,message) => {
+        const host = message.scopes.find(scope => scope.kind === "host")?.host ?? "example.test";
+        return {version:1,requestID:message.requestID,operation:"readCommittedAppearance",status:"success",
+            projection:preferenceProjection(host)};
+    });
+    browser.tabs.query = async () => [{...selectedTab,active:true}];
+    browser.tabs.get = async id => ({...(id === tabA.id ? tabA : tabB),active:id === selectedTab.id});
+    let writeCount = 0;
+    let releaseWrite;
+    let markWriteStarted;
+    const writeStarted = new Promise(resolve => { markWriteStarted = resolve; });
+    routeDocuments(browser,evaluate,async () => ({status:"valid",evidence:{validity:{kind:"nonExpiring"}}}),undefined,
+        command => {
+            writeCount++;
+            markWriteStarted();
+            return new Promise(resolve => { releaseWrite = () => resolve({version:command.version,
+                operationID:command.operationID,revision:command.baseRevision + 1,scope:command.target.scope,
+                incarnation:"00000000-0000-4000-8000-000000000003",fields:{brightness:91}}); });
+        });
+    for (const [tab,documentID] of [[tabA,"doc-37"],[tabB,"doc-38"]]) {
+        const receiver = new PopupPort({id:"extension.test",tab,frameId:0,documentId:documentID,url:tab.url});
+        receiver.name = channel;
+        connect.emit(receiver);
+    }
+    let id = 0;
+    const popup = await popupDOM(connect,() => `00000000-0000-4000-8000-${String(++id).padStart(12,"0")}`);
+    const document = popup.window.document;
+    await waitFor(() => document.querySelector(".host")?.textContent === "example.test");
+    const brightness = document.querySelector("#brightness");
+    const setBrightness = value => {
+        brightness.value = String(value);
+        brightness.dispatchEvent(new popup.window.Event("input",{bubbles:true}));
+    };
+    const button = label => [...document.querySelectorAll("button")].find(item => item.textContent.includes(label));
+    setBrightness(91);
+    await waitFor(() => button("Save to this host").disabled === false);
+    button("Save to this host").click();
+    await writeStarted;
+    await waitFor(() => button("Retry save to this host").disabled === false);
+    selectedTab = tabB;
+    button("Retry save to this host").click();
+    await waitFor(() => document.querySelector(".host").textContent === "replacement.test");
+    setBrightness(84);
+    assert.equal(brightness.value,"84");
+    releaseWrite();
+    await waitFor(() => document.querySelector(".message").textContent.includes("completed for the previous editor"));
+    assert.equal(document.querySelector(".host").textContent,"replacement.test");
+    assert.equal(brightness.value,"84");
+    assert.equal(writeCount,1);
+    popup.window.close();
+});
+
+test("same-editor verified receipt resolves a newer retry that could not reread the tab", async () => {
+    const tab = {id:39,incognito:false,url:"https://example.test/",windowId:4,active:true};
+    const {browser,connect} = popupBrowser(tab,async (_application,message) => ({
+        version:1,requestID:message.requestID,operation:"readCommittedAppearance",status:"success",
+        projection:actualPreferenceProjection(7,{useMyTheme:true}),
+    }));
+    const originalQuery = browser.tabs.query.bind(browser.tabs);
+    let failNextQuery = false;
+    browser.tabs.query = async query => {
+        if (failNextQuery) { failNextQuery = false; throw new Error("transient active tab read failure"); }
+        return originalQuery(query);
+    };
+    let writes = 0;
+    let releaseWrite;
+    let markWriteStarted;
+    const writeStarted = new Promise(resolve => { markWriteStarted = resolve; });
+    routeDocuments(browser,realEvaluate,async () => ({status:"valid",evidence:{validity:{kind:"nonExpiring"}}}),undefined,
+        command => {
+            writes++;
+            markWriteStarted();
+            return new Promise(resolve => { releaseWrite = () => resolve({version:command.version,
+                operationID:command.operationID,revision:command.baseRevision + 1,scope:command.target.scope,
+                incarnation:"00000000-0000-4000-8000-000000000003",fields:{useMyTheme:true,...command.edits}}); });
+        });
+    const receiver = new PopupPort({id:"extension.test",tab,frameId:0,documentId:"doc-39",url:tab.url});
+    receiver.name = channel;
+    connect.emit(receiver);
+    let id = 0;
+    const popup = await popupDOM(connect,() => `00000000-0000-4000-8000-${String(++id).padStart(12,"0")}`);
+    const document = popup.window.document;
+    await waitFor(() => document.querySelector(".host")?.textContent === "example.test");
+    const brightness = document.querySelector("#brightness");
+    brightness.value = "91";
+    brightness.dispatchEvent(new popup.window.Event("input",{bubbles:true}));
+    const button = label => [...document.querySelectorAll("button")].find(item => item.textContent.includes(label));
+    await waitFor(() => button("Save to this host").disabled === false);
+    button("Save to this host").click();
+    await writeStarted;
+    await waitFor(() => button("Retry save to this host").disabled === false);
+    failNextQuery = true;
+    button("Retry save to this host").click();
+    await waitFor(() => document.querySelector(".message").textContent.includes("unresolved"));
+    assert.equal(document.querySelector(".host").textContent,"example.test");
+    assert.equal(button("Retry save to this host").disabled,false);
+    releaseWrite();
+    await waitFor(() => !document.querySelector(".message").textContent.includes("unresolved"));
+    assert.match(document.querySelector(".message").textContent,/receipt matched every edited field/,document.querySelector(".message").textContent);
+    assert.equal(document.querySelector(".host").textContent,"example.test");
+    assert.equal(button("Retry save to this host"),undefined);
+    assert.equal(writes,1);
+    brightness.value = "84";
+    brightness.dispatchEvent(new popup.window.Event("input",{bubbles:true}));
+    await waitFor(() => button("Save to this host").disabled === false);
     popup.window.close();
 });

@@ -616,6 +616,7 @@ export function routeDocuments(
         const page = pages.get(tab);
         if (!page) return;
         if (change.url && change.url !== page.top.url) page.preview = undefined;
+        if (change.status === "complete") page.preview = undefined;
         if (change.url && (page.locationPending || change.url !== page.top.url) && website(change.url) &&
             new URL(change.url).origin === new URL(page.top.url).origin) {
             page.locationPending = true;

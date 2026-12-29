@@ -74,7 +74,16 @@ function Popup() {
         setBusy(true);
         try {
             const response = await client.request(command);
-            if (!mounted.current || sequence !== requestSequence.current) return;
+            if (!mounted.current) return;
+            const staleVerifiedSave = sequence !== requestSequence.current &&
+                command.action === "save" && response.status === "saved";
+            const resolvesCurrentOperation = staleVerifiedSave && !!pendingSave.current && !!state &&
+                samePopupEditor(pendingSave.current.editor,state.binding) &&
+                command.action === "save" && pendingSave.current.command.operationID === command.command.operationID;
+            if (sequence !== requestSequence.current && !resolvesCurrentOperation) {
+                if (staleVerifiedSave) setMessage("Save completed for the previous editor. The current editor and its draft are unchanged.");
+                return;
+            }
             const bindingChanged = !!state && !!response.state &&
                 !samePopupEditor(state.binding,response.state.binding);
             const savedWithoutCurrentState = command.action === "save" && response.status === "saved" && !response.state;
@@ -133,10 +142,16 @@ function Popup() {
     const canPreview = !!state && state.previewAvailable && previewableDraft && !busy && !savePending;
     const canSave = !!state && state.saveAvailable && hasReceiver &&
         (pendingForState || (state.revision !== null && !pendingSave.current && hasDraft)) && (!busy || pendingForState);
+    const retryingGlobalActivation = pendingForState && pendingSave.current?.command.target.scope.kind === "global" &&
+        Object.hasOwn(pendingSave.current.command.edits,"activation");
+    const canSaveDefault = canSave && (!Object.hasOwn(draft,"activation") || retryingGlobalActivation);
 
     function save(destination:"host"|"default") {
         if (!state) return;
         const existing = pendingSave.current;
+        if (destination === "default" && Object.hasOwn(draft,"activation") &&
+            !(existing && existing.command.target.scope.kind === "global" && samePopupEditor(existing.editor,state.binding) &&
+                JSON.stringify(existing.command.edits) === JSON.stringify(draft))) return;
         if (!existing && (state.revision === null || !hasDraft)) return;
         const scope = destination === "host"
             ? {kind:"host",host:state.binding.host as string}
@@ -233,7 +248,7 @@ function Popup() {
                 <button type="button" disabled={!canSave} onClick={() => save("host")}>
                     {pendingSave.current?.command.target.scope.kind === "host" ? "Retry save to this host" : "Save to this host"}
                 </button>
-                <button type="button" disabled={!canSave} onClick={() => save("default")}>
+                <button type="button" disabled={!canSaveDefault} onClick={() => save("default")}>
                     {pendingSave.current?.command.target.scope.kind === "global" ? "Retry save as default" : "Save as default"}
                 </button>
             </div>
