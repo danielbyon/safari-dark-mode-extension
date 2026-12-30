@@ -122,6 +122,10 @@ function Popup() {
                     currentState.current = response.state;
                     setState(response.state);
                     if (confirmationAtStart === editorConfirmationGeneration.current) setEditorConfirmed(true);
+                } else if (response.status === "unavailable" || response.status === "unverified") {
+                    // Keep the last revision, but require a fresh read after authority becomes unavailable.
+                    editorConfirmationGeneration.current++;
+                    setEditorConfirmed(false);
                 }
             } else if (savedWithoutCurrentState) {
                 currentState.current = undefined;
@@ -154,6 +158,8 @@ function Popup() {
                     ? "Save completed, but the current website could not be confirmed."
                 : olderSameEditorState && command.action === "read"
                     ? "This website status is out of date. Retry reading current website to confirm the latest settings."
+                : olderSameEditorState && (response.status === "unavailable" || response.status === "unverified")
+                    ? "The save result could not be confirmed. Retry reading current website before retrying the save."
                 : command.action === "save" && (response.status === "unavailable" || response.status === "unverified")
                     ? "The save receipt is unresolved. Retry the same operation to reconcile it."
                     : command.action === "discard" && response.status === "ready" && response.state?.previewActive

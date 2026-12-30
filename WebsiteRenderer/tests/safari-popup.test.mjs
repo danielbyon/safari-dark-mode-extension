@@ -722,6 +722,23 @@ test("popup client resolves pending work as unavailable after disconnect", async
     assert.equal((await pending).status,"unavailable");
 });
 
+test("popup route delivers refreshing access status through the client", async () => {
+    const tab = {id:8,incognito:false,url:"https://example.test/",windowId:4,active:true};
+    const {browser,connect} = popupBrowser(tab,async (_application,message) => ({
+        version:1,requestID:message.requestID,operation:"readCommittedAppearance",status:"success",
+        projection:preferenceProjection(),
+    }));
+    routeDocuments(browser,evaluate,async () => ({status:"refreshing"}));
+    const port = connectedPort(connect,popupChannel,{
+        id:browser.runtime.id,url:browser.runtime.getURL("Generated/popup.html"),
+    });
+    const client = createPopupClient(port,() => sessionID,1000);
+    const response = await client.request({action:"read"});
+    assert.equal(response.status,"ready");
+    assert.equal(response.state?.access.status,"refreshing");
+    client.close();
+});
+
 test("popup binding changes when receiver or saved revision changes", () => {
     const binding = {
         tab:4,profile:sessionID,session:secondID,permissionGeneration:2,selectionGeneration:3,
@@ -1869,6 +1886,92 @@ test("failed reconnect marks the retained editor unconfirmed until explicit read
         assert.equal(button("Retry save to this host").disabled,false);
     } finally {
         failWrite?.();
+        popup.window.close();
+    }
+});
+
+test("mounted popup rechecks the editor after a saved write cannot be reread", async () => {
+    const tab = {id:55,incognito:false,url:"https://example.test/",windowId:4,active:true};
+    let revision = 8;
+    let fields = {useMyTheme:true};
+    let failNextRead = false;
+    const {browser,connect} = popupBrowser(tab,async (_application,message) => {
+        if (failNextRead) {
+            failNextRead = false;
+            throw new Error("post-write projection unavailable");
+        }
+        return {version:1,requestID:message.requestID,operation:"readCommittedAppearance",status:"success",
+            projection:actualPreferenceProjection(revision,fields)};
+    });
+    const writeAttempts = [];
+    let committedWrites = 0;
+    routeDocuments(browser,realEvaluate,async () => ({status:"valid",evidence:{validity:{kind:"nonExpiring"}}}),undefined,
+        async command => {
+            writeAttempts.push(clone(command));
+            if (writeAttempts.length === 1) {
+                revision = command.baseRevision + 1;
+                fields = {useMyTheme:true,...command.edits};
+                committedWrites++;
+                failNextRead = true;
+                throw new Error("write committed but its response was lost");
+            }
+            return {version:command.version,operationID:command.operationID,revision,
+                scope:command.target.scope,incarnation:"00000000-0000-4000-8000-000000000003",fields:{...fields}};
+        });
+    const receiver = new PopupPort({id:"extension.test",tab,frameId:0,documentId:"doc-55",url:tab.url});
+    receiver.name = channel;
+    connect.emit(receiver);
+    let id = 0;
+    const popup = await popupDOM(connect,() => `00000000-0000-4000-8000-${String(++id).padStart(12,"0")}`);
+    const document = popup.window.document;
+    const button = label => [...document.querySelectorAll("button")].find(item => item.textContent.includes(label));
+    let port;
+    const responses = () => port.peer.sent.filter(message => message.type === "popupResponse");
+    try {
+        await waitFor(() => document.querySelector(".host")?.textContent === "example.test");
+        port = popup.popupPorts[0];
+        const initial = responses().find(message => message.status === "ready");
+        assert.equal(initial.state.revision,8);
+        const initialMessage = document.querySelector(".message").textContent;
+        const brightness = document.querySelector("#brightness");
+        brightness.value = "91";
+        brightness.dispatchEvent(new popup.window.Event("input",{bubbles:true}));
+        await waitFor(() => button("Save to this host")?.disabled === false);
+        button("Save to this host").click();
+        await waitFor(() => responses().some(message => message.action === undefined && message.status === "unavailable" &&
+            message.state?.binding.revision === null));
+        const unresolved = responses().find(message => message.status === "unavailable" && message.state?.binding.revision === null);
+        assert.ok(unresolved);
+        assert.equal(samePopupEditor(initial.state.binding,unresolved.state.binding),true);
+        const firstSave = port.sent.find(message => message.type === "popupRequest" && message.action === "save");
+        assert.ok(firstSave);
+        assert.equal(firstSave.command.baseRevision,8);
+        assert.equal(committedWrites,1);
+
+        await waitFor(() => document.querySelector(".message").textContent !== initialMessage);
+        assert.equal(document.querySelector(".host").textContent,"No confirmed website");
+        assert.equal(document.querySelector("#brightness").value,"91");
+        assert.equal(document.querySelector("#brightness").disabled,true);
+        assert.equal(button("Retry reading current website")?.disabled,false);
+        assert.equal(button("Retry save to this host")?.disabled,false);
+        assert.match(document.querySelector(".message").textContent,/could not be confirmed/);
+
+        button("Retry reading current website").click();
+        await waitFor(() => responses().some(message => message.status === "ready" && message.state?.revision === 9));
+        await waitFor(() => document.querySelector(".host").textContent === "example.test");
+        assert.equal(document.querySelector(".host").textContent,"example.test");
+        assert.equal(document.querySelector("#brightness").value,"91");
+        assert.equal(document.querySelector("#brightness").disabled,true);
+        assert.equal(button("Retry save to this host")?.disabled,false);
+        assert.equal(writeAttempts.length,1);
+
+        button("Retry save to this host").click();
+        await waitFor(() => writeAttempts.length === 2 &&
+            responses().some(message => message.status === "saved" && message.state?.revision === 9));
+        assert.deepEqual(writeAttempts[1],writeAttempts[0]);
+        assert.equal(committedWrites,1);
+        assert.equal(button("Save to this host").disabled,true);
+    } finally {
         popup.window.close();
     }
 });

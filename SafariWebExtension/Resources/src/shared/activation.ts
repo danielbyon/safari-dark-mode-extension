@@ -8,7 +8,7 @@ export interface AccessEvidence {
     validity: AccessValidity;
 }
 
-/** Reports native access status and any previously verified evidence retained by that provider. */
+/** Reports access status and retained evidence; bridge-failure is synthesized after a failed native read. */
 export interface AccessResult {
     status: "valid" | "inactive" | "unknown" | "refreshing" | "bridge-failure";
     evidence?: AccessEvidence;
