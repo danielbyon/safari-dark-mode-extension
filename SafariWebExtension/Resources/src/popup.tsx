@@ -112,10 +112,17 @@ function Popup() {
             const bindingChanged = !!state && !!response.state &&
                 !samePopupEditor(state.binding,response.state.binding);
             const savedWithoutCurrentState = command.action === "save" && response.status === "saved" && !response.state;
+            let olderSameEditorState = false;
             if (response.state) {
-                currentState.current = response.state;
-                setState(response.state);
-                if (confirmationAtStart === editorConfirmationGeneration.current) setEditorConfirmed(true);
+                const latest = currentState.current;
+                olderSameEditorState = !!latest && samePopupEditor(latest.binding,response.state.binding) &&
+                    latest.revision !== null &&
+                    (response.state.revision === null || response.state.revision < latest.revision);
+                if (!olderSameEditorState) {
+                    currentState.current = response.state;
+                    setState(response.state);
+                    if (confirmationAtStart === editorConfirmationGeneration.current) setEditorConfirmed(true);
+                }
             } else if (savedWithoutCurrentState) {
                 currentState.current = undefined;
                 setState(undefined);
@@ -145,6 +152,8 @@ function Popup() {
                     : "The website or permission changed. The draft was cleared."
                 : savedWithoutCurrentState
                     ? "Save completed, but the current website could not be confirmed."
+                : olderSameEditorState && command.action === "read"
+                    ? "This website status is out of date. Retry reading current website to confirm the latest settings."
                 : command.action === "save" && (response.status === "unavailable" || response.status === "unverified")
                     ? "The save receipt is unresolved. Retry the same operation to reconcile it."
                     : command.action === "discard" && response.status === "ready" && response.state?.previewActive

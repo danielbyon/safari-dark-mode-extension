@@ -2352,3 +2352,112 @@ test("same-editor verified receipt resolves a newer retry that could not reread 
     await waitFor(() => button("Save to this host").disabled === false);
     popup.window.close();
 });
+
+test("an older mounted read cannot roll back a newer same-editor save revision", async () => {
+    const tab = {id:52,incognito:false,url:"https://example.test/",windowId:4,active:true};
+    let revision = 7;
+    const {browser,connect} = popupBrowser(tab,async (_application,message) => {
+        const projection = actualPreferenceProjection(revision,{useMyTheme:true,...(revision > 7 ? {brightness:91} : {})});
+        return {version:1,requestID:message.requestID,operation:"readCommittedAppearance",status:"success",projection};
+    });
+    const originalQuery = browser.tabs.query.bind(browser.tabs);
+    let failNextQuery = false;
+    browser.tabs.query = async query => {
+        if (failNextQuery) { failNextQuery = false; throw new Error("temporary tab read failure"); }
+        return originalQuery(query);
+    };
+    let writes = 0;
+    let finishFirstWrite;
+    routeDocuments(browser,realEvaluate,async () => ({status:"valid",evidence:{validity:{kind:"nonExpiring"}}}),undefined,
+        command => {
+            writes++;
+            if (writes === 1) return new Promise(resolve => {
+                finishFirstWrite = () => {
+                    revision = command.baseRevision + 1;
+                    resolve({version:command.version,operationID:command.operationID,revision,
+                        scope:command.target.scope,incarnation:"00000000-0000-4000-8000-000000000003",
+                        fields:{useMyTheme:true,...command.edits}});
+                };
+            });
+            revision = command.baseRevision + 1;
+            return Promise.resolve({version:command.version,operationID:command.operationID,revision,
+                scope:command.target.scope,incarnation:"00000000-0000-4000-8000-000000000003",
+                fields:{useMyTheme:true,...command.edits}});
+        });
+    const receiver = new PopupPort({id:"extension.test",tab,frameId:0,documentId:"doc-52",url:tab.url});
+    receiver.name = channel;
+    connect.emit(receiver);
+    let id = 0;
+    const popup = await popupDOM(connect,() => `00000000-0000-4000-8000-${String(++id).padStart(12,"0")}`);
+    const document = popup.window.document;
+    const button = label => [...document.querySelectorAll("button")].find(item => item.textContent.includes(label));
+    let port;
+    const requests = () => port.sent.filter(message => message.type === "popupRequest");
+    let delayedReadResponse;
+    let holdNextReadResponse = false;
+    let deliverMessage;
+    try {
+        await waitFor(() => document.querySelector(".host")?.textContent === "example.test");
+        port = popup.popupPorts[0];
+        deliverMessage = port.onMessage.emit.bind(port.onMessage);
+        port.onMessage.emit = message => {
+            if (holdNextReadResponse && message.type === "popupResponse" && message.status === "ready") {
+                holdNextReadResponse = false;
+                delayedReadResponse = message;
+                return;
+            }
+            deliverMessage(message);
+        };
+        const brightness = document.querySelector("#brightness");
+        brightness.value = "91";
+        brightness.dispatchEvent(new popup.window.Event("input",{bubbles:true}));
+        await waitFor(() => button("Save to this host")?.disabled === false);
+        button("Save to this host").click();
+        await waitFor(() => writes === 1 && !!finishFirstWrite);
+        failNextQuery = true;
+        button("Retry save to this host").click();
+        await waitFor(() => document.querySelector(".message")?.textContent.includes("receipt is unresolved"));
+        assert.equal(document.querySelector(".host").textContent,"No confirmed website");
+
+        holdNextReadResponse = true;
+        button("Retry reading current website").click();
+        await waitFor(() => delayedReadResponse !== undefined);
+        const readRequest = requests().filter(message => message.action === "read").at(-1);
+        assert.ok(readRequest);
+        assert.equal(delayedReadResponse.requestID,readRequest.requestID);
+        const saveRequests = requests().filter(message => message.action === "save");
+        assert.equal(saveRequests.length,2);
+        assert.equal(writes,1);
+        finishFirstWrite();
+        await waitFor(() => port.peer.sent.some(message => message.requestID === saveRequests[0].requestID && message.status === "saved"));
+        const savedResponse = port.peer.sent.find(message => message.requestID === saveRequests[0].requestID);
+        assert.equal(savedResponse.state.revision,8,JSON.stringify(savedResponse));
+        assert.equal(delayedReadResponse.state.revision,7,JSON.stringify(delayedReadResponse));
+        await waitFor(() => document.querySelector(".message")?.textContent.includes("receipt matched every edited field"));
+        assert.equal(document.querySelector(".host").textContent,"No confirmed website");
+        assert.equal(brightness.value,"91");
+
+        assert.ok(port.peer.sent.some(message => message.requestID === readRequest.requestID));
+        deliverMessage(delayedReadResponse);
+        await new Promise(resolve => popup.window.setTimeout(resolve,0));
+        assert.equal(document.querySelector(".host").textContent,"No confirmed website");
+        assert.equal(document.querySelector(".message").textContent,
+            "This website status is out of date. Retry reading current website to confirm the latest settings.");
+        assert.equal(button("Retry reading current website")?.disabled,false);
+        assert.equal(button("Save to this host").disabled,true);
+        button("Retry reading current website").click();
+        await waitFor(() => document.querySelector(".host").textContent === "example.test");
+        brightness.value = "84";
+        brightness.dispatchEvent(new popup.window.Event("input",{bubbles:true}));
+        await waitFor(() => button("Save to this host")?.disabled === false);
+        button("Save to this host").click();
+        await waitFor(() => requests().filter(message => message.action === "save").length === 3);
+        const nextSave = requests().filter(message => message.action === "save")[2];
+        assert.notEqual(nextSave.command.operationID,saveRequests[0].command.operationID);
+        assert.equal(nextSave.command.baseRevision,8);
+        await waitFor(() => writes === 2);
+    } finally {
+        finishFirstWrite?.();
+        popup.window.close();
+    }
+});
