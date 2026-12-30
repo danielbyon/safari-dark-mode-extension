@@ -1675,6 +1675,63 @@ test("popup hides stale editor and blocks new edits after an unavailable state r
     dom.window.close();
 });
 
+test("unavailable discard with another active preview keeps the mounted draft retryable", async () => {
+    const tab = {id:53,incognito:false,url:"https://example.test/",windowId:4,active:true};
+    const {browser,connect} = popupBrowser(tab,async (_application,message) => ({
+        version:1,requestID:message.requestID,operation:"readCommittedAppearance",status:"success",
+        projection:actualPreferenceProjection(7,{useMyTheme:true}),
+    }));
+    routeDocuments(browser,realEvaluate,async () => ({status:"valid",evidence:{validity:{kind:"nonExpiring"}}}));
+    const receiver = new PopupPort({id:"extension.test",tab,frameId:0,documentId:"doc-53",url:tab.url});
+    receiver.name = channel;
+    connect.emit(receiver);
+    const owner = new PopupPort({id:"extension.test",url:browser.runtime.getURL("Generated/popup.html")});
+    connect.emit(owner);
+    owner.receive({type:"popupRequest",requestID:"00000000-0000-4000-8000-000000000140",action:"read"});
+    await waitFor(() => owner.sent.some(message => message.requestID === "00000000-0000-4000-8000-000000000140"));
+    const ownerState = owner.sent.find(message => message.requestID === "00000000-0000-4000-8000-000000000140").state;
+    owner.receive({type:"popupRequest",requestID:"00000000-0000-4000-8000-000000000141",action:"preview",
+        binding:ownerState.binding,edits:{brightness:84}});
+    await waitFor(() => receiver.sent.some(message => message.type === "decision" && message.preview === true));
+    let id = 0;
+    const popup = await popupDOM(connect,() => `00000000-0000-4000-8000-${String(++id).padStart(12,"0")}`);
+    const document = popup.window.document;
+    const button = label => [...document.querySelectorAll("button")].find(item => item.textContent.includes(label));
+    try {
+        await waitFor(() => document.querySelector(".host")?.textContent === "example.test");
+        const brightness = document.querySelector("#brightness");
+        brightness.value = "91";
+        brightness.dispatchEvent(new popup.window.Event("input",{bubbles:true}));
+        await waitFor(() => !button("Preview").disabled);
+        const popupPort = popup.popupPorts[0];
+        const background = popupPort.peer;
+        const originalPost = background.postMessage.bind(background);
+        let discardRequestID;
+        const originalPopupPost = popupPort.postMessage.bind(popupPort);
+        popupPort.postMessage = message => {
+            if (message.action === "discard") discardRequestID = message.requestID;
+            originalPopupPost(message);
+        };
+        background.postMessage = message => {
+            if (message.requestID === discardRequestID && message.status === "ready")
+                return originalPost({...message,status:"unavailable",state:{...message.state,previewActive:true}});
+            originalPost(message);
+        };
+        const messageBeforeDiscard = document.querySelector(".message").textContent;
+        button("Discard").click();
+        await waitFor(() => document.querySelector(".message")?.textContent !== messageBeforeDiscard);
+        assert.equal(document.querySelector(".message").textContent,
+            "The current tab or permission state could not be confirmed.");
+        assert.equal(brightness.value,"91");
+        assert.equal(button("Discard").disabled,false);
+        assert.equal(receiver.sent.filter(message => message.type === "decision").at(-1).preview,true);
+        assert.equal(receiver.sent.filter(message => message.type === "decision").at(-1).resolved.appearance.brightness,84);
+    } finally {
+        popup.window.close();
+        owner.disconnect();
+    }
+});
+
 test("popup can retry an unavailable initial read without enabling edits", async () => {
     const tab = {id:47,incognito:false,url:"https://example.test/",windowId:4,active:true};
     const {browser,connect} = popupBrowser(tab,async (_application,message) => ({

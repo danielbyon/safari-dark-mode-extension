@@ -145,7 +145,7 @@ function Popup() {
                     ? "Save completed, but the current website could not be confirmed."
                 : command.action === "save" && (response.status === "unavailable" || response.status === "unverified")
                     ? "The save receipt is unresolved. Retry the same operation to reconcile it."
-                    : command.action === "discard" && response.state?.previewActive
+                    : command.action === "discard" && response.status === "ready" && response.state?.previewActive
                         ? "Local draft cleared. A preview from another popup remains active."
                     : responseText(command.action,response.status));
         } finally {
