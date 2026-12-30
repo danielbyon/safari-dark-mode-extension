@@ -423,12 +423,17 @@ export function routeDocuments(
                             reply(value.requestID,"unavailable",state);
                             return;
                         }
+                        const {tab,privateBrowsing,host} = state.binding;
                         const changed = value.action === "temporary"
-                            ? await temporary.set(state.binding.tab,state.binding.privateBrowsing,state.binding.host,value.active === true)
-                            : await temporary.restore(state.binding.tab,state.binding.privateBrowsing);
+                            ? await temporary.set(tab,privateBrowsing,host,value.active === true)
+                            : await temporary.restore(tab,privateBrowsing);
                         if (closed) return;
                         const current = await activePopupState();
-                        if (changed && page && page.top.url === state.binding.url) schedule(page);
+                        // A reload can replace the page while storage is pending. Schedule only a current page
+                        // for the same host and private context; refresh checks its live browser binding.
+                        const currentPage = pages.get(tab);
+                        if (changed && currentPage && currentPage.top.recipient.privateBrowsing === privateBrowsing &&
+                            new URL(currentPage.top.url).hostname === host) schedule(currentPage);
                         reply(value.requestID,changed && current && samePopupBinding(state.binding,current.binding) ? "ready" : "unavailable",current);
                         return;
                     }

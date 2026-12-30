@@ -1582,6 +1582,144 @@ test("packaged popup reads device pause state on an internal Safari page", async
     dom.window.close();
 });
 
+test("temporary writes refresh a same-host page that replaced its document while storage was pending", async () => {
+    const tab = {id:89,incognito:false,url:"https://example.test/",windowId:4,active:true};
+    const storage = memoryStorage();
+    const baseSet = storage.set.bind(storage);
+    let writeCount = 0;
+    let holdNextWrite = false;
+    let releaseHeldWrite;
+    let markWriteStarted;
+    const writeStarted = new Promise(resolve => { markWriteStarted = resolve; });
+    storage.set = async value => {
+        writeCount++;
+        if (holdNextWrite) {
+            holdNextWrite = false;
+            markWriteStarted();
+            await new Promise(resolve => { releaseHeldWrite = resolve; });
+        }
+        return baseSet(value);
+    };
+    const {browser,connect} = popupBrowser(tab,async (_application,message) => ({
+        version:1,requestID:message.requestID,operation:"readCommittedAppearance",status:"success",
+        projection:preferenceProjection(),
+    }));
+    const temporary = createTemporaryActivationStore(storage,browser.tabs,() => sessionID);
+    routeDocuments(browser,evaluate,async () => ({status:"valid",evidence:{validity:{kind:"nonExpiring"}}}),temporary);
+    const firstPage = new PopupPort({id:"extension.test",tab,frameId:0,documentId:"doc-89-first",url:tab.url});
+    firstPage.name = channel;
+    connect.emit(firstPage);
+    const popup = new PopupPort({id:"extension.test",url:browser.runtime.getURL("Generated/popup.html")});
+    connect.emit(popup);
+    const reply = requestID => popup.sent.find(message => message.requestID === requestID);
+    try {
+        await waitFor(() => firstPage.sent.some(message => message.type === "decision"));
+        popup.receive({type:"popupRequest",requestID:sessionID,action:"read"});
+        await waitFor(() => reply(sessionID)?.status === "ready");
+        const binding = reply(sessionID).state.binding;
+        writeCount = 0;
+        popup.receive({type:"popupRequest",requestID:secondID,action:"temporary",binding,active:true});
+        await waitFor(() => reply(secondID)?.status === "ready");
+        await waitFor(() => firstPage.sent.some(message => message.type === "decision" && message.temporaryActivation === true));
+        assert.equal(writeCount,1);
+
+        const turnOffID = "00000000-0000-4000-8000-000000000003";
+        holdNextWrite = true;
+        popup.receive({type:"popupRequest",requestID:turnOffID,action:"temporary",binding,active:false});
+        await writeStarted;
+        assert.equal(writeCount,2);
+
+        browser.tabs.onUpdated.emit(tab.id,{status:"loading"});
+        assert.equal(firstPage.closed,true);
+        const replacementPage = new PopupPort({id:"extension.test",tab,frameId:0,documentId:"doc-89-reloaded",url:tab.url});
+        replacementPage.name = channel;
+        connect.emit(replacementPage);
+        await waitFor(() => replacementPage.sent.some(message =>
+            message.type === "decision" && message.temporaryActivation === true));
+        const invalidationsBeforeWrite = replacementPage.sent.filter(message => message.type === "invalidate").length;
+
+        releaseHeldWrite();
+        await waitFor(() => !!reply(turnOffID));
+        assert.equal(reply(turnOffID).status,"unavailable");
+        await waitFor(() => replacementPage.sent.some(message =>
+            message.type === "decision" && message.temporaryActivation === false));
+        assert.ok(replacementPage.sent.filter(message => message.type === "invalidate").length > invalidationsBeforeWrite);
+        assert.equal(temporary.read(tab.id,false,"example.test"),false);
+        assert.equal(writeCount,2);
+    } finally {
+        releaseHeldWrite?.();
+        popup.disconnect();
+        firstPage.disconnect();
+    }
+});
+
+for (const replacement of [
+    {name:"different host",url:"https://other.test/",incognito:false},
+    {name:"different private context",url:"https://example.test/",incognito:true},
+]) {
+    test(`temporary write does not refresh a replacement at a ${replacement.name}`, async () => {
+        const initialTab = {id:90,incognito:false,url:"https://example.test/",windowId:4,active:true};
+        let activeTab = initialTab;
+        const storage = memoryStorage();
+        const baseSet = storage.set.bind(storage);
+        let releaseHeldWrite;
+        let markWriteStarted;
+        const writeStarted = new Promise(resolve => { markWriteStarted = resolve; });
+        let holdNextWrite = false;
+        storage.set = async value => {
+            if (holdNextWrite) {
+                holdNextWrite = false;
+                markWriteStarted();
+                await new Promise(resolve => { releaseHeldWrite = resolve; });
+            }
+            return baseSet(value);
+        };
+        const {browser,connect} = popupBrowser(initialTab,async (_application,message) => ({
+            version:1,requestID:message.requestID,operation:"readCommittedAppearance",status:"success",
+            projection:preferenceProjection(new URL(activeTab.url).hostname),
+        }));
+        browser.tabs.query = async () => [{...activeTab,active:true}];
+        browser.tabs.get = async id => id === activeTab.id ? {...activeTab,active:true} : undefined;
+        const temporary = createTemporaryActivationStore(storage,browser.tabs,() => sessionID);
+        routeDocuments(browser,evaluate,async () => ({status:"valid",evidence:{validity:{kind:"nonExpiring"}}}),temporary);
+        const firstPage = new PopupPort({id:"extension.test",tab:initialTab,frameId:0,documentId:"doc-90-first",url:initialTab.url});
+        firstPage.name = channel;
+        connect.emit(firstPage);
+        const popup = new PopupPort({id:"extension.test",url:browser.runtime.getURL("Generated/popup.html")});
+        connect.emit(popup);
+        const reply = requestID => popup.sent.find(message => message.requestID === requestID);
+        try {
+            await waitFor(() => firstPage.sent.some(message => message.type === "decision"));
+            popup.receive({type:"popupRequest",requestID:sessionID,action:"read"});
+            await waitFor(() => reply(sessionID)?.status === "ready");
+            holdNextWrite = true;
+            popup.receive({type:"popupRequest",requestID:secondID,action:"temporary",binding:reply(sessionID).state.binding,active:true});
+            await writeStarted;
+
+            browser.tabs.onUpdated.emit(initialTab.id,{status:"loading"});
+            activeTab = {...initialTab,url:replacement.url,incognito:replacement.incognito};
+            const replacementPage = new PopupPort({id:"extension.test",tab:activeTab,frameId:0,
+                documentId:`doc-90-${replacement.name.replaceAll(" ","-")}`,url:activeTab.url});
+            replacementPage.name = channel;
+            connect.emit(replacementPage);
+            await waitFor(() => replacementPage.sent.some(message => message.type === "decision"));
+            assert.equal(replacementPage.sent.some(message =>
+                message.type === "decision" && message.temporaryActivation === true),false);
+            const invalidationsBeforeWrite = replacementPage.sent.filter(message => message.type === "invalidate").length;
+
+            releaseHeldWrite();
+            await waitFor(() => !!reply(secondID));
+            assert.equal(replacementPage.sent.filter(message => message.type === "invalidate").length,invalidationsBeforeWrite);
+            assert.equal(replacementPage.sent.some(message =>
+                message.type === "decision" && message.temporaryActivation === true),false);
+        } finally {
+            releaseHeldWrite?.();
+            popup.disconnect();
+            firstPage.disconnect();
+        }
+    });
+}
+
 test("temporary action readback completes before an unavailable page refresh", async () => {
     const tab = {id:89,incognito:false,url:"https://example.test/",windowId:4,active:true};
     const {browser,connect} = popupBrowser(tab,async (_application,message) => ({
