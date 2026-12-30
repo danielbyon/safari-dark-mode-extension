@@ -70,6 +70,8 @@ function Popup() {
         if (!client.current || client.current.isClosed) client.current = connectPopup();
         const activeClient = client.current;
         if (!activeClient) {
+            editorConfirmationGeneration.current++;
+            setEditorConfirmed(false);
             setMessage("The popup connection is unavailable.");
             return;
         }

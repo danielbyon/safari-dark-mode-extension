@@ -1821,6 +1821,58 @@ test("popup reconnects only after explicit retry when its initial connection thr
     }
 });
 
+test("failed reconnect marks the retained editor unconfirmed until explicit read retry", async () => {
+    const tab = {id:54,incognito:false,url:"https://example.test/",windowId:4,active:true};
+    const {browser,connect} = popupBrowser(tab,async (_application,message) => ({
+        version:1,requestID:message.requestID,operation:"readCommittedAppearance",status:"success",
+        projection:actualPreferenceProjection(7,{useMyTheme:true}),
+    }));
+    let writeCommand;
+    let failWrite;
+    routeDocuments(browser,realEvaluate,async () => ({status:"valid",evidence:{validity:{kind:"nonExpiring"}}}),undefined,
+        command => { writeCommand = clone(command); return new Promise((_resolve,reject) => {
+            failWrite = () => reject(new Error("temporary writer failure"));
+        }); });
+    const receiver = new PopupPort({id:"extension.test",tab,frameId:0,documentId:"doc-54",url:tab.url});
+    receiver.name = channel;
+    connect.emit(receiver);
+    let id = 0;
+    let attempts = 0;
+    const popup = await popupDOM(connect,() => `00000000-0000-4000-8000-${String(++id).padStart(12,"0")}`,() => {
+        attempts++;
+        if (attempts === 2) throw new Error("reconnect unavailable");
+    });
+    const document = popup.window.document;
+    const button = label => [...document.querySelectorAll("button")].find(item => item.textContent.includes(label));
+    try {
+        await waitFor(() => document.querySelector(".host")?.textContent === "example.test");
+        const brightness = document.querySelector("#brightness");
+        brightness.value = "91";
+        brightness.dispatchEvent(new popup.window.Event("input",{bubbles:true}));
+        await waitFor(() => button("Save to this host")?.disabled === false);
+        button("Save to this host").click();
+        await waitFor(() => !!writeCommand && !!failWrite);
+        failWrite();
+        await waitFor(() => document.querySelector(".message")?.textContent.includes("receipt is unresolved"));
+        assert.equal(document.querySelector(".host").textContent,"example.test");
+        popup.popupPorts[0].disconnect();
+        button("Retry save to this host").click();
+        await waitFor(() => document.querySelector(".message")?.textContent.includes("connection is unavailable"));
+        assert.equal(document.querySelector(".host").textContent,"No confirmed website");
+        assert.equal(brightness.value,"91");
+        assert.equal(brightness.disabled,true);
+        assert.equal(attempts,2);
+        assert.equal(popup.popupPorts.length,1);
+        button("Retry reading current website").click();
+        await waitFor(() => popup.popupPorts.length === 2 && document.querySelector(".host").textContent === "example.test");
+        assert.equal(brightness.value,"91");
+        assert.equal(button("Retry save to this host").disabled,false);
+    } finally {
+        failWrite?.();
+        popup.window.close();
+    }
+});
+
 test("packaged popup preview, discard, and save reach the real document receiver", async () => {
     const tab = {id:32,incognito:false,url:"https://example.test/",windowId:4,active:true};
     const replacementTab = {id:33,incognito:false,url:"https://replacement.test/",windowId:4,active:false};
