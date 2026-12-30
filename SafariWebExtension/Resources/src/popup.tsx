@@ -187,6 +187,8 @@ function Popup() {
     const clearBrightness = draft.brightness === null;
     const hasDraft = Object.keys(draft).length > 0;
     const hasReceiver = !!state?.binding.receiver;
+    const websiteReadUnavailable = !!state && state.binding.host !== null && state.revision === null;
+    const needsReadRetry = !editorConfirmed || websiteReadUnavailable;
     const pendingForState = !!pendingSave.current && !!state &&
         samePopupEditor(pendingSave.current.editor,state.binding);
     const canToggle = editorConfirmed && !!state && state.storageAvailable && state.permission === "granted" && hasReceiver;
@@ -237,7 +239,7 @@ function Popup() {
         <header>
             <h1>Dark Mode for Safari</h1>
             <p class="host">{editorConfirmed ? state?.binding.host ?? "No confirmed website" : "No confirmed website"}</p>
-            {!editorConfirmed && <button type="button" disabled={busy} onClick={() => void run({action:"read"})}>
+            {needsReadRetry && <button type="button" disabled={busy} onClick={() => void run({action:"read"})}>
                 Retry reading current website
             </button>}
         </header>

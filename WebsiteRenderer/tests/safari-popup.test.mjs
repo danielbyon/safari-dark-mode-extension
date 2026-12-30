@@ -1648,6 +1648,83 @@ test("packaged popup keeps pause unknown when its native read fails", async () =
     dom.window.close();
 });
 
+test("mounted popup retries an initial failed website read and restores preview", async () => {
+    const tab = {id:46,incognito:false,url:"https://example.test/",windowId:4,active:true};
+    let failPopupRead = false;
+    let failedPopupReads = 0;
+    const {browser,connect} = popupBrowser(tab,async (_application,message) => {
+        if (failPopupRead) {
+            failPopupRead = false;
+            failedPopupReads++;
+            return {version:1,requestID:message.requestID,status:"failure",error:"temporary native read failure"};
+        }
+        return {
+            version:1,requestID:message.requestID,operation:"readCommittedAppearance",status:"success",
+            projection:actualPreferenceProjection(7,{useMyTheme:true}),
+        };
+    });
+    const temporary = createTemporaryActivationStore(memoryStorage(),browser.tabs,() => sessionID);
+    routeDocuments(browser,realEvaluate,async () => ({status:"valid",evidence:{validity:{kind:"nonExpiring"}}}),temporary);
+    const receiver = new PopupPort({id:"extension.test",tab,frameId:0,documentId:"doc-46-initial-read",url:tab.url});
+    receiver.name = channel;
+    connect.emit(receiver);
+    let id = 0;
+    const dom = await popupDOM(connect,() => `00000000-0000-4000-8000-${String(++id).padStart(12,"0")}`,() => {
+        failPopupRead = true;
+    });
+    const document = dom.window.document;
+    const button = label => [...document.querySelectorAll("button")].find(item => item.textContent.includes(label));
+    const popupResponses = () => dom.popupPorts[0]?.peer?.sent.filter(message => message.type === "popupResponse") ?? [];
+    try {
+        await waitFor(() => popupResponses().some(message =>
+            message.state?.binding.host === "example.test" && message.state.revision === null));
+        await waitFor(() => document.querySelector(".host")?.textContent === "example.test");
+        const failedRead = popupResponses().find(message =>
+            message.state?.binding.host === "example.test" && message.state.revision === null);
+        assert.equal(failedRead.status,"ready");
+        assert.equal(failedPopupReads,1);
+        assert.equal(button("Retry reading current website")?.disabled,false);
+        assert.equal(button("Temporary On")?.disabled,false);
+        assert.equal(button("Preview")?.disabled,true);
+        const brightness = document.querySelector("#brightness");
+        brightness.value = "91";
+        brightness.dispatchEvent(new dom.window.Event("input",{bubbles:true}));
+        await waitFor(() => button("Discard")?.disabled === false);
+
+        button("Retry reading current website").click();
+        await waitFor(() => popupResponses().some(message =>
+            message.state?.binding.host === "example.test" && message.state.revision === 7));
+        await waitFor(() => button("Preview")?.disabled === false);
+        assert.equal(document.querySelector(".host").textContent,"example.test");
+        assert.equal(brightness.value,"91");
+        assert.equal(button("Retry reading current website"),undefined);
+        assert.equal(button("Temporary On")?.disabled,false);
+        assert.deepEqual(dom.popupPorts[0].sent.map(message => message.action),["read","read"]);
+    } finally {
+        dom.window.close();
+    }
+});
+
+test("mounted popup does not offer website retry for a confirmed non-website binding", async () => {
+    const tab = {id:47,incognito:false,url:"safari-web-extension://extension.test/Generated/popup.html",windowId:4,active:true};
+    const {browser,connect} = popupBrowser(tab,async () => { throw new Error("site snapshot is unavailable"); });
+    routeDocuments(browser,realEvaluate,async () => ({status:"unknown"}));
+    let id = 0;
+    const dom = await popupDOM(connect,() => `00000000-0000-4000-8000-${String(++id).padStart(12,"0")}`);
+    const document = dom.window.document;
+    const button = label => [...document.querySelectorAll("button")].find(item => item.textContent.includes(label));
+    try {
+        await waitFor(() => dom.popupPorts[0]?.peer?.sent.some(message =>
+            message.type === "popupResponse" && message.state?.binding.host === null && message.state.revision === null));
+        await waitFor(() => document.querySelector(".host")?.textContent === "No confirmed website");
+        assert.equal(button("Retry reading current website"),undefined);
+        assert.equal(button("Preview")?.disabled,true);
+        assert.deepEqual(dom.popupPorts[0].sent.map(message => message.action),["read"]);
+    } finally {
+        dom.window.close();
+    }
+});
+
 test("popup hides stale editor and blocks new edits after an unavailable state read", async () => {
     const tab = {id:46,incognito:false,url:"https://example.test/",windowId:4,active:true};
     const {browser,connect} = popupBrowser(tab,async (_application,message) => ({
