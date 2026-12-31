@@ -193,6 +193,18 @@ test("bridge failure rejects an unseen delayed higher-revision reply", () => {
     assert.equal(cache.observe({ ...grant(2), requestID: freshRequestID }), true);
 });
 
+test("refreshing is a wire status and bridge failure is synthesized locally", () => {
+    const refreshing = new NativeAccess();
+    assert.equal(observeAccess(refreshing, { version: 2, revision: 1, status: "refreshing" }), true);
+    assert.equal(refreshing.result.status, "refreshing");
+
+    const failedReply = new NativeAccess();
+    assert.equal(observeAccess(failedReply, { version: 2, revision: 1, status: "bridge-failure" }), false);
+    assert.equal(failedReply.result.status, "unknown");
+    failedReply.bridgeFailed();
+    assert.equal(failedReply.result.status, "bridge-failure");
+});
+
 test("unsupported revisions fence older and same-revision grants until a newer valid result", () => {
     const cache = new NativeAccess();
     const grant = (revision) => ({

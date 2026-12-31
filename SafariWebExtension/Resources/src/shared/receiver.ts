@@ -86,6 +86,8 @@ export interface PreferenceDeliveryContext {
     topDocument: string;
     navigation: number;
     editor?: string;
+    preview?: boolean;
+    temporaryActivation?: boolean;
     systemDark: boolean;
     instant: Date;
     timeZone: string;
@@ -218,6 +220,10 @@ function isUsableDeliveryContext(value: unknown): boolean {
         typeof value.topLevelURL === "string" && value.topLevelURL.length > 0 &&
         typeof value.topDocument === "string" && value.topDocument.length > 0 &&
         typeof value.navigation === "number" && Number.isSafeInteger(value.navigation) && value.navigation >= 0 &&
+        (value.editor === undefined || (typeof value.editor === "string" && value.editor.length > 0)) &&
+        (value.preview === undefined || typeof value.preview === "boolean") &&
+        (value.temporaryActivation === undefined || typeof value.temporaryActivation === "boolean") &&
+        (value.preview !== true || (typeof value.editor === "string" && value.editor.length > 0)) &&
         typeof value.systemDark === "boolean" &&
         isValidInstant(value.instant) &&
         typeof value.timeZone === "string" && value.timeZone.length > 0;
@@ -775,7 +781,8 @@ export function deliverResolvedPreferences(
             receiver.disconnect();
             return false;
         }
-        const active = activationAt(resolved.activation, context.systemDark, context.instant, context.timeZone, context.schedule);
+        const active = context.temporaryActivation ??
+            activationAt(resolved.activation, context.systemDark, context.instant, context.timeZone, context.schedule);
         const delivered = receiver.deliver({
             recipient: context.recipient,
             revision: resolved.revision,
@@ -790,7 +797,7 @@ export function deliverResolvedPreferences(
             policy: {
                 active,
                 useMyTheme: resolved.useMyTheme,
-                preview: false,
+                preview: context.preview === true,
             },
         });
         return delivered;

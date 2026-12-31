@@ -50,7 +50,7 @@ export function installContent(win:Window, connect:()=>Port, renderer:Renderer, 
             }, {once:true});
         }),
         resolve:value => value,
-        apply:({resolved,access,paused}, isCurrent) => {
+        apply:({resolved,access,paused,editor,preview,temporaryActivation}, isCurrent) => {
             const data = binding;
             if (!data || paused !== false || !isCurrent() || access.status !== "valid") throw new Error("inactive");
             let effect:Effect | undefined;
@@ -70,6 +70,7 @@ export function installContent(win:Window, connect:()=>Port, renderer:Renderer, 
             const authority = new DocumentReceiver(data.recipient, () => ({
                 grant:isCurrent() ? "granted" : "denied", paused, access, nativeAppearance:"unknown",
                 topDocument:data.topDocument, navigation:data.navigation, topLevelURL:data.topLevelURL,
+                editor:isCurrent() ? editor : undefined,
             }), Date.now, (_,appearance,context) => {
                 if (!context || !appearance || !isCurrent()) throw new Error("retired");
                 const resourceLoader = context.createResourceLoader({granted:url => new Promise<boolean>(resolve => {
@@ -90,7 +91,8 @@ export function installContent(win:Window, connect:()=>Port, renderer:Renderer, 
                 }};
             }, undefined, {appearance:monitor});
             const context = {...data, systemDark:win.matchMedia("(prefers-color-scheme: dark)").matches,
-                instant:new Date(), timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone};
+                instant:new Date(), timeZone:Intl.DateTimeFormat().resolvedOptions().timeZone,
+                editor, preview, temporaryActivation};
             if (!deliverResolvedPreferences(authority,context,resolved) || !isCurrent()) {
                 authority.disconnect();
                 throw new Error("invalid-delivery");
