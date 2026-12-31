@@ -55,10 +55,18 @@ export type Wire =
     | PopupResponse;
 
 type Frame = {port:Port; recipient:ReceiverAddress; url:string};
+type PagePreview = {editor:string; baseRevision:number; scope:Record<string,unknown>; edits:Record<string,unknown>};
+type PagePendingSave = {binding:PopupBinding;command:SaveCommand;preview?:PagePreview};
+type PageSaveOperation = {
+    binding:PopupBinding;command:SaveCommand;promise:Promise<SaveOutcome>;preview?:PagePreview;receiptRevision?:number;
+};
 type Page = {
     frames:Map<number,Frame>; top:Frame; generation:number; revision:number;
     locationPending:boolean; queued:boolean; active:boolean; navigation:number; windowId?:number;
-    preview?:{editor:string; baseRevision:number; scope:Record<string,unknown>; edits:Record<string,unknown>};
+    preview?:PagePreview;
+    // Keep in-flight saves and the newest verified receipt on the live document for popup retries.
+    saveOperations:Map<string,PageSaveOperation>;
+    pendingSave?:PagePendingSave;
 };
 export const channel = "appearance-v1";
 
@@ -185,6 +193,13 @@ export function routeDocuments(
             if (page.locationPending) send(page.top,{type:"checkLocation"});
             else void refresh(page);
         });
+    }
+
+    function scheduleCurrentHostPage(binding:PopupBinding) {
+        if (binding.host === null) return;
+        const page = pages.get(binding.tab);
+        if (page && page.top.recipient.privateBrowsing === binding.privateBrowsing &&
+            new URL(page.top.url).hostname === binding.host) schedule(page);
     }
 
     /** Reads one active tab and binds any website state to its current authority generations. */
@@ -367,8 +382,6 @@ export function routeDocuments(
         const editor = crypto.randomUUID();
         const requests = new Set<string>();
         const seenRequestIDs = new Set<string>();
-        let pendingSave:{binding:PopupBinding;command:SaveCommand;preview?:Page["preview"]}|undefined;
-        const saveOperations = new Map<string,{command:SaveCommand;promise:Promise<SaveOutcome>;preview?:Page["preview"]}>();
         let closed = false;
         function reply(requestID:string, status:PopupResponse["status"], state?:PopupState) {
             if (closed) return;
@@ -429,11 +442,7 @@ export function routeDocuments(
                             : await temporary.restore(tab,privateBrowsing);
                         if (closed) return;
                         const current = await activePopupState();
-                        // A reload can replace the page while storage is pending. Schedule only a current page
-                        // for the same host and private context; refresh checks its live browser binding.
-                        const currentPage = pages.get(tab);
-                        if (changed && currentPage && currentPage.top.recipient.privateBrowsing === privateBrowsing &&
-                            new URL(currentPage.top.url).hostname === host) schedule(currentPage);
+                        if (changed) scheduleCurrentHostPage(state.binding);
                         reply(value.requestID,changed && current && samePopupBinding(state.binding,current.binding) ? "ready" : "unavailable",current);
                         return;
                     }
@@ -475,40 +484,75 @@ export function routeDocuments(
                             reply(value.requestID,"invalid",state);
                             return;
                         }
+                        if (!page) {
+                            reply(value.requestID,"unavailable",state);
+                            return;
+                        }
                         const target = value.destination === "host"
                             ? {scope:{kind:"host",host:state.binding.host},expected:state.expectedHost}
                             : {scope:{kind:"global"},expected:state.expectedDefault};
-                        let operation = saveOperations.get(command.operationID);
+                        let operation = page.saveOperations.get(command.operationID);
                         if (operation && !sameSaveCommand(operation.command,command)) {
                             reply(value.requestID,"invalid",state);
                             return;
                         }
-                        const verifiedRetry = operation ? (await operation.promise).status === "saved" : false;
-                        if (pendingSave) {
-                            if (samePopupEditor(pendingSave.binding,state.binding)) {
-                                if (!sameSaveCommand(pendingSave.command,command)) {
+                        if (operation && !samePopupEditor(operation.binding,state.binding)) {
+                            reply(value.requestID,"unavailable",state);
+                            return;
+                        }
+                        let retryingPending = false;
+                        let pendingPreview:PagePreview|undefined;
+                        if (page.pendingSave) {
+                            if (samePopupEditor(page.pendingSave.binding,state.binding)) {
+                                if (!sameSaveCommand(page.pendingSave.command,command)) {
                                     reply(value.requestID,"unavailable",state);
                                     return;
                                 }
-                            } else if (!operation) pendingSave = undefined;
+                                retryingPending = true;
+                                pendingPreview = page.pendingSave.preview;
+                            } else if (!operation) page.pendingSave = undefined;
                         }
-                        if (!pendingSave && !operation) {
-                            if (!verifiedRetry && (command.baseRevision !== state.revision ||
+                        const verifiedRetry = operation ? (await operation.promise).status === "saved" : false;
+                        if (!operation) {
+                            if (!retryingPending && !verifiedRetry && (command.baseRevision !== state.revision ||
+                                command.baseRevision < page.revision ||
                                 JSON.stringify(command.target.scope) !== JSON.stringify(target.scope) ||
                                 command.target.expected !== target.expected)) {
                                 reply(value.requestID,"invalid",state);
                                 return;
                             }
-                            pendingSave = {binding:state.binding,command,
-                                preview:page?.preview?.editor === editor ? page.preview : undefined};
-                        }
-                        if (!operation) {
+                            const preview = retryingPending ? pendingPreview :
+                                page.preview?.editor === editor ? page.preview : undefined;
                             const promise = commitDraft(command,writePreference);
-                            operation = {command,promise,preview:pendingSave?.preview};
-                            saveOperations.set(command.operationID,operation);
+                            const createdOperation:PageSaveOperation = {binding:state.binding,command,promise,preview};
+                            operation = createdOperation;
+                            if (!retryingPending) page.pendingSave = {binding:state.binding,command,preview};
+                            page.saveOperations.set(command.operationID,createdOperation);
                             void promise.then(outcome => {
-                                if (outcome.status !== "saved" && saveOperations.get(command.operationID) === operation)
-                                    saveOperations.delete(command.operationID);
+                                if (page.saveOperations.get(command.operationID) !== createdOperation) return;
+                                if (outcome.status !== "saved") {
+                                    page.saveOperations.delete(command.operationID);
+                                    return;
+                                }
+                                createdOperation.receiptRevision = outcome.receipt.revision;
+                                page.revision = Math.max(page.revision,outcome.receipt.revision);
+                                const preview = createdOperation.preview;
+                                if (preview && page.preview === preview) page.preview = undefined;
+                                createdOperation.preview = undefined;
+                                if (page.pendingSave && samePopupEditor(page.pendingSave.binding,createdOperation.binding) &&
+                                    sameSaveCommand(page.pendingSave.command,createdOperation.command)) page.pendingSave = undefined;
+                                for (const [operationID,cached] of page.saveOperations) {
+                                    if (cached !== createdOperation && cached.receiptRevision !== undefined &&
+                                        cached.receiptRevision <= outcome.receipt.revision) {
+                                        page.saveOperations.delete(operationID);
+                                    }
+                                }
+                                if ([...page.saveOperations.values()].some(cached => cached !== createdOperation &&
+                                    cached.receiptRevision !== undefined &&
+                                    cached.receiptRevision > outcome.receipt.revision)) {
+                                    page.saveOperations.delete(command.operationID);
+                                }
+                                scheduleCurrentHostPage(createdOperation.binding);
                             });
                         }
                         const outcome = await operation.promise;
@@ -519,11 +563,6 @@ export function routeDocuments(
                                 current);
                             return;
                         }
-                        if (pendingSave && samePopupEditor(pendingSave.binding,state.binding) &&
-                            sameSaveCommand(pendingSave.command,command)) pendingSave = undefined;
-                        const previewAtAdmission = operation.preview;
-                        if (previewAtAdmission && page?.preview === previewAtAdmission) page.preview = undefined;
-                        if (page && page.top.url === state.binding.url) schedule(page);
                         let current:PopupState|undefined;
                         try { current = await activePopupState(); } catch { current = undefined; }
                         reply(value.requestID,"saved",current);
@@ -585,7 +624,8 @@ export function routeDocuments(
             if (prior) retire(prior);
             advanceTabLifecycle(tab);
             pages.set(tab,{top:item, frames:new Map(), generation:0, revision:-1,
-                locationPending:false, queued:false, active:sender.tab?.active === true, navigation:++navigation, windowId:sender.tab?.windowId});
+                    locationPending:false, queued:false, active:sender.tab?.active === true, navigation:++navigation,
+                    windowId:sender.tab?.windowId,saveOperations:new Map()});
         }
         const page = pages.get(tab);
         if (!page || page.top.recipient.privateBrowsing !== privateBrowsing || sender.tab?.url !== page.top.url) return port.disconnect();

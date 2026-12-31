@@ -151,8 +151,8 @@ function connectedPort(connect, name, sender) {
     return client;
 }
 
-function actualPreferenceProjection(revision = 7, hostFields) {
-    const url = "https://example.test/";
+function actualPreferenceProjection(revision = 7, hostFields, host = "example.test") {
+    const url = `https://${host}/`;
     const matching = realEvaluate({op:"matching-scopes",url});
     const scopes = [
         {scope:{kind:"global"},state:"present",incarnation:"global",fields:{}},
@@ -1030,6 +1030,230 @@ test("a lost response after verified save retries the same operation without ano
     popup.disconnect();
 });
 
+test("a replacement popup port recovers its live page's committed save receipt", async () => {
+    const tab = {id:44,incognito:false,url:"https://example.test/",windowId:4,active:true};
+    let projection = actualPreferenceProjection(7,{useMyTheme:true,brightness:100});
+    const {browser,connect} = popupBrowser(tab,async (_application,message) => ({
+        version:1,requestID:message.requestID,operation:"readCommittedAppearance",status:"success",projection:clone(projection),
+    }));
+    const writes = [];
+    let releaseWrite;
+    let markWriteStarted;
+    const writeStarted = new Promise(resolve => { markWriteStarted = resolve; });
+    routeDocuments(browser,realEvaluate,async () => ({status:"valid",evidence:{validity:{kind:"nonExpiring"}}}),undefined,
+        command => new Promise(resolve => {
+            writes.push(clone(command));
+            markWriteStarted();
+            releaseWrite = () => {
+                projection = actualPreferenceProjection(command.baseRevision + 1,{useMyTheme:true,...command.edits});
+                resolve({version:command.version,operationID:command.operationID,revision:command.baseRevision + 1,
+                    scope:command.target.scope,incarnation:"00000000-0000-4000-8000-000000000003",
+                    fields:{useMyTheme:true,...command.edits}});
+            };
+        }));
+    const page = new PopupPort({id:"extension.test",tab,frameId:0,documentId:"doc-44",url:tab.url});
+    page.name = channel;
+    connect.emit(page);
+    const popupURL = browser.runtime.getURL("Generated/popup.html");
+    const firstPopup = new PopupPort({id:"extension.test",url:popupURL});
+    connect.emit(firstPopup);
+    let retryPopup;
+    try {
+        const firstReadID = "00000000-0000-4000-8000-000000000021";
+        firstPopup.receive({type:"popupRequest",requestID:firstReadID,action:"read"});
+        await waitFor(() => firstPopup.sent.some(message => message.requestID === firstReadID && message.status === "ready"));
+        const firstState = firstPopup.sent.find(message => message.requestID === firstReadID).state;
+        const command = {version:1,operationID:"00000000-0000-4000-8000-000000000022",baseRevision:firstState.revision,
+            target:{scope:{kind:"host",host:firstState.binding.host},expected:firstState.expectedHost},
+            action:"edit",edits:{brightness:91}};
+        firstPopup.receive({type:"popupRequest",requestID:"00000000-0000-4000-8000-000000000027",action:"preview",
+            binding:firstState.binding,edits:command.edits});
+        await waitFor(() => page.sent.some(message => message.type === "decision" && message.preview === true &&
+            message.resolved.appearance.brightness === 91));
+        const firstPreview = page.sent.filter(message => message.type === "decision" && message.preview === true &&
+            message.resolved.appearance.brightness === 91).at(-1);
+        firstPopup.receive({type:"popupRequest",requestID:"00000000-0000-4000-8000-000000000023",action:"save",
+            binding:firstState.binding,destination:"host",edits:command.edits,command});
+        await writeStarted;
+        firstPopup.disconnect();
+        releaseWrite();
+        releaseWrite = undefined;
+
+        retryPopup = new PopupPort({id:"extension.test",url:popupURL});
+        connect.emit(retryPopup);
+        const readID = "00000000-0000-4000-8000-000000000024";
+        retryPopup.receive({type:"popupRequest",requestID:readID,action:"read"});
+        await waitFor(() => retryPopup.sent.some(message => message.requestID === readID && message.status === "ready"));
+        const retryState = retryPopup.sent.find(message => message.requestID === readID).state;
+        assert.equal(retryState.revision,8);
+        assert.equal(samePopupEditor(firstState.binding,retryState.binding),true);
+        const previewID = "00000000-0000-4000-8000-000000000025";
+        retryPopup.receive({type:"popupRequest",requestID:previewID,action:"preview",binding:retryState.binding,edits:{brightness:84}});
+        await waitFor(() => page.sent.some(message => message.type === "decision" && message.preview === true &&
+            message.resolved.appearance.brightness === 84));
+        const newerPreview = page.sent.filter(message => message.type === "decision" && message.preview === true &&
+            message.resolved.appearance.brightness === 84).at(-1);
+        assert.notEqual(newerPreview.editor,firstPreview.editor);
+
+        const retryID = "00000000-0000-4000-8000-000000000026";
+        const retryRequest = {type:"popupRequest",requestID:retryID,action:"save",binding:retryState.binding,
+            destination:"host",edits:command.edits,command};
+        assert.equal(retryRequest.command.operationID,command.operationID);
+        assert.deepEqual(retryRequest.command,command);
+        retryPopup.receive(retryRequest);
+        await waitFor(() => retryPopup.sent.some(message => message.requestID === retryID));
+        const receipt = retryPopup.sent.find(message => message.requestID === retryID);
+        assert.equal(receipt.status,"saved");
+        assert.equal(receipt.state?.revision,8);
+        assert.equal(receipt.state?.previewActive,true);
+        assert.equal(writes.length,1);
+        assert.deepEqual(writes[0],command);
+        assert.equal(firstPopup.sent.some(message => message.requestID === "00000000-0000-4000-8000-000000000023" &&
+            message.status === "saved"),false);
+        await waitFor(() => page.sent.filter(message => message.type === "decision").at(-1)?.preview === true &&
+            page.sent.filter(message => message.type === "decision").at(-1)?.resolved.appearance.brightness === 84);
+    } finally {
+        releaseWrite?.();
+        if (!firstPopup.closed) firstPopup.disconnect();
+        if (retryPopup && !retryPopup.closed) retryPopup.disconnect();
+        if (!page.closed) page.disconnect();
+    }
+});
+
+test("a page keeps one completed receipt beside pending saves and rejects an evicted replay", async () => {
+    const tab = {id:45,incognito:false,url:"https://example.test/",windowId:4,active:true};
+    let projection = actualPreferenceProjection(7,{useMyTheme:true,brightness:100});
+    const writes = [];
+    const finishWrite = new Map();
+    const {browser,connect} = popupBrowser(tab,async (_application,message) => ({
+        version:1,requestID:message.requestID,operation:"readCommittedAppearance",status:"success",projection:clone(projection),
+    }));
+    const originalContains = browser.permissions.contains.bind(browser.permissions);
+    let holdFinalGrant = false;
+    let permissionCalls = 0;
+    let markFinalGrantStarted;
+    const finalGrantStarted = new Promise(resolve => { markFinalGrantStarted = resolve; });
+    let releaseFinalGrant;
+    browser.permissions.contains = async query => {
+        if (holdFinalGrant && ++permissionCalls === 2) {
+            await new Promise(resolve => { releaseFinalGrant = resolve; markFinalGrantStarted(); });
+            return true;
+        }
+        return originalContains(query);
+    };
+    routeDocuments(browser,realEvaluate,async () => ({status:"valid",evidence:{validity:{kind:"nonExpiring"}}}),undefined,
+        command => new Promise(resolve => {
+            writes.push(clone(command));
+            let completed = false;
+            finishWrite.set(command.operationID,() => {
+                if (completed) return;
+                completed = true;
+                const revision = command.baseRevision + 1;
+                projection = actualPreferenceProjection(revision,{useMyTheme:true,...command.edits});
+                resolve({version:command.version,operationID:command.operationID,revision,
+                    scope:command.target.scope,incarnation:"00000000-0000-4000-8000-000000000003",
+                    fields:{useMyTheme:true,...command.edits}});
+            });
+        }));
+    const page = new PopupPort({id:"extension.test",tab,frameId:0,documentId:"doc-45",url:tab.url});
+    page.name = channel;
+    connect.emit(page);
+    const popupURL = browser.runtime.getURL("Generated/popup.html");
+    const firstPopup = new PopupPort({id:"extension.test",url:popupURL});
+    connect.emit(firstPopup);
+    const secondPopup = new PopupPort({id:"extension.test",url:popupURL});
+    const thirdPopup = new PopupPort({id:"extension.test",url:popupURL});
+    const read = async (port,requestID) => {
+        port.receive({type:"popupRequest",requestID,action:"read"});
+        await waitFor(() => port.sent.some(message => message.requestID === requestID && message.status === "ready"));
+        return port.sent.find(message => message.requestID === requestID).state;
+    };
+    const sendSave = (port,requestID,binding,command) => port.receive({type:"popupRequest",requestID,action:"save",
+        binding,destination:"host",edits:command.edits,command});
+    try {
+        const firstState = await read(firstPopup,"00000000-0000-4000-8000-000000000041");
+        const commandA = {version:1,operationID:"00000000-0000-4000-8000-000000000042",
+            baseRevision:firstState.revision,target:{scope:{kind:"host",host:firstState.binding.host},expected:firstState.expectedHost},
+            action:"edit",edits:{brightness:91}};
+        sendSave(firstPopup,"00000000-0000-4000-8000-000000000043",firstState.binding,commandA);
+        await waitFor(() => writes.length === 1 && finishWrite.has(commandA.operationID));
+        finishWrite.get(commandA.operationID)();
+        await waitFor(() => firstPopup.sent.some(message => message.requestID === "00000000-0000-4000-8000-000000000043" &&
+            message.status === "saved"));
+        await waitFor(() => page.sent.filter(message => message.type === "decision").at(-1)?.resolved.appearance.brightness === 91);
+        firstPopup.disconnect();
+
+        connect.emit(secondPopup);
+        const secondState = await read(secondPopup,"00000000-0000-4000-8000-000000000044");
+        assert.equal(samePopupEditor(firstState.binding,secondState.binding),true);
+        sendSave(secondPopup,"00000000-0000-4000-8000-000000000045",secondState.binding,commandA);
+        await waitFor(() => secondPopup.sent.some(message => message.requestID === "00000000-0000-4000-8000-000000000045"));
+        assert.equal(secondPopup.sent.find(message => message.requestID === "00000000-0000-4000-8000-000000000045").status,"saved");
+        assert.equal(writes.length,1);
+
+        const commandB = {...commandA,operationID:"00000000-0000-4000-8000-000000000046",
+            baseRevision:secondState.revision,edits:{brightness:92}};
+        sendSave(secondPopup,"00000000-0000-4000-8000-000000000047",secondState.binding,commandB);
+        await waitFor(() => writes.length === 2 && finishWrite.has(commandB.operationID));
+        connect.emit(thirdPopup);
+        const thirdState = await read(thirdPopup,"00000000-0000-4000-8000-000000000048");
+        assert.equal(samePopupEditor(secondState.binding,thirdState.binding),true);
+        holdFinalGrant = true;
+        permissionCalls = 0;
+        sendSave(thirdPopup,"00000000-0000-4000-8000-000000000049",thirdState.binding,commandB);
+        await finalGrantStarted;
+        assert.equal(thirdPopup.sent.some(message => message.requestID === "00000000-0000-4000-8000-000000000049"),false);
+        assert.equal(writes.length,2);
+
+        releaseFinalGrant();
+        // Let the current state read reach the saved operation before settling its writer.
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(thirdPopup.sent.some(message => message.requestID === "00000000-0000-4000-8000-000000000049"),false);
+        finishWrite.get(commandB.operationID)();
+        await waitFor(() => thirdPopup.sent.some(message => message.requestID === "00000000-0000-4000-8000-000000000049"));
+        const pendingRetry = thirdPopup.sent.find(message => message.requestID === "00000000-0000-4000-8000-000000000049");
+        assert.equal(pendingRetry.status,"saved",JSON.stringify(pendingRetry));
+        await waitFor(() => secondPopup.sent.some(message => message.requestID === "00000000-0000-4000-8000-000000000047" &&
+            message.status === "saved"));
+        await waitFor(() => page.sent.filter(message => message.type === "decision").at(-1)?.resolved.appearance.brightness === 92);
+        assert.deepEqual(writes[0],commandA);
+        assert.deepEqual(writes[1],commandB);
+
+        const currentState = await read(thirdPopup,"00000000-0000-4000-8000-000000000055");
+        assert.equal(currentState.revision,9);
+        sendSave(thirdPopup,"00000000-0000-4000-8000-000000000056",currentState.binding,commandB);
+        await waitFor(() => thirdPopup.sent.some(message => message.requestID === "00000000-0000-4000-8000-000000000056"));
+        assert.equal(thirdPopup.sent.find(message => message.requestID === "00000000-0000-4000-8000-000000000056").status,"saved");
+        assert.equal(writes.length,2);
+
+        const beforePermissionChange = page.sent.filter(message => message.type === "decision").length;
+        browser.permissions.onRemoved.emit();
+        browser.permissions.onAdded.emit();
+        await waitFor(() => page.sent.filter(message => message.type === "decision").length > beforePermissionChange);
+        const changedPermissionState = await read(thirdPopup,"00000000-0000-4000-8000-000000000053");
+        assert.equal(samePopupEditor(secondState.binding,changedPermissionState.binding),false);
+        sendSave(thirdPopup,"00000000-0000-4000-8000-000000000054",changedPermissionState.binding,commandB);
+        await waitFor(() => thirdPopup.sent.some(message => message.requestID === "00000000-0000-4000-8000-000000000054"));
+        assert.equal(thirdPopup.sent.find(message => message.requestID === "00000000-0000-4000-8000-000000000054").status,"unavailable");
+        assert.equal(writes.length,2);
+
+        projection = actualPreferenceProjection(7,{useMyTheme:true,brightness:100});
+        const staleState = await read(thirdPopup,"00000000-0000-4000-8000-000000000050");
+        assert.equal(staleState.revision,7);
+        sendSave(thirdPopup,"00000000-0000-4000-8000-000000000051",staleState.binding,commandA);
+        await waitFor(() => thirdPopup.sent.some(message => message.requestID === "00000000-0000-4000-8000-000000000051") ||
+            writes.length > 2);
+        assert.equal(writes.length,2);
+        assert.equal(thirdPopup.sent.find(message => message.requestID === "00000000-0000-4000-8000-000000000051").status,"invalid");
+        assert.equal(writes.length,2);
+    } finally {
+        releaseFinalGrant?.();
+        for (const finish of finishWrite.values()) finish();
+        for (const popup of [firstPopup,secondPopup,thirdPopup]) if (!popup.closed) popup.disconnect();
+        if (!page.closed) page.disconnect();
+    }
+});
+
 test("popup read fails closed if the active tab changes while native data is pending", async () => {
     const tabOne = {id:1,incognito:false,url:"https://example.test/",windowId:3,active:true};
     const tabTwo = {id:2,incognito:false,url:"https://other.test/",windowId:3,active:true};
@@ -1652,6 +1876,96 @@ test("temporary writes refresh a same-host page that replaced its document while
         firstPage.disconnect();
     }
 });
+
+for (const replacement of [
+    {name:"same host",host:"example.test",incognito:false,refresh:true},
+    {name:"different host",host:"replacement.test",incognito:false,refresh:false},
+    {name:"different private context",host:"example.test",incognito:true,refresh:false},
+]) {
+    test(`saved writes ${replacement.refresh ? "refresh" : "do not refresh"} a replacement at a ${replacement.name}`, async () => {
+        const initialTab = {id:91,incognito:false,url:"https://example.test/",windowId:4,active:true};
+        let activeTab = initialTab;
+        let projection = actualPreferenceProjection(7,{useMyTheme:true,brightness:100});
+        const {browser,connect} = popupBrowser(initialTab,async (_application,message) => ({
+            version:1,requestID:message.requestID,operation:"readCommittedAppearance",status:"success",projection:clone(projection),
+        }));
+        browser.tabs.query = async () => [{...activeTab,active:true}];
+        browser.tabs.get = async id => id === activeTab.id ? {...activeTab,active:true} : undefined;
+        let writes = 0;
+        let releaseWrite;
+        let markWriteStarted;
+        const writeStarted = new Promise(resolve => { markWriteStarted = resolve; });
+        routeDocuments(browser,realEvaluate,async () => ({status:"valid",evidence:{validity:{kind:"nonExpiring"}}}),undefined,
+            command => new Promise(resolve => {
+                writes++;
+                markWriteStarted();
+                releaseWrite = () => {
+                    const fields = replacement.host === "example.test"
+                        ? {useMyTheme:true,...command.edits} : {useMyTheme:true,brightness:100};
+                    projection = actualPreferenceProjection(command.baseRevision + 1,fields,replacement.host);
+                    resolve({version:command.version,operationID:command.operationID,revision:command.baseRevision + 1,
+                        scope:command.target.scope,incarnation:"00000000-0000-4000-8000-000000000003",
+                        fields:{useMyTheme:true,...command.edits}});
+                };
+            }));
+        const firstPage = new PopupPort({id:"extension.test",tab:initialTab,frameId:0,documentId:"doc-91-first",url:initialTab.url});
+        firstPage.name = channel;
+        connect.emit(firstPage);
+        const popup = new PopupPort({id:"extension.test",url:browser.runtime.getURL("Generated/popup.html")});
+        connect.emit(popup);
+        let replacementPage;
+        try {
+            await waitFor(() => firstPage.sent.some(message => message.type === "decision"));
+            popup.receive({type:"popupRequest",requestID:"00000000-0000-4000-8000-000000000031",action:"read"});
+            await waitFor(() => popup.sent.some(message => message.requestID === "00000000-0000-4000-8000-000000000031" &&
+                message.status === "ready"));
+            const binding = popup.sent.find(message => message.requestID === "00000000-0000-4000-8000-000000000031").state.binding;
+            const command = {version:1,operationID:"00000000-0000-4000-8000-000000000032",baseRevision:binding.revision,
+                target:{scope:{kind:"host",host:binding.host},expected:binding.expectedHost},
+                action:"edit",edits:{brightness:91}};
+            const saveID = "00000000-0000-4000-8000-000000000033";
+            popup.receive({type:"popupRequest",requestID:saveID,action:"save",binding,destination:"host",
+                edits:command.edits,command});
+            await writeStarted;
+
+            activeTab = {id:initialTab.id,incognito:replacement.incognito,url:`https://${replacement.host}/`,windowId:4,active:true};
+            projection = actualPreferenceProjection(7,{useMyTheme:true,brightness:100},replacement.host);
+            browser.tabs.onUpdated.emit(initialTab.id,{status:"loading"});
+            assert.equal(firstPage.closed,true);
+            replacementPage = new PopupPort({id:"extension.test",tab:activeTab,frameId:0,
+                documentId:"doc-91-replacement",url:activeTab.url});
+            replacementPage.name = channel;
+            connect.emit(replacementPage);
+            await waitFor(() => replacementPage.sent.length > 0 || replacementPage.closed);
+            assert.equal(replacementPage.closed,false,JSON.stringify(replacementPage.sent));
+            await waitFor(() => replacementPage.sent.some(message => message.type === "decision"));
+            const beforeDecisions = replacementPage.sent.filter(message => message.type === "decision").length;
+            const beforeInvalidations = replacementPage.sent.filter(message => message.type === "invalidate").length;
+
+            releaseWrite();
+            await waitFor(() => popup.sent.some(message => message.requestID === saveID && message.status === "saved"));
+            assert.equal(writes,1);
+            const savedReply = popup.sent.find(message => message.requestID === saveID && message.status === "saved");
+            assert.equal(savedReply.state?.binding.document,"doc-91-replacement");
+            assert.equal(savedReply.state?.binding.host,replacement.host);
+            assert.equal(savedReply.state?.binding.privateBrowsing,replacement.incognito);
+            if (replacement.refresh) {
+                await waitFor(() => replacementPage.sent.some(message => message.type === "decision" &&
+                    message.resolved.appearance.brightness === 91));
+                assert.ok(replacementPage.sent.filter(message => message.type === "decision").length > beforeDecisions);
+                assert.ok(replacementPage.sent.filter(message => message.type === "invalidate").length > beforeInvalidations);
+            } else {
+                assert.equal(replacementPage.sent.filter(message => message.type === "decision").length,beforeDecisions);
+                assert.equal(replacementPage.sent.filter(message => message.type === "invalidate").length,beforeInvalidations);
+            }
+        } finally {
+            releaseWrite?.();
+            if (!popup.closed) popup.disconnect();
+            if (!firstPage.closed) firstPage.disconnect();
+            if (replacementPage && !replacementPage.closed) replacementPage.disconnect();
+        }
+    });
+}
 
 for (const replacement of [
     {name:"different host",url:"https://other.test/",incognito:false},
