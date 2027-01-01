@@ -587,7 +587,8 @@ struct AppFeature {
     @Dependency(\.uuid)
     var uuid
 
-    @Dependency(\.appSetupClient) var appSetupClient
+    @Dependency(\.appSetupClient)
+    var appSetupClient
 
     var body: some ReducerOf<Self> {
         Reduce { state, action in
@@ -713,19 +714,25 @@ struct AppFeature {
                 }
 
             case .onboardingSkipped:
-                guard !state.hasDismissedOnboarding else { return .none }
+                guard !state.hasDismissedOnboarding else {
+                    return .none
+                }
+
                 state.hasDismissedOnboarding = true
-                let appSetupClient = appSetupClient
+                let setupClient = appSetupClient
                 return .run { _ in
-                    appSetupClient.dismissOnboarding()
+                    setupClient.dismissOnboarding()
                 }
 
             case .safariExtensionStatusCheckTapped:
-                guard !state.isCheckingSafariExtensionStatus else { return .none }
+                guard !state.isCheckingSafariExtensionStatus else {
+                    return .none
+                }
+
                 state.isCheckingSafariExtensionStatus = true
-                let appSetupClient = appSetupClient
+                let setupClient = appSetupClient
                 return .run { send in
-                    let isEnabled = await appSetupClient.readExtensionStatus()
+                    let isEnabled = await setupClient.readExtensionStatus()
                     await send(.safariExtensionStatusCheckCompleted(isEnabled))
                 }
 
@@ -735,12 +742,15 @@ struct AppFeature {
                 return .none
 
             case .safariSettingsTapped:
-                guard !state.isOpeningSafariSettings else { return .none }
+                guard !state.isOpeningSafariSettings else {
+                    return .none
+                }
+
                 state.isOpeningSafariSettings = true
                 state.safariSettingsHandoffFailed = false
-                let appSetupClient = appSetupClient
+                let setupClient = appSetupClient
                 return .run { send in
-                    let succeeded = await appSetupClient.openExtensionSettings()
+                    let succeeded = await setupClient.openExtensionSettings()
                     await send(.safariSettingsHandoffCompleted(succeeded))
                 }
 

@@ -18,18 +18,6 @@ struct AppSetupClient: Sendable {
     var readExtensionStatus: @Sendable () async -> Bool?
     var openExtensionSettings: @Sendable () async -> Bool
 
-    init(
-        hasDismissedOnboarding: @escaping @Sendable () -> Bool,
-        dismissOnboarding: @escaping @Sendable () -> Void,
-        readExtensionStatus: @escaping @Sendable () async -> Bool?,
-        openExtensionSettings: @escaping @Sendable () async -> Bool
-    ) {
-        self.hasDismissedOnboarding = hasDismissedOnboarding
-        self.dismissOnboarding = dismissOnboarding
-        self.readExtensionStatus = readExtensionStatus
-        self.openExtensionSettings = openExtensionSettings
-    }
-
     static let live = Self(
         hasDismissedOnboarding: {
             UserDefaults.standard.bool(forKey: dismissalKey)
@@ -54,7 +42,9 @@ struct AppSetupClient: Sendable {
 
     /// Reads Safari's extension-wide enabled state. Safari does not report per-site grants here.
     private static func readSafariExtensionStatus() async -> Bool? {
-        guard let identifier = extensionIdentifier() else { return nil }
+        guard let identifier = extensionIdentifier() else {
+            return nil
+        }
 
         #if os(macOS)
         do {
@@ -79,7 +69,9 @@ struct AppSetupClient: Sendable {
     }
 
     private static func openSafariExtensionSettings() async -> Bool {
-        guard let identifier = extensionIdentifier() else { return false }
+        guard let identifier = extensionIdentifier() else {
+            return false
+        }
 
         #if os(macOS)
         do {
@@ -107,6 +99,7 @@ struct AppSetupClient: Sendable {
         guard let applicationIdentifier = Bundle.main.bundleIdentifier, !applicationIdentifier.isEmpty else {
             return nil
         }
+
         return "\(applicationIdentifier).Extension"
     }
 }

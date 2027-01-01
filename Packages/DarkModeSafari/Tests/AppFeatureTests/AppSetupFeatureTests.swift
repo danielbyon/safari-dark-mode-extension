@@ -6,9 +6,9 @@ import Testing
 @MainActor
 struct AppSetupFeatureTests {
     @Test
-    func skipPersistsOnlyLocalOnboardingDismissal() async {
+    func skipPersistsOnlyLocalOnboardingDismissal() async throws {
         let suiteName = "AppSetupFeatureTests.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suiteName)!
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         let client = AppSetupClient(

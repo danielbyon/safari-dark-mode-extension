@@ -10,12 +10,13 @@ import Testing
 struct AppViewSnapshotTests {
     @Test
     func adaptiveSettingsAndLargeTextRecovery() {
-        let readyState = AppFeature.State(
+        var readyState = AppFeature.State(
             hasStartedPauseRead: true,
             pauseSnapshot: PauseEverywhereSnapshot(isPaused: false, revision: 3, incarnation: "device"),
             hasStartedActivationRead: true,
             activationSnapshot: DeviceActivationSnapshot(mode: .followSystem, revision: 3, incarnation: "device")
         )
+        readyState.hasDismissedOnboarding = true
 
         let compactHost = NSHostingView(rootView: AppView(pauseSession: session(initialState: readyState))
             .environment(\.horizontalSizeClass, .compact)
@@ -41,12 +42,13 @@ struct AppViewSnapshotTests {
         macHost.frame = NSRect(x: 0, y: 0, width: 1_180, height: 820)
         assertSnapshot(of: macHost, as: .image, named: "mac-settings", record: .never)
 
-        let recoveryState = AppFeature.State(
+        var recoveryState = AppFeature.State(
             hasStartedPauseRead: true,
             pauseRequestFailure: .conflictReadbackFailed,
             hasStartedActivationRead: true,
             activationRequestFailure: .conflictReadbackFailed
         )
+        recoveryState.hasDismissedOnboarding = true
         let recoveryHost = NSHostingView(rootView: AppView(pauseSession: session(initialState: recoveryState))
             .environment(\.horizontalSizeClass, .compact)
             .environment(\.dynamicTypeSize, .accessibility3)

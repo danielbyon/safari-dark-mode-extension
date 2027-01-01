@@ -383,12 +383,22 @@
         }
       }
     },
-    "On earlier iOS versions, open Settings > Safari > Extensions, choose Dark Mode for Safari, and enable it." : {
+    "For iOS/iPadOS 17, open Settings > Safari > Extensions > Dark Mode for Safari, then turn on Allow Extension." : {
       "localizations" : {
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "On earlier iOS versions, open Settings > Safari > Extensions, choose Dark Mode for Safari, and enable it."
+            "value" : "For iOS/iPadOS 17, open Settings > Safari > Extensions > Dark Mode for Safari, then turn on Allow Extension."
+          }
+        }
+      }
+    },
+    "For iOS/iPadOS 18+, open Settings > Apps > Safari > Extensions > Dark Mode for Safari, then turn on Allow Extension." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "For iOS/iPadOS 18+, open Settings > Apps > Safari > Extensions > Dark Mode for Safari, then turn on Allow Extension."
           }
         }
       }

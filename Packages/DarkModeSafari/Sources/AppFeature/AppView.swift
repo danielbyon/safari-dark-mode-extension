@@ -354,8 +354,11 @@ public struct AppView: View {
         #elseif os(iOS)
         if #available(iOS 26.2, *) {
             safariExtensionButtons
+        } else if #available(iOS 18, *) {
+            Text(verbatim: AppFeatureStrings.manualSafariSetupIOS18AndLater)
+                .font(.footnote)
         } else {
-            Text(verbatim: AppFeatureStrings.manualSafariSetup)
+            Text(verbatim: AppFeatureStrings.manualSafariSetupIOS17)
                 .font(.footnote)
         }
         #endif
