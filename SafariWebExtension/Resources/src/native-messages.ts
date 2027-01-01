@@ -1,4 +1,6 @@
 /** Versioned browser/native message shapes. Native code remains authoritative for access and persistence. */
+import {NativeAccess, type AccessResult} from "./shared/activation.ts";
+
 export type Message = {
   version: number;
   requestID: string;
@@ -7,13 +9,21 @@ export type Message = {
   scopes?: readonly unknown[];
   preference?: unknown;
 };
-export type Reply = {
+type MessageReply = {
   version: number;
   requestID: string;
   status: "success" | "failure";
   snapshot?: unknown;
   error?: string;
 };
+export type NativeAccessReply = {
+  version: 3;
+  requestID: string;
+  revision: number;
+  status: "valid" | "inactive" | "unknown" | "refreshing";
+  evidence?: {validity: {kind: "finite"; validUntil: number} | {kind: "nonExpiring"}};
+};
+export type Reply = MessageReply | NativeAccessReply;
 export type NativePort = (message: Message) => Promise<unknown>;
 
 const swiftIntegerLimit = 2 ** 63;
@@ -117,6 +127,9 @@ export function validateMessage(value: unknown): Message {
   if (message.operation === "read") {
     if (!("scope" in message) || !isScope(message.scope) ||
         ("preference" in message && message.preference !== null && message.preference !== undefined)) throw new Error("invalid-request");
+  } else if (message.operation === "savePopup") {
+    if (!hasExactKeys(message, ["version", "requestID", "operation", "preference"]) ||
+        !isPreferenceOperation(message.preference)) throw new Error("invalid-request");
   } else if (message.operation === "apply") {
     if (!("preference" in message) || !isPreferenceOperation(message.preference) ||
         ("scope" in message && message.scope !== null && message.scope !== undefined)) throw new Error("invalid-request");
@@ -132,6 +145,27 @@ export function validateMessage(value: unknown): Message {
 
 export function failure(requestID: string, error: string): Reply {
   return { version: 1, requestID, status: "failure", error };
+}
+
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isNativeAccessReply(value: Record<string, unknown>): value is NativeAccessReply {
+  const common = ["version", "requestID", "revision", "status"];
+  if (value.version !== 3 || typeof value.requestID !== "string" || !uuidPattern.test(value.requestID) ||
+      !Number.isSafeInteger(value.revision) || (value.revision as number) < 0 ||
+      !["valid", "inactive", "unknown", "refreshing"].includes(String(value.status))) return false;
+  if (value.status !== "valid") return hasExactKeys(value, common);
+  if (!hasExactKeys(value, [...common, "evidence"]) ||
+      !value.evidence || typeof value.evidence !== "object" || Array.isArray(value.evidence)) return false;
+  const evidence = value.evidence as Record<string, unknown>;
+  if (!hasExactKeys(evidence, ["validity"]) ||
+      !evidence.validity || typeof evidence.validity !== "object" || Array.isArray(evidence.validity)) return false;
+  const validity = evidence.validity as Record<string, unknown>;
+  if (validity.kind === "finite") {
+    return hasExactKeys(validity, ["kind", "validUntil"]) && typeof validity.validUntil === "number" &&
+      Number.isFinite(validity.validUntil);
+  }
+  return validity.kind === "nonExpiring" && hasExactKeys(validity, ["kind"]);
 }
 
 function isSnapshot(value: unknown): boolean {
@@ -157,7 +191,14 @@ export async function dispatch(value: unknown, nativePort: NativePort): Promise<
     const reply = await nativePort(message);
     if (!reply || typeof reply !== "object" || Array.isArray(reply)) return failure(message.requestID, "unavailable");
     const result = reply as Record<string, unknown>;
-    if (result.version !== 1 || result.requestID !== message.requestID) return failure(message.requestID, "correlation-mismatch");
+    if (result.requestID !== message.requestID) return failure(message.requestID, "correlation-mismatch");
+    if (result.version === 3) {
+      if (message.operation !== "access" || !isNativeAccessReply(result)) {
+        return failure(message.requestID, "invalid-response");
+      }
+      return result;
+    }
+    if (result.version !== 1) return failure(message.requestID, "correlation-mismatch");
     if (result.status === "success") {
       if (Object.keys(result).some(key => !["version", "requestID", "status", "snapshot"].includes(key)) ||
           !isSnapshot(result.snapshot)) return failure(message.requestID, "invalid-response");
@@ -178,6 +219,47 @@ export interface NativeMessagingRuntime {
   sendNativeMessage(application: string, message: Message): Promise<unknown>;
 }
 
+/** Reads native access and keeps overlapping replies in request and revision order. */
+export function createNativeAccessReader(
+  runtime: NativeMessagingRuntime,
+  requestID: () => string,
+): () => Promise<AccessResult> {
+  const access = new NativeAccess();
+  let currentRequestID: string | undefined;
+  return async () => {
+    const id = requestID();
+    if (!access.beginRequest(id)) {
+      currentRequestID = undefined;
+      access.bridgeFailed();
+      return access.result;
+    }
+    const normalizedID = id.toLowerCase();
+    currentRequestID = normalizedID;
+    const reply = await dispatch({version: 1, requestID: normalizedID, operation: "access"},
+      message => runtime.sendNativeMessage(runtime.id, message));
+    if (currentRequestID !== normalizedID) return access.result;
+    if (reply.version === 3) access.observe(reply);
+    else access.bridgeFailed();
+    return access.result;
+  };
+}
+
+/** Only a correlated native rejection can settle a write without a receipt. */
+export const popupSaveRejected = Symbol("popupSaveRejected");
+
+/** Each transport attempt has a fresh request ID. Retries keep the original preference operation. */
+export function createPopupWriter(runtime: NativeMessagingRuntime) {
+  return async (preference: unknown): Promise<unknown> => {
+    const requestID = crypto.randomUUID();
+    const reply = await dispatch({version: 1, operation: "savePopup", requestID, preference},
+      message => runtime.sendNativeMessage(runtime.id, message));
+    if (reply.version === 1 && reply.status === "success") return reply.snapshot;
+    if (reply.version === 1 && ["target-changed", "stale-fields", "future-revision", "operation-id-reused",
+      "invalid-scope", "invalid-operation"].includes(reply.error ?? "")) return popupSaveRejected;
+    throw new Error("unavailable");
+  };
+}
+
 export function createPauseEverywhereReader(
   runtime: NativeMessagingRuntime,
   requestID: () => string
@@ -189,7 +271,7 @@ export function createPauseEverywhereReader(
       operation: "read",
       scope: { kind: "device" },
     }, message => runtime.sendNativeMessage(runtime.id, message));
-    if (reply.status !== "success") return reply;
+    if (reply.version !== 1 || reply.status !== "success") return reply;
 
     // Dispatch has verified the generic snapshot; this consumer only accepts a device pause read.
     const snapshot = reply.snapshot as {
@@ -212,7 +294,7 @@ export async function readPauseEverywhereValue(
   if (!reader) return null;
   try {
     const reply = await reader();
-    if (reply.status !== "success") return null;
+    if (reply.version !== 1 || reply.status !== "success") return null;
     const snapshot = reply.snapshot as {fields?:Record<string,unknown>} | undefined;
     const paused = snapshot?.fields?.paused;
     return typeof paused === "boolean" ? paused : false;

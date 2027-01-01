@@ -4,6 +4,76 @@ import StructuredQueries
 
 let maximumJSONInteger = 9_007_199_254_740_991
 
+/// Writes only the fields exposed by the popup. The background worker binds the
+/// host to the selected document before it sends a command to the handler.
+public struct PopupPreferenceWritePort: PreferenceMessagePort {
+    private let store: PreferenceStore
+
+    init(writer: any DatabaseWriter) {
+        store = PreferenceStore(existingPopupWriter: writer)
+    }
+
+    static func admits(_ operation: PreferenceOperation) -> Bool {
+        let target = operation.target
+        guard operation.version == 1, operation.action == .edit, !operation.edits.isEmpty,
+              UUID(uuidString: operation.operationID) != nil,
+              (0 ... maximumJSONInteger).contains(operation.baseRevision)
+        else {
+            return false
+        }
+
+        switch target.scope.kind {
+        case .global:
+            guard target.expected == "global" else {
+                return false
+            }
+
+        case .host:
+            if let expected = target.expected, UUID(uuidString: expected) == nil {
+                return false
+            }
+        default:
+            return false
+        }
+        return operation.edits.allSatisfy { field, value in
+            switch (field, value) {
+            case ("brightness", .null):
+                true
+            case let ("brightness", .number(level)):
+                (0 ... 200).contains(level)
+            case ("activation", _):
+                PreferenceStore.validField(field, value: value, kind: target.scope.kind)
+            default:
+                false
+            }
+        }
+    }
+
+    static func requireReady(_ db: Database) throws {
+        let migrator = PreferenceSchema.migrator()
+        guard try migrator.appliedIdentifiers(db) == Set(migrator.migrations),
+              try PreferenceStore.read(.global, in: db).incarnation == "global",
+              try PreferenceStore.read(.device, in: db).incarnation == "device"
+        else {
+            throw AppGroupPreferenceStoreError.storeNotReady
+        }
+    }
+
+    /// Reads use the separate, scoped projection port.
+    public func read(_: PreferenceScope) throws -> PreferenceSnapshot {
+        throw PreferenceStoreError.invalidOperation
+    }
+
+    /// Validate the schema in the same transaction as replay, conflict checks and writes.
+    public func apply(_ operation: PreferenceOperation) throws -> PreferenceSnapshot {
+        guard Self.admits(operation) else {
+            throw PreferenceStoreError.invalidOperation
+        }
+
+        return try store.apply(operation, validatingStore: Self.requireReady)
+    }
+}
+
 /// Applies versioned preference and theme catalog operations to one SQLite database.
 ///
 /// Each mutation writes its data, revision, and retry receipt in one transaction. The store does
@@ -15,6 +85,12 @@ public final class PreferenceStore: @unchecked Sendable {
     /// Opens the supplied writer and applies only this package's local schema migrations.
     public convenience init(writer: any DatabaseWriter) throws {
         try self.init(writer: writer, recoveryPartitionID: nil)
+    }
+
+    /// The app owns migrations. A popup writer only uses the existing schema.
+    fileprivate init(existingPopupWriter writer: any DatabaseWriter) {
+        database = writer
+        recoveryPartitionID = nil
     }
 
     private init(writer: any DatabaseWriter, recoveryPartitionID: String?) throws {
@@ -105,12 +181,20 @@ public final class PreferenceStore: @unchecked Sendable {
 
     /// Commits the mutation, new revision, field history, and replay receipt together.
     public func apply(_ operation: PreferenceOperation) throws -> PreferenceSnapshot {
+        try apply(operation, validatingStore: { _ in })
+    }
+
+    fileprivate func apply(
+        _ operation: PreferenceOperation,
+        validatingStore: @Sendable (Database) throws -> Void
+    ) throws -> PreferenceSnapshot {
         try validate(operation)
         let requestData = try canonicalJSON(operation)
         let digest = sha256(requestData)
         let identity = try scopeStorageID(operation.target.scope)
         let result = try database.write { db in
-            try applyWithinTransaction(operation, digest: digest, identity: identity, in: db)
+            try validatingStore(db)
+            return try applyWithinTransaction(operation, digest: digest, identity: identity, in: db)
         }
         return try result.get()
     }

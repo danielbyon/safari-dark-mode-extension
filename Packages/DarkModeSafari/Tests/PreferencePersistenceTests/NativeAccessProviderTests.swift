@@ -181,6 +181,85 @@ final class NativeAccessProviderTests: XCTestCase {
     }
 
     #if DEBUG
+    func testDispatcherDevelopmentAccessReadCorrelatesReceiverAndProviderLifecycle() async throws {
+        let receiverID = try XCTUnwrap(UUID(uuidString: "12345678-1234-4000-8000-000000000002"))
+        let provider = DevelopmentNativeAccessProvider(initialScenario: .active)
+        let firstRequest = ExtensionMessageRequest(
+            requestID: "A1B2C3D4-0000-4000-8000-000000000001",
+            operation: "access"
+        )
+
+        let first = await ExtensionMessageDispatcher.readDevelopmentAccess(
+            firstRequest,
+            receiverID: receiverID,
+            using: provider
+        )
+        XCTAssertEqual(first?.receiverID, receiverID)
+        XCTAssertEqual(first?.result.status, .valid)
+        XCTAssertEqual(first?.result.revision, 0)
+
+        try await provider.selectScenario(.revoked)
+        let secondRequest = ExtensionMessageRequest(
+            requestID: "ABCDEF00-1234-4000-8000-000000000003",
+            operation: "access"
+        )
+        let second = await ExtensionMessageDispatcher.readDevelopmentAccess(
+            secondRequest,
+            receiverID: receiverID,
+            using: provider
+        )
+        XCTAssertEqual(second?.receiverID, receiverID)
+        XCTAssertEqual(second?.result.status, .inactive)
+        XCTAssertEqual(second?.result.revision, 1)
+    }
+
+    func testDispatcherDevelopmentAccessReadRejectsInvalidOrMismatchedContext() async throws {
+        let receiverID = try XCTUnwrap(UUID(uuidString: "12345678-1234-4000-8000-000000000002"))
+        let provider = DevelopmentNativeAccessProvider(initialScenario: .active)
+        let invalidRequest = ExtensionMessageRequest(requestID: "not-a-uuid", operation: "access")
+        let invalidRead = await ExtensionMessageDispatcher.readDevelopmentAccess(
+            invalidRequest,
+            receiverID: receiverID,
+            using: provider
+        )
+        XCTAssertNil(invalidRead)
+
+        let request = ExtensionMessageRequest(
+            requestID: "A1B2C3D4-0000-4000-8000-000000000001",
+            operation: "access"
+        )
+        let wrongReceiver = try XCTUnwrap(UUID(uuidString: "87654321-4321-4000-8000-000000000004"))
+        let mismatchedProvider = ControlledAccessProvider { context in
+            NativeAccessObservation(
+                context: NativeAccessContext(requestID: context.requestID, receiverID: wrongReceiver),
+                revision: 0,
+                outcome: subscription
+            )
+        }
+        let mismatchedRead = await ExtensionMessageDispatcher.readDevelopmentAccess(
+            request,
+            receiverID: receiverID,
+            using: mismatchedProvider
+        )
+        XCTAssertNil(mismatchedRead)
+    }
+
+    func testDispatcherDevelopmentAccessReadKeepsUnavailableDefaultFailClosed() async throws {
+        let request = ExtensionMessageRequest(
+            requestID: "A1B2C3D4-0000-4000-8000-000000000001",
+            operation: "access"
+        )
+        let receiverID = try XCTUnwrap(UUID(uuidString: "12345678-1234-4000-8000-000000000002"))
+        let provider = DevelopmentNativeAccessProvider()
+
+        let read = await ExtensionMessageDispatcher.readDevelopmentAccess(
+            request,
+            receiverID: receiverID,
+            using: provider
+        )
+        XCTAssertNil(read)
+    }
+
     func testDevelopmentProviderCorrelatesDistinctRequestsWithStableEvidence() async throws {
         let provider = DevelopmentNativeAccessProvider(initialScenario: .active)
         let firstContext = try makeRequest()

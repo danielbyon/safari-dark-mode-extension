@@ -18,6 +18,8 @@ function signal() {
     };
 }
 const settle = () => new Promise(resolve => setImmediate(resolve));
+const topID = "CF3DC88B-412E-4ADE-8E37-D3571BFE527A";
+const replacementID = "01d90ce1-385c-4ee5-89a1-aadc8aea69e4";
 
 async function setup(t, overrides = {}) {
     const url = "https://example.com/docs";
@@ -120,7 +122,7 @@ async function setup(t, overrides = {}) {
             closed = true;
             onDisconnect.emit();
         };
-        const sender = {id:"extension",tab:{...tab},frameId:0,url:window.location.href,...state.sender};
+        const sender = {id:"extension",tab:{...tab},frameId:0,documentId:topID,url:window.location.href,...state.sender};
         const port = {name:channel,sender,onMessage:outgoing,onDisconnect,disconnect,postMessage(message) {
             state.messages.push(message);
             incoming.emit(message);
@@ -278,7 +280,7 @@ test("a child cannot cross the private partition or assume a different top docum
     for (const tab of [{incognito:true},{url:"https://other.example/"}]) {
         browser.runtime.onConnect.emit({
             ...state.port,
-            sender:{...state.port.sender,frameId:1,tab:{...state.port.sender.tab,...tab}},
+            sender:{...state.port.sender,frameId:1,documentId:replacementID,tab:{...state.port.sender.tab,...tab}},
             disconnect:()=>{rejected++;},
         });
     }
@@ -397,13 +399,15 @@ test("data-theme mutation leaves native dark and activates the renderer when the
     }
 });
 
-test("renderer inline writes stay bounded during native appearance samples", async t => {
+test("native samples preserve root and nested inline variables through renderer lifetimes", async t => {
     for (const omitDrain of [false, true]) {
         const trace = [];
         const suspension = {count:0, overflow:false};
         const drain = {value:false};
-        const {state, window} = await setup(t, {actualRenderer:true, scheme:"light", traceMutations:true, trace,
-            omitDrain:drain, body:"<!doctype html><p style=\"color: #fff\">website</p>",
+        const {browser, state, window} = await setup(t, {actualRenderer:true, scheme:"light", traceMutations:true, trace,
+            omitDrain:drain, body:"<!doctype html><html style=\"--site-background: #fff; --site-color: #fff\"><head>" +
+                "<style>body { background-color: var(--site-background); } p { color: var(--site-color); }</style>" +
+                "</head><body><p style=\"color: var(--site-color) !important\">website</p></body></html>",
             observeSuspension:(_effect, suspend, read, document) => {
                 suspension.count++;
                 if (suspension.count > 12) {
@@ -411,22 +415,34 @@ test("renderer inline writes stay bounded during native appearance samples", asy
                     return false;
                 }
                 const target = document.querySelector("p");
-                const before = target.style.getPropertyValue("--darkreader-inline-color");
+                const before = {value:target.style.getPropertyValue("color"), priority:target.style.getPropertyPriority("color")};
                 let during;
                 const result = suspend(() => {
-                    during = target.style.getPropertyValue("--darkreader-inline-color");
+                    target.style.setProperty("color", before.value, before.priority);
+                    target.style.setProperty("color", "rgb(1, 2, 3)", before.priority);
+                    target.style.setProperty("color", before.value, before.priority);
+                    during = target.getAttribute("style");
                     return read();
                 });
-                const after = target.style.getPropertyValue("--darkreader-inline-color");
+                const after = {value:target.style.getPropertyValue("color"), priority:target.style.getPropertyPriority("color")};
                 trace.push({phase:"sample", before, during, after});
                 return result;
             },
         });
         const target = window.document.querySelector("p");
-        assert.ok(target.style.getPropertyValue("--darkreader-inline-color"));
+        const root = window.document.documentElement;
+        const authoredValue = "var(--site-color)";
+        assert.equal(target.style.getPropertyValue("color"), authoredValue);
+        assert.equal(target.style.getPropertyPriority("color"), "important");
+        assert.equal(root.style.getPropertyValue("--site-background"), "#fff");
+        assert.equal(root.style.getPropertyValue("--site-color"), "#fff");
+        const rootOutput = [...window.document.querySelectorAll("style.darkreader")].map(style => style.textContent).join("\n");
+        assert.match(rootOutput, /--darkreader-neutral-background/);
         assert.equal(state.reads, 1);
-        assert.ok(trace.some(entry => entry.phase === "sample" && entry.before && !entry.during && entry.after === entry.before),
-            "the maintained renderer removes and restores the actual inline property during a native sample");
+        assert.ok(trace.some(entry => entry.phase === "sample" && entry.before.value === authoredValue &&
+            entry.before.priority === "important" && entry.during.includes(authoredValue) &&
+            entry.after.value === authoredValue && entry.after.priority === "important"),
+            "same-value and transient author writes remain intact during a native sample");
 
         suspension.count = 0;
         drain.value = omitDrain;
@@ -438,9 +454,20 @@ test("renderer inline writes stay bounded during native appearance samples", asy
             assert.equal(suspension.count, 13);
         } else {
             assert.ok(suspension.count > 0 && suspension.count <= 2,
-                `renderer output settles after a bounded number of samples (got ${suspension.count})`);
+                `native appearance output settles after a bounded number of samples (got ${suspension.count})`);
             assert.equal(window.DarkReader.isEnabled(), true);
         }
+        const editedValue = "rgb(210, 220, 230)";
+        target.style.setProperty("color", editedValue, "important");
+        await settle();
+        assert.equal(target.style.getPropertyValue("color"), editedValue);
+        assert.equal(target.style.getPropertyPriority("color"), "important");
+        browser.permissions.onRemoved.emit();
+        assert.equal(window.DarkReader.isEnabled(), false);
+        assert.equal(target.style.getPropertyValue("color"), editedValue);
+        assert.equal(target.style.getPropertyPriority("color"), "important");
+        assert.equal(root.style.getPropertyValue("--site-background"), "#fff");
+        assert.equal(root.style.getPropertyValue("--site-color"), "#fff");
         assert.equal(state.reads, 1, "page mutation reevaluation does not reread native preferences");
     }
 });
@@ -454,20 +481,112 @@ test("ordinary activation preserves native dark pages and restores a light page 
     assert.equal(light.state.enabled,false);
 });
 
-test("a same-URL replacement retires the old connection even without a Safari document ID", async t => {
+function connectFrame(browser,state,sender) {
+    const port = {name:channel,sender:{...state.port.sender,...sender},messages:[],closed:false,
+        onMessage:signal(),onDisconnect:signal(),
+        postMessage(message) { this.messages.push(message); },
+        disconnect() { this.closed = true; this.onDisconnect.emit(); },
+    };
+    browser.runtime.onConnect.emit(port);
+    return port;
+}
+
+test("a same-URL replacement binds the new Safari document and ignores the old port", async t => {
     const {browser,state} = await setup(t);
     const old = state.port;
-    const decisions = [];
-    browser.runtime.onConnect.emit({...old,onMessage:signal(),onDisconnect:signal(),
-        postMessage:message=>decisions.push(message),disconnect() {}});
+    const first = state.messages.find(message=>message.type === "start").binding;
+    assert.equal(first.recipient.document,topID);
+    const {messages:decisions} = connectFrame(browser,state,{documentId:replacementID});
     assert.equal(state.enabled,false);
     await settle();
     const start = decisions.find(message=>message.type === "start");
     assert.equal(start.binding.recipient.frame,0);
+    assert.equal(start.binding.recipient.document,replacementID);
+    assert.equal(start.binding.topDocument,replacementID);
+    assert.notEqual(start.binding.recipient.connection,first.recipient.connection);
     assert.equal(decisions.at(-1).type,"decision");
     old.onMessage.emit({type:"refresh"});
     await settle();
     assert.equal(state.reads,2);
+});
+
+test("missing or malformed browser identity cannot start a receiver", async t => {
+    for (const documentId of [undefined,null,7,""," ","invalid",topID+" ","00000000-0000-0000-0000-000000000000"]) {
+        const {state} = await setup(t,{sender:{documentId}});
+        assert.deepEqual(state.messages,[]);
+        assert.equal(state.reads,0);
+        assert.equal(state.enabled,false);
+    }
+});
+
+test("a top replacement without an ID immediately restores the active page", async t => {
+    const {browser,state} = await setup(t);
+    assert.equal(state.enabled,true);
+    const rejected = connectFrame(browser,state,{documentId:undefined});
+    assert.equal(rejected.closed,true);
+    assert.equal(state.enabled,false);
+    const replacement = connectFrame(browser,state,{documentId:replacementID});
+    await settle();
+    assert.equal(replacement.messages.at(-1).type,"decision");
+    assert.equal(state.reads,2);
+});
+
+test("a missing or contested top identity retires its page and blocks late replies", async t => {
+    for (const documentId of [undefined,topID.toLowerCase()]) {
+        const {browser,state} = await setup(t);
+        const pending = Promise.withResolvers();
+        state.wait = pending.promise;
+        const child = connectFrame(browser,state,{frameId:1,documentId:replacementID});
+        await settle();
+        assert.equal(state.reads,2);
+        const rejected = connectFrame(browser,state,{documentId});
+        assert.equal(rejected.closed,true);
+        assert.equal(child.closed,true);
+        pending.resolve();
+        state.port.onMessage.emit({type:"refresh"});
+        await settle();
+        assert.equal(state.enabled,false);
+        assert.equal(state.reads,2);
+        assert.deepEqual(rejected.messages,[]);
+        assert.equal(state.messages.filter(m=>m.type === "decision").length,1);
+        assert.equal(child.messages.some(m=>m.type === "start"),false);
+    }
+});
+
+test("a rejected child replacement detaches only that frame and fences its pending grant", async t => {
+    const {browser,state} = await setup(t);
+    const child = connectFrame(browser,state,{frameId:1,documentId:replacementID});
+    await settle();
+    const decision = child.messages.at(-1);
+    assert.equal(decision.type,"decision");
+    const pending = Promise.withResolvers();
+    browser.permissions.contains = () => pending.promise;
+    child.onMessage.emit({type:"resource",key:1,generation:decision.generation,url:"https://example.com/image"});
+    for (const documentId of [undefined,topID]) {
+        const rejected = connectFrame(browser,state,{frameId:1,documentId});
+        assert.equal(rejected.closed,true);
+        assert.deepEqual(rejected.messages,[]);
+    }
+    assert.equal(child.closed,true);
+    pending.resolve(true);
+    child.onMessage.emit({type:"refresh"});
+    await settle();
+    assert.equal(child.messages.at(-1),decision);
+    assert.equal(state.enabled,true);
+    assert.equal(state.reads,2);
+});
+
+test("foreign senders and conflicting tab or profile identities cannot displace the current page", async t => {
+    const {browser,state,tab} = await setup(t);
+    for (const sender of [{id:"other",documentId:undefined},{url:"https://other.example/",documentId:undefined},
+        {tab:{...tab,incognito:true},documentId:replacementID},{tab:{...tab,id:2}},{tab:{...tab,id:3,incognito:true}}]) {
+        const rejected = connectFrame(browser,state,sender);
+        assert.equal(rejected.closed,true);
+        assert.deepEqual(rejected.messages,[]);
+    }
+    await settle();
+    assert.equal(state.enabled,true);
+    assert.equal(state.reads,1);
 });
 
 test("an inaccessible child cannot consume a granted parent's appearance", async t => {
@@ -475,7 +594,7 @@ test("an inaccessible child cannot consume a granted parent's appearance", async
     const messages = [];
     browser.permissions.contains = async ({origins}) => origins[0] === "https://example.com/*";
     browser.runtime.onConnect.emit({...state.port,
-        sender:{...state.port.sender,frameId:2,url:"https://elsewhere.example/"},
+        sender:{...state.port.sender,frameId:2,documentId:replacementID,url:"https://elsewhere.example/"},
         onMessage:signal(),onDisconnect:signal(),disconnect() {},postMessage:message=>messages.push(message)});
     await settle();
     assert.equal(messages.some(message=>message.type === "decision"),false);
@@ -483,11 +602,9 @@ test("an inaccessible child cannot consume a granted parent's appearance", async
 });
 
 function connectChild(browser, state) {
-    const messages = [];
-    browser.runtime.onConnect.emit({...state.port,
-        sender:{...state.port.sender,frameId:3,url:"https://child.example/"},
-        onMessage:signal(),onDisconnect:signal(),disconnect() {},postMessage:message=>messages.push(message)});
-    return messages;
+    state.childNumber = (state.childNumber ?? 0) + 1;
+    const documentId = `75f9d8d1-ad0e-44bb-a18f-${String(state.childNumber).padStart(12,"0")}`;
+    return connectFrame(browser,state,{frameId:3,documentId,url:"https://child.example/"}).messages;
 }
 
 test("only independently granted frames receive a top-document binding", async t => {

@@ -65,6 +65,10 @@ public struct ExtensionMessageRequest: Codable, Equatable, Sendable {
             }
 
             scopes = try values.decode([PreferenceScope].self, forKey: .scopes)
+        } else if operation == "savePopup" {
+            guard Set(keys.map { $0.stringValue }) == ["version", "operation", "requestID", "preference"] else {
+                throw PreferenceStoreError.invalidOperation
+            }
         } else if values.contains(.scopes) {
             throw PreferenceStoreError.invalidOperation
         }
@@ -183,7 +187,7 @@ public struct PauseEverywhereReadPort: PreferenceMessagePort {
     }
 }
 
-/// Allows access queries, device pause reads and complete single-website projections.
+/// Allows access queries, pause reads, single-website projections and scoped popup edits.
 public enum SafariNativeMessageAdmission {
     /// Returns whether the decoded request has an admitted operation and shape.
     public static func allows(_ request: ExtensionMessageRequest) -> Bool {
@@ -192,6 +196,13 @@ public enum SafariNativeMessageAdmission {
         }
 
         switch request.operation {
+        case "savePopup":
+            guard UUID(uuidString: request.requestID) != nil, request.scope == nil,
+                  let edit = request.preference else {
+                return false
+            }
+
+            return PopupPreferenceWritePort.admits(edit)
         case "readCommittedAppearance":
             return CommittedAppearance.admits(request.scopes)
         case "access":
@@ -235,6 +246,26 @@ public struct ExtensionMessageDispatcher: Sendable {
         self.authority = authority
     }
 
+    #if DEBUG
+    /// Resolves one development access read for its native receiver.
+    ///
+    /// Invalid requests and provider failures return nil so the caller can use the existing fail-closed reply.
+    public static func readDevelopmentAccess(
+        _ request: ExtensionMessageRequest,
+        receiverID: UUID,
+        using provider: any NativeAccessProvider
+    ) async -> NativeAccessRead? {
+        guard request.operation == "access",
+              SafariNativeMessageAdmission.allows(request),
+              let requestID = UUID(uuidString: request.requestID) else {
+            return nil
+        }
+
+        let context = NativeAccessContext(requestID: requestID, receiverID: receiverID)
+        return try? await NativeAccessRead.resolve(context: context, using: provider)
+    }
+    #endif
+
     /// Dispatches a supported message and preserves its correlation identifier in the result.
     public func dispatch(_ request: ExtensionMessageRequest) -> ExtensionMessageResponse {
         guard !request.requestID.isEmpty else {
@@ -260,6 +291,14 @@ public struct ExtensionMessageDispatcher: Sendable {
 
                 let snapshot = try preferences.read(scope)
                 return .init(requestID: request.requestID, status: "success", snapshot: snapshot)
+            case "savePopup":
+                guard let writer = preferences as? PopupPreferenceWritePort,
+                      SafariNativeMessageAdmission.allows(request), let edit = request.preference else {
+                    return .init(requestID: request.requestID, status: "failure", error: "invalid-request")
+                }
+
+                let receipt = try writer.apply(edit)
+                return .init(requestID: request.requestID, status: "success", snapshot: receipt)
             case "apply":
                 guard request.scope == nil, let operation = request.preference else {
                     return .init(requestID: request.requestID, status: "failure", error: "invalid-request")

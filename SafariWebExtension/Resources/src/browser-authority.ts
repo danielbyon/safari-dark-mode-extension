@@ -3,9 +3,9 @@ import type { NativeMessagingRuntime } from "./native-messages.ts";
 import type { AccessResult } from "./shared/activation.ts";
 import type { ReceiverAddress } from "./shared/receiver-address.ts";
 import {
-    commitDraft, isSaveCommand, popupChannel, sameSaveCommand, samePopupEditor,
+    commitDraft, isSaveCommand, matchesSavedFields, popupChannel, sameSaveCommand, samePopupEditor,
     isPopupBinding, samePopupBinding, type PopupBinding, type PopupRequest, type PopupResponse, type PopupState,
-    type SaveCommand, type SaveOutcome, type TemporaryActivationStore,
+    type SaveCommand, type SaveOutcome, type SaveReceipt, type TemporaryActivationStore,
 } from "./popup-session.ts";
 
 interface EventSource<T extends unknown[]> { addListener(listener: (...args:T) => void): void }
@@ -56,7 +56,7 @@ export type Wire =
 
 type Frame = {port:Port; recipient:ReceiverAddress; url:string};
 type PagePreview = {editor:string; baseRevision:number; scope:Record<string,unknown>; edits:Record<string,unknown>};
-type PagePendingSave = {binding:PopupBinding;command:SaveCommand;preview?:PagePreview};
+type PagePendingSave = {editor:string;binding:PopupBinding;command:SaveCommand;preview?:PagePreview};
 type PageSaveOperation = {
     binding:PopupBinding;command:SaveCommand;promise:Promise<SaveOutcome>;preview?:PagePreview;receiptRevision?:number;
 };
@@ -87,7 +87,7 @@ function send(frame:Frame, message:Wire) {
     catch { frame.port.disconnect(); }
 }
 
-/** Ports identify individual documents. A frame number alone survives navigation. */
+/** Safari identifies the document. A connection ID only distinguishes ports. */
 export function routeDocuments(
     browser:Browser,
     evaluate:Evaluate,
@@ -203,7 +203,9 @@ export function routeDocuments(
     }
 
     /** Reads one active tab and binds any website state to its current authority generations. */
-    async function activePopupState(): Promise<PopupState | undefined> {
+    async function activePopupState(saved?:{
+        binding:PopupBinding; command:SaveCommand; receipt:SaveReceipt;
+    }): Promise<PopupState | undefined> {
         const permissionAtStart = permissionGeneration;
         const selectionAtStart = selectionGeneration;
         let candidates:Tab[];
@@ -277,16 +279,20 @@ export function routeDocuments(
         let currentTab:Tab | undefined;
         try { currentTab = await stillSelected(); } catch { return; }
         if (currentTab && generationsCurrent()) selectedWindowId = selectedWindow;
-        if (!currentTab || !website(currentTab.url) || !generationsCurrent() || pages.get(tab) !== pageAtStart ||
-            (pageAtStart && pageAtStart.generation !== pageGenerationAtStart)) return;
-        if (topAtStart && (pageAtStart?.top !== topAtStart.frame || pageAtStart.top.url !== topAtStart.url ||
-            pageAtStart.top.recipient.document !== topAtStart.document ||
-            pageAtStart.top.recipient.connection !== topAtStart.receiver || pageAtStart.navigation !== topAtStart.navigation)) return;
+        // Committing schedules a renderer refresh independently of readback. Only a
+        // receipt-bound read may cross that refresh on the exact same document.
+        const stillBound = () => generationsCurrent() && pages.get(tab) === pageAtStart &&
+            (!topAtStart || (pageAtStart?.top === topAtStart.frame && pageAtStart.top.url === topAtStart.url &&
+                pageAtStart.top.recipient.document === topAtStart.document &&
+                pageAtStart.top.recipient.connection === topAtStart.receiver &&
+                pageAtStart.navigation === topAtStart.navigation && !pageAtStart.locationPending &&
+                (pageAtStart.generation === pageGenerationAtStart || (saved &&
+                    saved.binding.receiver === topAtStart.receiver && saved.binding.navigation === topAtStart.navigation))));
+        if (!currentTab || !website(currentTab.url) || !stillBound()) return;
 
         const permission:PopupState["permission"] = await granted(selectedURL as string)
             .then(value => value ? "granted" as const : "denied" as const).catch(() => "unknown" as const);
-        if (!generationsCurrent() || pages.get(tab) !== pageAtStart ||
-            (pageAtStart && pageAtStart.generation !== pageGenerationAtStart)) return;
+        if (!stillBound()) return;
 
         const currentURL = currentTab.url as string;
         const host = new URL(currentURL).hostname;
@@ -319,6 +325,16 @@ export function routeDocuments(
             receiver:attached?.top.recipient.connection ?? null,
             navigation:attached?.navigation ?? null,
         };
+        // A receipt proves the commit independently of this subsequent read.
+        // A newer projection may already contain another editor's changes.
+        if (saved && samePopupEditor(saved.binding,binding)) {
+            if (!read || read.revision < saved.receipt.revision || (attached && read.revision < attached.revision)) return;
+            if (read.revision === saved.receipt.revision) {
+                const row = saved.command.target.scope.kind === "global" ? defaultRecord : hostRecord;
+                if (!row || row.incarnation !== saved.receipt.incarnation ||
+                    !matchesSavedFields(saved.command,row.fields)) return;
+            }
+        }
         return {
             binding,
             storageAvailable:temporary?.available() === true,
@@ -334,7 +350,7 @@ export function routeDocuments(
             brightnessScope:record(sources?.brightness) ? sources.brightness : null,
             expectedHost:typeof hostRecord?.incarnation === "string" ? hostRecord.incarnation : null,
             expectedDefault:typeof defaultRecord?.incarnation === "string" ? defaultRecord.incarnation : null,
-            saveAvailable:typeof writePreference === "function",
+            saveAvailable:typeof writePreference === "function" && permission === "granted" && !!attached,
             previewAvailable:!!attached && permission === "granted" && accessValid && read?.paused === false,
             previewActive:!!attached?.preview,
         };
@@ -345,7 +361,7 @@ export function routeDocuments(
         const keys = Object.keys(value);
         return keys.length > 0 && keys.length <= 2 && keys.every(key => key === "activation" || key === "brightness") &&
             (value.activation === undefined || value.activation === null ||
-                ["on","off","follow-system","schedule"].includes(value.activation as string)) &&
+                ["on","off","follow-system"].includes(value.activation as string)) &&
             (value.brightness === undefined || value.brightness === null || (typeof value.brightness === "number" &&
                 Number.isFinite(value.brightness) && value.brightness >= 0 && value.brightness <= 200));
     }
@@ -369,7 +385,8 @@ export function routeDocuments(
             JSON.stringify(value.command.edits) === JSON.stringify(value.edits) &&
             (value.destination === "host"
                 ? JSON.stringify(value.command.target.scope) === JSON.stringify({kind:"host",host:value.binding.host})
-                : JSON.stringify(value.command.target.scope) === JSON.stringify({kind:"global"}));
+                : !Object.hasOwn(value.edits,"activation") &&
+                    JSON.stringify(value.command.target.scope) === JSON.stringify({kind:"global"}));
         return fields.length === 4;
     }
 
@@ -383,20 +400,23 @@ export function routeDocuments(
         const requests = new Set<string>();
         const seenRequestIDs = new Set<string>();
         let closed = false;
-        function reply(requestID:string, status:PopupResponse["status"], state?:PopupState) {
+        function reply(requestID:string, status:PopupResponse["status"], state?:PopupState, receiptRevision?:number) {
             if (closed) return;
-            try { port.postMessage({type:"popupResponse",requestID,status,state}); }
+            try { port.postMessage({type:"popupResponse",requestID,status,state,receiptRevision}); }
             catch { closed = true; port.disconnect(); }
         }
-        function clearOwnedPreview() {
+        function releaseEditor() {
             for (const page of pages.values()) {
+                // A replacement popup has no draft or command to retry. An already
+                // admitted write can still settle in the document's operation map.
+                if (page.pendingSave?.editor === editor) page.pendingSave = undefined;
                 if (page.preview?.editor === editor) {
                     page.preview = undefined;
                     schedule(page);
                 }
             }
         }
-        port.onDisconnect.addListener(() => { closed = true; clearOwnedPreview(); });
+        port.onDisconnect.addListener(() => { closed = true; releaseEditor(); });
         port.onMessage.addListener((value:unknown) => {
             if (!validPopupRequest(value)) {
                 if (record(value) && value.type === "popupRequest" && typeof value.requestID === "string" &&
@@ -472,7 +492,7 @@ export function routeDocuments(
                     }
                     if (value.action === "save") {
                         const command = value.command;
-                        if (!writePreference) {
+                        if (!writePreference || state.permission !== "granted") {
                             reply(value.requestID,"unavailable",state);
                             return;
                         }
@@ -512,9 +532,8 @@ export function routeDocuments(
                                 pendingPreview = page.pendingSave.preview;
                             } else if (!operation) page.pendingSave = undefined;
                         }
-                        const verifiedRetry = operation ? (await operation.promise).status === "saved" : false;
                         if (!operation) {
-                            if (!retryingPending && !verifiedRetry && (command.baseRevision !== state.revision ||
+                            if (!retryingPending && (command.baseRevision !== state.revision ||
                                 command.baseRevision < page.revision ||
                                 JSON.stringify(command.target.scope) !== JSON.stringify(target.scope) ||
                                 command.target.expected !== target.expected)) {
@@ -526,12 +545,17 @@ export function routeDocuments(
                             const promise = commitDraft(command,writePreference);
                             const createdOperation:PageSaveOperation = {binding:state.binding,command,promise,preview};
                             operation = createdOperation;
-                            if (!retryingPending) page.pendingSave = {binding:state.binding,command,preview};
+                            page.pendingSave = {editor,binding:state.binding,command,preview};
                             page.saveOperations.set(command.operationID,createdOperation);
                             void promise.then(outcome => {
                                 if (page.saveOperations.get(command.operationID) !== createdOperation) return;
                                 if (outcome.status !== "saved") {
                                     page.saveOperations.delete(command.operationID);
+                                    if (outcome.status === "rejected" && page.pendingSave &&
+                                        samePopupEditor(page.pendingSave.binding,createdOperation.binding) &&
+                                        sameSaveCommand(page.pendingSave.command,createdOperation.command)) {
+                                        page.pendingSave = undefined;
+                                    }
                                     return;
                                 }
                                 createdOperation.receiptRevision = outcome.receipt.revision;
@@ -552,20 +576,21 @@ export function routeDocuments(
                                     cached.receiptRevision > outcome.receipt.revision)) {
                                     page.saveOperations.delete(command.operationID);
                                 }
+                                // Never hold a live preview open on a stalled popup read.
                                 scheduleCurrentHostPage(createdOperation.binding);
                             });
                         }
                         const outcome = await operation.promise;
-                        if (closed) return;
                         if (outcome.status !== "saved") {
-                            const current = await activePopupState();
-                            reply(value.requestID,outcome.status === "unverified" ? "unverified" : "unavailable",
-                                current);
+                            if (closed) return;
+                            const current = await activePopupState().catch(() => undefined);
+                            reply(value.requestID,outcome.status,current);
                             return;
                         }
-                        let current:PopupState|undefined;
-                        try { current = await activePopupState(); } catch { current = undefined; }
-                        reply(value.requestID,"saved",current);
+                        if (closed) return;
+                        const current = await activePopupState({binding:operation.binding,command,receipt:outcome.receipt})
+                            .catch(() => undefined);
+                        reply(value.requestID,"saved",current,outcome.receipt.revision);
                     }
                 } catch {
                     reply(value.requestID,"unavailable");
@@ -604,6 +629,20 @@ export function routeDocuments(
         schedule(page);
     }
 
+    // A live document can have only one receiver. Preserve Safari's spelling
+    // for delivery, but compare UUIDs independently of letter case.
+    function availableDocument(id:unknown): id is string {
+        if (typeof id !== "string" || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(id) ||
+            id === "00000000-0000-0000-0000-000000000000") return false;
+        const key = id.toLowerCase();
+        for (const page of pages.values()) {
+            for (const frame of page.frames.values()) {
+                if (frame.recipient.document.toLowerCase() === key) return false;
+            }
+        }
+        return true;
+    }
+
     browser.runtime.onConnect.addListener(port => {
         const sender = port.sender;
         const tab = sender?.tab?.id;
@@ -613,13 +652,26 @@ export function routeDocuments(
         if (!sender || sender.id !== browser.runtime.id ||
             tab === undefined || !Number.isSafeInteger(tab) || tab < 0 ||
             frame === undefined || !Number.isSafeInteger(frame) || frame < 0 ||
-            typeof privateBrowsing !== "boolean" || !website(sender.url) ||
-            (sender.documentId !== undefined && (typeof sender.documentId !== "string" || !sender.documentId))) return port.disconnect();
-        const connection = crypto.randomUUID();
-        const item = {port, url:sender.url, recipient:{
-            tab, frame, privateBrowsing, profile:epoch, connection, document:sender.documentId ?? connection,
-        }};
+            typeof privateBrowsing !== "boolean" || !website(sender.url)) return port.disconnect();
         const prior = pages.get(tab);
+        if ((prior && prior.top.recipient.privateBrowsing !== privateBrowsing) ||
+            (frame !== 0 && !prior) || sender.tab?.url !== (frame === 0 ? sender.url : prior?.top.url)) {
+            return port.disconnect();
+        }
+        // An ambiguous replacement retires only its authenticated slot.
+        // A top-level replacement also invalidates every dependent child.
+        if (!availableDocument(sender.documentId)) {
+            if (prior && frame === 0) retire(prior);
+            else if (prior) {
+                const previous = prior.frames.get(frame);
+                prior.frames.delete(frame);
+                previous?.port.disconnect();
+            }
+            return port.disconnect();
+        }
+        const item = {port, url:sender.url, recipient:{
+            tab, frame, privateBrowsing, profile:epoch, connection:crypto.randomUUID(), document:sender.documentId,
+        }};
         if (!frame) {
             if (prior) retire(prior);
             advanceTabLifecycle(tab);
@@ -628,7 +680,7 @@ export function routeDocuments(
                     windowId:sender.tab?.windowId,saveOperations:new Map()});
         }
         const page = pages.get(tab);
-        if (!page || page.top.recipient.privateBrowsing !== privateBrowsing || sender.tab?.url !== page.top.url) return port.disconnect();
+        if (!page) return port.disconnect();
         const previous = page.frames.get(frame);
         page.frames.set(frame,item);
         previous?.port.disconnect();

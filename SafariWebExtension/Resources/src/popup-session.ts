@@ -1,4 +1,5 @@
 import {TabOverrides, type AccessResult, type TabContext} from "./shared/activation.ts";
+import {popupSaveRejected} from "./native-messages.ts";
 
 export const popupChannel = "appearance-popup-v1";
 const storageKey = "temporary-activation-v1";
@@ -432,8 +433,9 @@ export interface PopupRequest {
 export interface PopupResponse {
     type: "popupResponse";
     requestID: string;
-    status: "ready" | "unavailable" | "invalid" | "unverified" | "saved";
+    status: "ready" | "unavailable" | "invalid" | "rejected" | "unverified" | "saved";
     state?: PopupState;
+    receiptRevision?: number;
 }
 
 export interface PopupClientPort {
@@ -497,7 +499,9 @@ function validPopupState(value: unknown): value is PopupState {
 
 function popupResponse(value: unknown): value is PopupResponse {
     if (!record(value) || value.type !== "popupResponse" || typeof value.requestID !== "string" ||
-        !["ready", "unavailable", "invalid", "unverified", "saved"].includes(value.status as string)) return false;
+        !["ready", "unavailable", "invalid", "rejected", "unverified", "saved"].includes(value.status as string)) return false;
+    if (value.receiptRevision !== undefined && (value.status !== "saved" ||
+        !Number.isSafeInteger(value.receiptRevision) || (value.receiptRevision as number) < 1)) return false;
     return value.state === undefined || validPopupState(value.state);
 }
 
@@ -596,6 +600,7 @@ export function sameSaveCommand(left: SaveCommand, right: SaveCommand): boolean 
 
 export type SaveOutcome =
     | {status:"saved"; receipt:SaveReceipt}
+    | {status:"rejected"}
     | {status:"unverified"}
     | {status:"unavailable"};
 
@@ -603,21 +608,29 @@ export type SaveOutcome =
 export function verifyCommittedReceipt(command: SaveCommand, value: unknown): value is SaveReceipt {
     const receiptScope = record(value) ? value.scope : undefined;
     const scopeKind = record(command.target.scope) ? command.target.scope.kind : undefined;
-    const stableIncarnation = scopeKind === "global" || scopeKind === "device";
-    const validIncarnation = record(value) && typeof value.incarnation === "string" &&
-        (stableIncarnation ? value.incarnation.length > 0 : uuidPattern.test(value.incarnation));
+    const expected = command.target.expected;
+    const validIncarnation = record(value) && (scopeKind === "global"
+        ? expected === "global" && value.incarnation === "global"
+        : scopeKind === "host" && typeof value.incarnation === "string" &&
+            uuidPattern.test(value.incarnation) && value.incarnation === (expected ?? command.operationID));
     if (!record(value) || value.version !== command.version ||
         value.operationID !== command.operationID || !Number.isSafeInteger(value.revision) ||
         (value.revision as number) <= command.baseRevision ||
         !record(receiptScope) || !record(command.target.scope) ||
         Object.keys(receiptScope).length !== Object.keys(command.target.scope).length ||
         !Object.entries(command.target.scope).every(([key, expected]) => receiptScope[key] === expected) ||
-        !validIncarnation || (command.target.expected !== null && value.incarnation !== command.target.expected) ||
+        !validIncarnation ||
         !record(value.fields) || !Object.keys(command.edits).length) return false;
+    return matchesSavedFields(command, value.fields);
+}
+
+/** Compare explicit overrides, since inherited values may survive a clear. */
+export function matchesSavedFields(command: SaveCommand, fields: unknown): boolean {
+    if (!record(fields)) return false;
     for (const [field, expected] of Object.entries(command.edits)) {
         if (expected === null) {
-            if (Object.hasOwn(value.fields, field)) return false;
-        } else if (!Object.hasOwn(value.fields, field) || !Object.is(value.fields[field], expected)) {
+            if (Object.hasOwn(fields, field)) return false;
+        } else if (!Object.hasOwn(fields, field) || !Object.is(fields[field], expected)) {
             return false;
         }
     }
@@ -635,6 +648,7 @@ export async function commitDraft(
     } catch {
         return {status:"unavailable"};
     }
+    if (reply === popupSaveRejected) return {status:"rejected"};
     return verifyCommittedReceipt(command, reply)
         ? {status:"saved", receipt:reply}
         : {status:"unverified"};

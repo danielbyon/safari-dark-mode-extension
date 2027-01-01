@@ -43,8 +43,51 @@ test("maps explicit appearance roles and ordered transforms into maintained rend
     assert.match(configuration.fixes.css, /#62d2ed/);
     assert.match(configuration.fixes.css, /brightness\(2\) contrast\(0\) saturate\(1\.8\) sepia\(0\.6\)/);
     assert.match(configuration.fixes.css, /compatibility-banner/);
+    assert.deepEqual(configuration.fixes.ignoreInlineStyle, ["*"]);
     assert.equal(configuration.compatibilityVersion, "fixture-v1");
     assert.doesNotMatch(configuration.fixes.css, /sepia\(60%\)/);
+});
+
+test("keeps the inline override policy on first enable, suspension re-enable, and appearance reconfiguration", (t) => {
+    const window = new JSDOM("<!doctype html><html><head></head><body></body></html>", {
+        pretendToBeVisual: true,
+        runScripts: "outside-only",
+    }).window;
+    t.after(() => window.close());
+
+    const runtime = loadRuntime(window);
+    const enabledFixes = [];
+    const renderer = {
+        enable(_theme, fixes) { enabledFixes.push(fixes); },
+        disable() {},
+        refreshStylesheets() {},
+        outputOwnership: {},
+    };
+    const effect = runtime.createAppearanceEffect({
+        document: window.document,
+        renderer,
+        appearance,
+        isCurrent: () => true,
+    });
+    t.after(() => effect.dispose());
+
+    assert.equal(enabledFixes.length, 1);
+    assert.deepEqual(enabledFixes[0].ignoreInlineStyle, ["*"]);
+    assert.equal(effect.withOutputSuspended(() => "site snapshot"), "site snapshot");
+    assert.equal(enabledFixes.length, 2);
+    assert.deepEqual(enabledFixes[1].ignoreInlineStyle, ["*"]);
+
+    effect.dispose();
+    const editedEffect = runtime.createAppearanceEffect({
+        document: window.document,
+        renderer,
+        appearance: {...appearance, warmth: 70},
+        isCurrent: () => true,
+    });
+    t.after(() => editedEffect.dispose());
+    assert.equal(enabledFixes.length, 3);
+    assert.deepEqual(enabledFixes[2].ignoreInlineStyle, ["*"]);
+    editedEffect.dispose();
 });
 
 test("accepts CSS color syntax supported by the page renderer", (t) => {
@@ -190,7 +233,7 @@ test("keeps form-control borders tied to the rendered text color after a backgro
     assert.match(configuration.fixes.css, /border-color: currentColor !important;/);
 });
 
-test("does not select or apply compatibility fixes after authority is lost", (t) => {
+test("does not resume an inactive renderer when authority changes during setup", (t) => {
     const window = new JSDOM("<!doctype html><html><head></head><body></body></html>", {
         pretendToBeVisual: true,
         runScripts: "outside-only",
@@ -201,26 +244,29 @@ test("does not select or apply compatibility fixes after authority is lost", (t)
     assert.equal(typeof runtime.createAppearanceEffect, "function");
     if (typeof runtime.createAppearanceEffect !== "function") return;
 
-    let fixLookups = 0;
-    let enableCalls = 0;
     const renderer = {
-        enable() { enableCalls += 1; },
+        enable() { assert.fail("an inactive effect must not enable renderer defaults"); },
         disable() {},
         refreshStylesheets() {},
         outputOwnership: {},
     };
-    runtime.createAppearanceEffect({
-        document: window.document,
-        renderer,
-        appearance,
-        url: "https://compatibility.example/article",
-        isCurrent: () => false,
-        compatibilityFixesForURL: () => {
-            fixLookups += 1;
-            return {version: "fixture-v1", css: ".compatibility-banner { color: white; }"};
-        },
-    });
-
-    assert.equal(fixLookups, 0);
-    assert.equal(enableCalls, 0);
+    for (const [checks, expectedLookups] of [[[false, true], 0], [[true, true, false, true], 1]]) {
+        let checkCount = 0;
+        let fixLookups = 0;
+        const effect = runtime.createAppearanceEffect({
+            document: window.document,
+            renderer,
+            appearance,
+            url: "https://compatibility.example/article",
+            isCurrent: () => checks[Math.min(checkCount++, checks.length - 1)],
+            compatibilityFixesForURL: () => {
+                fixLookups += 1;
+                return {version: "fixture-v1", css: ".compatibility-banner { color: white; }"};
+            },
+        });
+        assert.equal(fixLookups, expectedLookups);
+        assert.equal(effect.refresh(), false);
+        assert.equal(effect.invalidateResource("https://compatibility.example/image"), false);
+        effect.dispose();
+    }
 });
