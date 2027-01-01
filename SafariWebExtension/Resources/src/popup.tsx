@@ -40,6 +40,7 @@ function responseText(action:PopupCommand["action"], status:string): string {
     if (status === "saved") return "Saved. The receipt matched every edited field.";
     if (status === "unverified") return "Save was not confirmed. The draft is still here.";
     if (status === "invalid") return "The request was rejected. The draft is still here.";
+    if (status === "rejected") return "The change wasn’t saved. Review the current settings and save your draft again.";
     if (status === "unavailable") return action === "save"
         ? "Saving is unavailable. The draft is still here."
         : "The current tab or permission state could not be confirmed.";
@@ -86,6 +87,17 @@ function Popup() {
             const staleVerifiedSave = sequence !== requestSequence.current &&
                 command.action === "save" && response.status === "saved";
             const latestState = currentState.current;
+            if (sequence !== requestSequence.current && command.action === "save" &&
+                response.status === "rejected" && pendingSave.current &&
+                samePopupEditor(pendingSave.current.editor,command.binding) &&
+                sameSaveCommand(pendingSave.current.command,command.command)) {
+                pendingSave.current = undefined;
+                setSavePending(false);
+                editorConfirmationGeneration.current++;
+                setEditorConfirmed(false);
+                setMessage(responseText(command.action,response.status));
+                return;
+            }
             const staleReceiptMatchesEditor = staleVerifiedSave && command.action === "save" && !!latestState &&
                 samePopupEditor(latestState.binding,command.binding);
             const resolvesCurrentOperation = staleReceiptMatchesEditor && !!pendingSave.current &&
@@ -94,9 +106,14 @@ function Popup() {
             if (resolvesCurrentOperation) {
                 if (response.state && samePopupEditor(latestState.binding,response.state.binding) &&
                     response.state.revision !== null &&
-                    (latestState.revision === null || response.state.revision > latestState.revision)) {
+                    (latestState.revision === null || response.state.revision >= latestState.revision)) {
                     currentState.current = response.state;
                     setState(response.state);
+                } else if (response.receiptRevision === undefined || latestState.revision === null ||
+                    latestState.revision <= response.receiptRevision) {
+                    // An intervening read may still describe the state before the commit.
+                    editorConfirmationGeneration.current++;
+                    setEditorConfirmed(false);
                 }
                 pendingSave.current = undefined;
                 setSavePending(false);
@@ -122,7 +139,7 @@ function Popup() {
                     currentState.current = response.state;
                     setState(response.state);
                     if (confirmationAtStart === editorConfirmationGeneration.current) setEditorConfirmed(true);
-                } else if (response.status === "unavailable" || response.status === "unverified") {
+                } else if (response.status === "unavailable" || response.status === "unverified" || response.status === "rejected") {
                     // Keep the last revision, but require a fresh read after authority becomes unavailable.
                     editorConfirmationGeneration.current++;
                     setEditorConfirmed(false);
@@ -131,7 +148,7 @@ function Popup() {
                 currentState.current = undefined;
                 setState(undefined);
                 setEditorConfirmed(false);
-            } else if (response.status === "unavailable" || response.status === "unverified") {
+            } else if (response.status === "unavailable" || response.status === "unverified" || response.status === "rejected") {
                 editorConfirmationGeneration.current++;
                 setEditorConfirmed(false);
             }
@@ -140,7 +157,7 @@ function Popup() {
                 setSavePending(false);
                 setDraft({});
             }
-            if (command.action === "save" && response.status === "invalid") {
+            if (command.action === "save" && (response.status === "invalid" || response.status === "rejected")) {
                 pendingSave.current = undefined;
                 setSavePending(false);
             } else if (command.action === "save" && response.status === "saved") {
@@ -196,16 +213,12 @@ function Popup() {
     const canPreview = editorConfirmed && !!state && state.previewAvailable && previewableDraft && !busy && !savePending;
     const canSave = !!state && state.saveAvailable && hasReceiver &&
         (pendingForState || (editorConfirmed && state.revision !== null && !pendingSave.current && hasDraft)) && (!busy || pendingForState);
-    const retryingGlobalActivation = pendingForState && pendingSave.current?.command.target.scope.kind === "global" &&
-        Object.hasOwn(pendingSave.current.command.edits,"activation");
-    const canSaveDefault = canSave && (!Object.hasOwn(draft,"activation") || retryingGlobalActivation);
+    const canSaveDefault = canSave && !Object.hasOwn(draft,"activation");
 
     function save(destination:"host"|"default") {
         if (!state || (!editorConfirmed && !pendingSave.current)) return;
         const existing = pendingSave.current;
-        if (destination === "default" && Object.hasOwn(draft,"activation") &&
-            !(existing && existing.command.target.scope.kind === "global" && samePopupEditor(existing.editor,state.binding) &&
-                JSON.stringify(existing.command.edits) === JSON.stringify(draft))) return;
+        if (destination === "default" && Object.hasOwn(draft,"activation")) return;
         if (!existing && (state.revision === null || !hasDraft)) return;
         const scope = destination === "host"
             ? {kind:"host",host:state.binding.host as string}
@@ -301,6 +314,7 @@ function Popup() {
                     if (state) void run({action:"discard",binding:state.binding});
                 }}>Discard</button>
             </div>
+            {state?.binding.privateBrowsing && <p class="hint">Saved changes also apply outside Private Browsing and may sync to your other devices if sync is enabled. Unsaved adjustments stay temporary.</p>}
             <div class="button-row">
                 <button type="button" disabled={!canSave} onClick={() => save("host")}>
                     {pendingSave.current?.command.target.scope.kind === "host" ? "Retry save to this host" : "Save to this host"}
@@ -309,7 +323,7 @@ function Popup() {
                     {pendingSave.current?.command.target.scope.kind === "global" ? "Retry save as default" : "Save as default"}
                 </button>
             </div>
-            {!state?.saveAvailable && <p class="hint">Saving is unavailable because this build has no native save operation.</p>}
+            {!state?.saveAvailable && <p class="hint">Saving needs website permission and a connected page.</p>}
             {!state?.previewAvailable && <p class="hint">Preview needs a live page receiver and confirmed native access.</p>}
             {state?.previewAvailable && hasDraft && !previewableDraft && <p class="hint">Preview supports brightness edits. Save activation changes to apply them.</p>}
             <p class="hint">A save is shown only after its receipt matches every edited value. A cleared field must be absent from the receipt.</p>

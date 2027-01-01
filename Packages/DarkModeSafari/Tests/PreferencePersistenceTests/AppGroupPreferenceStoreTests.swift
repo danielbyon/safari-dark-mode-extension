@@ -15,6 +15,9 @@ final class AppGroupPreferenceStoreTests: XCTestCase {
         }
 
         XCTAssertThrowsError(try readPause())
+        XCTAssertThrowsError(try AppGroupPreferenceStore.openPopupWriter(groupIdentifier: "group.example.debug") { _ in
+            container
+        })
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: container.path), [])
 
         let url = container.appendingPathComponent(AppGroupPreferenceStore.databaseFileName)
@@ -28,8 +31,48 @@ final class AppGroupPreferenceStoreTests: XCTestCase {
         XCTAssertThrowsError(try readPause()) { error in
             XCTAssertEqual(error as? AppGroupPreferenceStoreError, .storeNotReady)
         }
+        XCTAssertThrowsError(try AppGroupPreferenceStore.openPopupWriter(groupIdentifier: "group.example.debug") { _ in
+            container
+        })
         try assertUnchanged(before, in: container)
         XCTAssertEqual(try oldStore.read { try migrator.appliedIdentifiers($0) }, ["legacy"])
+    }
+
+    func testPopupWriterRechecksMigrationsAndSeedsBeforeMutationOrReplay() throws {
+        let container = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: container) }
+        let app = try AppGroupPreferenceStore.open(groupIdentifier: "group.test") { _ in container }
+        let writer = try AppGroupPreferenceStore.openPopupWriter(groupIdentifier: "group.test") { _ in container }
+        func edit(_ level: Double) -> PreferenceOperation {
+            .init(
+                operationID: UUID().uuidString,
+                baseRevision: 0,
+                target: .init(scope: .global, expected: "global"),
+                action: .edit,
+                edits: ["brightness": .number(level)]
+            )
+        }
+        let first = edit(85)
+        let receipt = try writer.apply(first)
+        XCTAssertThrowsError(try writer.read(.global))
+        try app.database.write { db in
+            try db.execute(sql: "INSERT INTO grdb_migrations (identifier) VALUES ('future')")
+        }
+        for command in [first, edit(62)] {
+            XCTAssertThrowsError(try writer.apply(command)) { error in
+                XCTAssertEqual(error as? AppGroupPreferenceStoreError, .storeNotReady)
+            }
+        }
+        try app.database.write { db in
+            try db.execute(sql: "DELETE FROM grdb_migrations WHERE identifier = 'future'")
+            try db.execute(sql: "DELETE FROM preference_scopes WHERE kind = 'device'")
+        }
+        XCTAssertThrowsError(try writer.apply(edit(50)))
+        XCTAssertEqual(try app.read(.global).revision, receipt.revision)
+        XCTAssertEqual(try app.read(.global).fields["brightness"], .number(85))
+        XCTAssertNil(try app.read(.device).incarnation)
+        XCTAssertEqual(try app.database.read { try PreferenceMutationReceiptRecord.all.fetchAll($0).count }, 1)
     }
 
     func testSafariReadsExistingWALStoreBeforeAndAfterWriterCloses() throws {

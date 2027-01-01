@@ -31,10 +31,30 @@ available when purchase access is unknown and do not report live website state.
 
 Each app depends on and embeds its platform's SafariWebExtension target.
 Both extension targets compile the same handler and copy the same manifest.
-The manifest requests `nativeMessaging` and registers a background worker.
-The worker reads Pause Everywhere at startup and on demand. The native
-handler accepts only a device pause read or an access query. It rejects
-mutations and reports access as unavailable until an authority is supplied.
+The manifest requests `nativeMessaging` and `storage` and registers a
+background worker and popup. The handler reads Pause Everywhere and the
+committed preferences for one website. It reports rendering access as
+unavailable until a native authority is supplied.
+
+Safari must supply a unique document UUID for each connected frame. The
+worker uses a separate ID for each port. If a replacement lacks a valid
+document UUID or repeats a live one, the worker disconnects that frame.
+Replacing the top document also retires its children. The popup can still
+show saved settings and Pause Everywhere without a connected page.
+
+The worker accepts saves only from the packaged popup and checks the active
+tab, permission and connected document. It binds a host edit to that site's
+canonical hostname. The native `savePopup` operation accepts only host
+activation and brightness or global brightness. An explicit null removes
+an override. Private saves persist outside Private Browsing, so the popup
+explains this before saving. Drafts and temporary choices stay out of SQLite.
+
+Each attempt gets a new request ID. An uncertain result keeps the same
+operation ID and payload for retry. A confirmed conflict leaves the draft
+available for a new save after the popup refreshes. The receipt establishes
+what committed. A separate read checks the current settings, which may have
+changed again. Neither response confirms the page's appearance.
+
 WebsiteRenderer stays a separate JavaScript build. Experiments provide
 regression controls and are excluded from the production graph.
 
@@ -46,9 +66,12 @@ Release retains the shared placeholder identifier. This keeps local Debug
 installs distinct while leaving the production identity to be selected before
 distribution. In Debug, the app and extension share an App Group. The app
 creates and migrates the SQLite database and saves preferences. The
-extension opens a read-only connection to the same WAL database. SQLite
-may update its WAL sidecars during a read. A missing or incompatible store
-makes the read fail. Release has no configured group, so shared preferences
+extension uses read-only connections for queries. SQLite may update WAL
+sidecars during a read. Before a popup save, the extension checks the app's
+schema and singleton records read-only and checks them again inside the
+write transaction. If the database disappears between opens, GRDB can
+create an empty file. The extension rejects it without creating tables or
+running migrations. Release has no configured group, so shared preferences
 are unavailable.
 
 Keep product membership and embedding in the Xcode project. Coordinate

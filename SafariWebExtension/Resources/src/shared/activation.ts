@@ -219,7 +219,7 @@ export class NativeAccess {
     get result(): AccessResult {
         return this.#current;
     }
-    /** Marks the StoreKit read whose reply may update access. */
+    /** Marks the native read whose reply may update access. */
     beginRequest(requestID: string): boolean {
         const normalized = typeof requestID === "string" ? requestID.toLowerCase() : "";
         if (!requestIDPattern.test(normalized) || normalized === this.#lastRequestID) {

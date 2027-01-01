@@ -1,6 +1,6 @@
 import {routeDocuments, type Browser} from "./browser-authority.ts";
 import type {Evaluate} from "./committed-appearance.ts";
-import {dispatch, readPauseEverywhereValue} from "./native-messages.ts";
+import {createNativeAccessReader, createPopupWriter, readPauseEverywhereValue} from "./native-messages.ts";
 import { createPauseEverywhereReader, type NativeMessagingRuntime } from "./native-messages.js";
 import {createTemporaryActivationStore} from "./popup-session.ts";
 
@@ -22,11 +22,7 @@ const host = globalThis as typeof globalThis & {browser?:Browser; PreferenceReso
 const browser = host.browser;
 if (browser?.runtime.onConnect && browser.permissions && browser.tabs && host.PreferenceResolver) {
     const temporary = createTemporaryActivationStore(browser.storage?.session,browser.tabs);
-    routeDocuments(browser, host.PreferenceResolver.evaluate, async () => {
-        // The current native access contract has no positive evidence variant.
-        // A preference snapshot can never confer website rendering authority.
-        const reply = await dispatch({version:1, requestID:crypto.randomUUID(), operation:"access"},
-            message => browser.runtime.sendNativeMessage(browser.runtime.id, message));
-        return {status:reply.error === "access-inactive" ? "inactive" : "unknown"};
-    }, temporary, undefined, () => readPauseEverywhereValue(pauseReader));
+    const nativeAccessReader = createNativeAccessReader(browser.runtime, () => globalThis.crypto.randomUUID());
+    routeDocuments(browser, host.PreferenceResolver.evaluate, nativeAccessReader,
+        temporary, createPopupWriter(browser.runtime), () => readPauseEverywhereValue(pauseReader));
 }

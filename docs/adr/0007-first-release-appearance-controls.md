@@ -9,6 +9,8 @@ status: accepted
 The owner selected the expanded appearance controls for the initial release because the product must compete at launch. Presets-only and a reduced customization launch were rejected. This increases the combinations that rendering evaluation and usability validation must cover; it does not relax the existing compatibility and performance priorities.
 
 ## Accepted scope
+The first adapter preserves site-authored per-element declarations by skipping the pinned renderer's inline override pass. Inline-driven text, backgrounds, borders, SVG styles, and dynamic widgets may therefore remain light or mixed and have uneven contrast. Generated stylesheets and root-level custom-property processing can still change computed appearance. This accepted #15 coverage limit does not relax the accessibility or critical-content gates in #8 and #12.
+
 
 1. Adaptive appearance, polished palette presets, and custom background, text, and link colors.
 2. Provide brightness, contrast, saturation, color warmth, and independent image dimming. Dimming defaults off. When the user turns it on, dim content images, including reliably classified CSS background images. Exclude interface icons, video and unclassified backgrounds from dimming. Page-color adjustments must preserve visual content independently of the dimming setting. [Website rendering scope](0006-website-rendering-scope.md)

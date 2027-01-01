@@ -318,7 +318,105 @@ final class ExtensionMessageContractTests: XCTestCase {
         XCTAssertEqual(try store.read(.global).revision, 0)
     }
 
-    func testSafariNativeMessageAdmissionAllowsOnlyAccessOrDevicePauseRead() {
+    func testSafariAdmitsOnlyPopupFieldsAndExplicitClears() throws {
+        let host = try PreferenceScope(kind: .host, host: "example.test")
+        func admits(
+            _ scope: PreferenceScope,
+            _ edits: [String: PreferenceValue],
+            action: PreferenceAction = .edit,
+            operation: String = "savePopup"
+        ) -> Bool {
+            let target = PreferenceTarget(scope: scope, expected: scope == .global ? "global" : nil)
+            let edit = PreferenceOperation(
+                operationID: UUID().uuidString,
+                baseRevision: 0,
+                target: target,
+                action: action,
+                edits: edits
+            )
+            return SafariNativeMessageAdmission.allows(.init(
+                requestID: UUID().uuidString,
+                operation: operation,
+                preference: edit
+            ))
+        }
+        XCTAssertTrue(admits(host, ["activation": .string("on"), "brightness": .number(200)]))
+        XCTAssertTrue(admits(host, ["activation": .null, "brightness": .null]))
+        XCTAssertTrue(admits(.global, ["brightness": .null]))
+        XCTAssertFalse(admits(host, ["activation": .string("schedule")]))
+        XCTAssertFalse(admits(host, ["brightness": .number(-1)]))
+        XCTAssertFalse(admits(host, ["brightness": .bool(true)]))
+        XCTAssertFalse(admits(host, ["brightness": .number(75), "contrast": .null]))
+        XCTAssertFalse(admits(.global, ["activation": .null]))
+        XCTAssertFalse(admits(.global, ["brightness": .number(201)]))
+        XCTAssertFalse(admits(.device, ["paused": .bool(true)]))
+        XCTAssertFalse(try admits(PreferenceScope(kind: .page, host: "example.test", path: "/"), ["brightness": .null]))
+        XCTAssertFalse(admits(host, [:], action: .delete))
+        XCTAssertFalse(admits(host, ["brightness": .null], operation: "apply"))
+    }
+
+    func testPopupNativeExchangeAfterAppCloseReplaysExactReceiptAndConflicts() throws {
+        let container = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: container) }
+        let app = try AppGroupPreferenceStore.open(groupIdentifier: "group.test") { _ in container }
+        try app.database.close()
+        let host = try PreferenceScope(kind: .host, host: "example.test")
+        let operationID = UUID().uuidString
+        func send(
+            _ id: String,
+            base: Int,
+            expected: String?,
+            edits: [String: PreferenceValue]
+        ) throws -> ExtensionMessageResponse {
+            let writer = try AppGroupPreferenceStore.openPopupWriter(groupIdentifier: "group.test") { _ in container }
+            let request = ExtensionMessageRequest(
+                requestID: UUID().uuidString,
+                operation: "savePopup",
+                preference: .init(
+                    operationID: id,
+                    baseRevision: base,
+                    target: .init(scope: host, expected: expected),
+                    action: .edit,
+                    edits: edits
+                )
+            )
+            let payload = try XCTUnwrap(JSONSerialization
+                .jsonObject(with: JSONEncoder().encode(request)) as? [String: Any])
+            let dispatcher = ExtensionMessageDispatcher(preferences: writer)
+            let result = try SafariMessageFixture.exchange(payload, dispatcher: dispatcher)
+            XCTAssertEqual(result["requestID"] as? String, request.requestID)
+            return try JSONDecoder().decode(ExtensionMessageResponse.self, from: requestData(result))
+        }
+        let edits: [String: PreferenceValue] = ["brightness": .number(65), "activation": .string("off")]
+        let first = try XCTUnwrap(send(operationID, base: 0, expected: nil, edits: edits).snapshot)
+        XCTAssertEqual(first.incarnation, operationID)
+        XCTAssertEqual(first.operationID, operationID)
+        XCTAssertEqual(first.fields, edits)
+        let cleared = try XCTUnwrap(send(
+            UUID().uuidString,
+            base: first.revision,
+            expected: operationID,
+            edits: ["brightness": .null]
+        ).snapshot)
+        XCTAssertEqual(cleared.incarnation, operationID)
+        XCTAssertEqual(cleared.fields, ["activation": .string("off")])
+        XCTAssertEqual(try send(operationID, base: 0, expected: nil, edits: edits).snapshot, first)
+        let conflict = UUID().uuidString
+        for _ in 0 ..< 2 {
+            XCTAssertEqual(try send(
+                conflict,
+                base: first.revision,
+                expected: operationID,
+                edits: ["brightness": .number(20)]
+            ).error, "stale-fields")
+        }
+        let current = try AppGroupPreferenceStore.open(groupIdentifier: "group.test") { _ in container }.read(host)
+        XCTAssertEqual(current.revision, cleared.revision)
+        XCTAssertEqual(current.fields, cleared.fields)
+    }
+
+    func testSafariNativeMessageAdmissionRejectsGenericWritesAndRelays() {
         let admitted = [
             ExtensionMessageRequest(requestID: "pause-read", operation: "read", scope: .device),
             ExtensionMessageRequest(requestID: "access-check", operation: "access"),

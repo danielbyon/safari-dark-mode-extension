@@ -60,6 +60,23 @@ public enum AppGroupPreferenceStore {
         try CommittedAppearanceReadPort(reader: existingReader(groupIdentifier, containerURLProvider))
     }
 
+    /// Check the app's database read-only before opening a writable connection.
+    /// GRDB may create an empty file if the original disappears between opens.
+    /// The write transaction checks readiness again and never runs migrations.
+    public static func openPopupWriter(
+        groupIdentifier: String,
+        containerURLProvider: (String) -> URL? = { identifier in
+            FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: identifier)
+        }
+    ) throws -> PopupPreferenceWritePort {
+        let url = try databaseURL(groupIdentifier: groupIdentifier, containerURLProvider: containerURLProvider)
+        var configuration = Configuration()
+        configuration.readonly = true
+        let reader = try DatabaseQueue(path: url.path, configuration: configuration)
+        try reader.read(PopupPreferenceWritePort.requireReady)
+        return try PopupPreferenceWritePort(writer: DatabaseQueue(path: url.path))
+    }
+
     private static func existingReader(
         _ groupIdentifier: String,
         _ provider: (String) -> URL?

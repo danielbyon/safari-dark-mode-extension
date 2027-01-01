@@ -60,7 +60,7 @@ function compatibilityStyles(fix) {
     return {css: fix.css, version: fix.version};
 }
 
-/** Map the resolved appearance to the pinned renderer's theme and declarative fixes. */
+/** Map the resolved appearance to the pinned renderer while preserving site-authored per-element declarations. */
 function createAppearanceConfiguration(appearance, compatibilityFix) {
     validateAppearance(appearance);
     const compatibility = compatibilityStyles(compatibilityFix);
@@ -93,7 +93,11 @@ function createAppearanceConfiguration(appearance, compatibilityFix) {
             darkSchemeBackgroundColor: appearance.background,
             darkSchemeTextColor: appearance.text,
         },
-        fixes: {css: rules.join("\n")},
+        // Skip per-element inline overrides; generated styles and root variables still affect computed appearance.
+        fixes: {
+            css: rules.join("\n"),
+            ignoreInlineStyle: ["*"],
+        },
     };
     if (compatibility.version) configuration.compatibilityVersion = compatibility.version;
     return configuration;
@@ -119,13 +123,14 @@ function createAppearanceEffect({
             return false;
         }
     };
+    const inactive = () => false;
     const websiteRenderer = globalThis.WebsiteRenderer;
     if (typeof websiteRenderer?.createAppliedEffect !== "function") {
         throw new TypeError("The maintained renderer effect is unavailable");
     }
 
     if (!current()) {
-        return websiteRenderer.createAppliedEffect({document, renderer, isCurrent: current, resourceLoader});
+        return websiteRenderer.createAppliedEffect({document, renderer, isCurrent: inactive, resourceLoader});
     }
 
     let compatibilityFix;
@@ -137,7 +142,7 @@ function createAppearanceEffect({
         }
     }
     if (!current()) {
-        return websiteRenderer.createAppliedEffect({document, renderer, isCurrent: current, resourceLoader});
+        return websiteRenderer.createAppliedEffect({document, renderer, isCurrent: inactive, resourceLoader});
     }
 
     const configuration = createAppearanceConfiguration(appearance, compatibilityFix);
