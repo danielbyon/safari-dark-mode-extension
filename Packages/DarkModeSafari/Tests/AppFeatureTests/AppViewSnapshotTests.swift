@@ -78,9 +78,10 @@ struct AppViewSnapshotTests {
         let setupHost = NSHostingView(
             rootView: AppView(pauseSession: session(initialState: setupState))
                 .environment(\.horizontalSizeClass, .regular)
+                .environment(\.colorScheme, .light)
         )
         setupHost.frame = NSRect(x: 0, y: 0, width: 820, height: 1_080)
-        assertSnapshot(of: setupHost, as: .image, named: "setup-first-run", record: .missing)
+        assertSnapshot(of: setupHost, as: .image, named: "setup-first-run", record: .never)
 
         var recoveryState = setupState
         recoveryState.safariExtensionStatus = .unknown
@@ -89,9 +90,10 @@ struct AppViewSnapshotTests {
         let recoveryHost = NSHostingView(
             rootView: AppView(pauseSession: session(initialState: recoveryState))
                 .environment(\.horizontalSizeClass, .regular)
+                .environment(\.colorScheme, .light)
         )
         recoveryHost.frame = NSRect(x: 0, y: 0, width: 820, height: 1_080)
-        assertSnapshot(of: recoveryHost, as: .image, named: "setup-recovery-unknown", record: .missing)
+        assertSnapshot(of: recoveryHost, as: .image, named: "setup-recovery-unknown", record: .never)
     }
 
     private func session(initialState: AppFeature.State) -> PauseEverywhereSession {
