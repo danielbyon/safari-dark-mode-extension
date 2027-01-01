@@ -56,6 +56,42 @@ struct AppViewSnapshotTests {
         assertSnapshot(of: recoveryHost, as: .image, named: "large-text-recovery", record: .never)
     }
 
+    @Test
+    @MainActor
+    func setupAndRecoveryShowStatusAndPermissionGuidance() {
+        var setupState = AppFeature.State()
+        setupState.hasStartedPauseRead = true
+        setupState.pauseSnapshot = PauseEverywhereSnapshot(
+            isPaused: false,
+            revision: 7,
+            incarnation: "setup-snapshot"
+        )
+        setupState.hasStartedActivationRead = true
+        setupState.activationSnapshot = DeviceActivationSnapshot(
+            mode: .followSystem,
+            revision: 7,
+            incarnation: "setup-snapshot"
+        )
+
+        let setupHost = NSHostingView(
+            rootView: AppView(pauseSession: session(initialState: setupState))
+                .environment(\.horizontalSizeClass, .regular)
+        )
+        setupHost.frame = NSRect(x: 0, y: 0, width: 820, height: 1_080)
+        assertSnapshot(of: setupHost, as: .image, named: "setup-first-run", record: .missing)
+
+        var recoveryState = setupState
+        recoveryState.safariExtensionStatus = .unknown
+        recoveryState.safariSettingsHandoffFailed = true
+
+        let recoveryHost = NSHostingView(
+            rootView: AppView(pauseSession: session(initialState: recoveryState))
+                .environment(\.horizontalSizeClass, .regular)
+        )
+        recoveryHost.frame = NSRect(x: 0, y: 0, width: 820, height: 1_080)
+        assertSnapshot(of: recoveryHost, as: .image, named: "setup-recovery-unknown", record: .missing)
+    }
+
     private func session(initialState: AppFeature.State) -> PauseEverywhereSession {
         let client = PauseEverywhereClient(
             isAvailable: true,

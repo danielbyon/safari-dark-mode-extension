@@ -500,6 +500,11 @@ struct AppFeature {
         var isActivationRequestInFlight = false
         var activationSnapshot: DeviceActivationSnapshot?
         var activationRequestFailure: ActivationRequestFailure?
+        var hasDismissedOnboarding = false
+        var safariExtensionStatus: AppSetupClient.ExtensionStatus = .unchecked
+        var isCheckingSafariExtensionStatus = false
+        var isOpeningSafariSettings = false
+        var safariSettingsHandoffFailed = false
 
         init(
             hasStartedPauseRead: Bool = false,
@@ -570,12 +575,19 @@ struct AppFeature {
         case defaultActivationChanged(DeviceActivationMode, displayed: DeviceActivationSnapshot)
         case activationRequestCompleted(isMutation: Bool, Result<ActivationRequestOutcome, ActivationRequestFailure>)
         case retryActivationReadButtonTapped
+        case onboardingSkipped
+        case safariExtensionStatusCheckTapped
+        case safariExtensionStatusCheckCompleted(Bool?)
+        case safariSettingsTapped
+        case safariSettingsHandoffCompleted(Bool)
     }
 
     @Dependency(\.pauseEverywhereClient)
     var pauseEverywhereClient
     @Dependency(\.uuid)
     var uuid
+
+    @Dependency(\.appSetupClient) var appSetupClient
 
     var body: some ReducerOf<Self> {
         Reduce { state, action in
@@ -699,6 +711,43 @@ struct AppFeature {
                     )
                     await send(.pauseRequestCompleted(result))
                 }
+
+            case .onboardingSkipped:
+                guard !state.hasDismissedOnboarding else { return .none }
+                state.hasDismissedOnboarding = true
+                let appSetupClient = appSetupClient
+                return .run { _ in
+                    appSetupClient.dismissOnboarding()
+                }
+
+            case .safariExtensionStatusCheckTapped:
+                guard !state.isCheckingSafariExtensionStatus else { return .none }
+                state.isCheckingSafariExtensionStatus = true
+                let appSetupClient = appSetupClient
+                return .run { send in
+                    let isEnabled = await appSetupClient.readExtensionStatus()
+                    await send(.safariExtensionStatusCheckCompleted(isEnabled))
+                }
+
+            case let .safariExtensionStatusCheckCompleted(isEnabled):
+                state.isCheckingSafariExtensionStatus = false
+                state.safariExtensionStatus = isEnabled.map { $0 ? .enabled : .disabled } ?? .unknown
+                return .none
+
+            case .safariSettingsTapped:
+                guard !state.isOpeningSafariSettings else { return .none }
+                state.isOpeningSafariSettings = true
+                state.safariSettingsHandoffFailed = false
+                let appSetupClient = appSetupClient
+                return .run { send in
+                    let succeeded = await appSetupClient.openExtensionSettings()
+                    await send(.safariSettingsHandoffCompleted(succeeded))
+                }
+
+            case let .safariSettingsHandoffCompleted(succeeded):
+                state.isOpeningSafariSettings = false
+                state.safariSettingsHandoffFailed = !succeeded
+                return .none
 
             case let .defaultActivationChanged(mode, displayed):
                 guard pauseEverywhereClient.isAvailable else {
