@@ -12,10 +12,13 @@ private struct ControlledAccessProvider: NativeAccessProvider {
     }
 }
 
-private func makeRequest() throws -> NativeAccessContext {
+private func makeRequest(
+    requestID: String = "A1B2C3D4-0000-4000-8000-000000000001",
+    receiverID: String = "12345678-1234-4000-8000-000000000002"
+) throws -> NativeAccessContext {
     try NativeAccessContext(
-        requestID: XCTUnwrap(UUID(uuidString: "A1B2C3D4-0000-4000-8000-000000000001")),
-        receiverID: XCTUnwrap(UUID(uuidString: "12345678-1234-4000-8000-000000000002"))
+        requestID: XCTUnwrap(UUID(uuidString: requestID)),
+        receiverID: XCTUnwrap(UUID(uuidString: receiverID))
     )
 }
 
@@ -176,4 +179,85 @@ final class NativeAccessProviderTests: XCTestCase {
             XCTFail("Published a grant after cancellation")
         } catch is CancellationError {}
     }
+
+    #if DEBUG
+    func testDevelopmentProviderCorrelatesDistinctRequestsWithStableEvidence() async throws {
+        let provider = DevelopmentNativeAccessProvider(initialScenario: .active)
+        let firstContext = try makeRequest()
+        let secondContext = try makeRequest(
+            requestID: "ABCDEF00-1234-4000-8000-000000000003",
+            receiverID: "87654321-4321-4000-8000-000000000004"
+        )
+
+        let first = try await NativeAccessRead.resolve(context: firstContext, using: provider)
+        try await provider.selectScenario(.active)
+        let second = try await NativeAccessRead.resolve(context: secondContext, using: provider)
+
+        XCTAssertEqual(first.receiverID, firstContext.receiverID)
+        XCTAssertEqual(second.receiverID, secondContext.receiverID)
+        try assertPayload(first, equals: [
+            "version": 3,
+            "requestID": "a1b2c3d4-0000-4000-8000-000000000001",
+            "revision": 0,
+            "status": "valid",
+            "evidence": ["validity": ["kind": "finite", "validUntil": 4_102_444_800_000]],
+        ])
+        try assertPayload(second, equals: [
+            "version": 3,
+            "requestID": "abcdef00-1234-4000-8000-000000000003",
+            "revision": 0,
+            "status": "valid",
+            "evidence": ["validity": ["kind": "finite", "validUntil": 4_102_444_800_000]],
+        ])
+    }
+
+    func testDevelopmentProviderReportsInactiveAndRevokedWithoutEvidence() async throws {
+        let inactiveProvider = DevelopmentNativeAccessProvider(initialScenario: .inactive)
+        let inactiveContext = try makeRequest()
+        let inactive = try await NativeAccessRead.resolve(context: inactiveContext, using: inactiveProvider)
+        try assertPayload(inactive, equals: [
+            "version": 3,
+            "requestID": "a1b2c3d4-0000-4000-8000-000000000001",
+            "revision": 0,
+            "status": "inactive",
+        ])
+
+        let revocationProvider = DevelopmentNativeAccessProvider(initialScenario: .active)
+        _ = try await NativeAccessRead.resolve(context: inactiveContext, using: revocationProvider)
+        try await revocationProvider.selectScenario(.revoked)
+        let revokedContext = try makeRequest(
+            requestID: "ABCDEF00-1234-4000-8000-000000000005",
+            receiverID: "87654321-4321-4000-8000-000000000006"
+        )
+        let revoked = try await NativeAccessRead.resolve(context: revokedContext, using: revocationProvider)
+        try assertPayload(revoked, equals: [
+            "version": 3,
+            "requestID": "abcdef00-1234-4000-8000-000000000005",
+            "revision": 1,
+            "status": "inactive",
+        ])
+    }
+
+    func testDevelopmentProviderPreservesExpiredFiniteDeadline() async throws {
+        let provider = DevelopmentNativeAccessProvider(initialScenario: .expired)
+        let context = try makeRequest()
+        let read = try await NativeAccessRead.resolve(context: context, using: provider)
+
+        try assertPayload(read, equals: [
+            "version": 3,
+            "requestID": "a1b2c3d4-0000-4000-8000-000000000001",
+            "revision": 0,
+            "status": "valid",
+            "evidence": ["validity": ["kind": "finite", "validUntil": 946_684_800_000]],
+        ])
+    }
+
+    func testDevelopmentProviderUnavailableThrowsWithoutProducingAResult() async throws {
+        let provider = DevelopmentNativeAccessProvider(initialScenario: .unavailable)
+        do {
+            _ = try await NativeAccessRead.resolve(context: makeRequest(), using: provider)
+            XCTFail("Returned a result without an available observation")
+        } catch DevelopmentNativeAccessProvider.Failure.unavailable {}
+    }
+    #endif
 }
