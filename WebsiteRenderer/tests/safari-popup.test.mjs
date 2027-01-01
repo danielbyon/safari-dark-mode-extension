@@ -1002,6 +1002,49 @@ test("popup route delivers refreshing access status through the client", async (
     client.close();
 });
 
+test("popup keeps readable settings when native access fails closed", async t => {
+    const tab = {id:8,incognito:false,url:"https://example.test/",windowId:4,active:true};
+    const projection = {
+        revision:7,paused:false,themes:[],scopes:[
+            {scope:{kind:"global"},state:"present",incarnation:"global",fields:{}},
+            {scope:{kind:"device"},state:"present",incarnation:"device",fields:{activation:"on"}},
+            {scope:{kind:"host",host:"example.test"},state:"present",
+                incarnation:"00000000-0000-4000-8000-000000000003",fields:{brightness:82}},
+        ],
+    };
+    const {browser,connect} = popupBrowser(tab,async (_application,message) => {
+        if (message.operation === "access") throw new Error("native access unavailable");
+        assert.equal(message.operation,"readCommittedAppearance");
+        return {
+            version:1,requestID:message.requestID,operation:"readCommittedAppearance",status:"success",
+            projection,
+        };
+    });
+    routeDocuments(browser,evaluate,createNativeAccessReader(browser.runtime,() => sessionID));
+
+    const port = connectedPort(connect,popupChannel,{
+        id:browser.runtime.id,url:browser.runtime.getURL("Generated/popup.html"),
+    });
+    const requestIDs = [secondID,"00000000-0000-4000-8000-000000000005"];
+    const client = createPopupClient(port,() => requestIDs.shift());
+    t.after(() => client.close());
+
+    const response = await client.request({action:"read"});
+    assert.equal(response.status,"ready");
+    assert.equal(response.state?.access.status,"bridge-failure");
+    assert.equal(response.state?.permission,"granted");
+    assert.equal(response.state?.savedActivation,"follow-system");
+    assert.equal(response.state?.revision,7);
+    assert.equal(response.state?.expectedHost,"00000000-0000-4000-8000-000000000003");
+
+    browser.permissions.contains = async () => false;
+    const denied = await client.request({action:"read"});
+    assert.equal(denied.status,"ready");
+    assert.equal(denied.state?.permission,"denied");
+    assert.equal(denied.state?.access.status,"bridge-failure");
+    assert.equal(denied.state?.expectedHost,"00000000-0000-4000-8000-000000000003");
+});
+
 test("popup binding changes when receiver or saved revision changes", () => {
     const binding = {
         tab:4,profile:sessionID,session:secondID,permissionGeneration:2,selectionGeneration:3,

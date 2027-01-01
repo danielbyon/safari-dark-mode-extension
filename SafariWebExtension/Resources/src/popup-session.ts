@@ -481,7 +481,7 @@ function validPopupState(value: unknown): value is PopupState {
         typeof value.storageAvailable !== "boolean" ||
         (value.temporaryActivation !== null && typeof value.temporaryActivation !== "boolean") ||
         !["granted", "denied", "unknown"].includes(value.permission as string) ||
-        !record(value.access) || !["valid", "inactive", "unknown", "refreshing"].includes(value.access.status as string) ||
+        !record(value.access) || !["valid", "inactive", "unknown", "refreshing", "bridge-failure"].includes(value.access.status as string) ||
         (value.paused !== null && typeof value.paused !== "boolean") ||
         (value.revision !== null && (!Number.isSafeInteger(value.revision) || (value.revision as number) < 0)) ||
         (value.savedActivation !== null && !["on", "off", "follow-system", "schedule"].includes(value.savedActivation as string)) ||
