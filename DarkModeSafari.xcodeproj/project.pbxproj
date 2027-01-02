@@ -61,6 +61,12 @@
 			sourceTree = "<group>";
 			lastKnownFileType = text.xcconfig;
 		};
+		1EEF43623DAB42D0A8D43526 = {
+			isa = PBXFileReference;
+			path = "Configuration/PrivacyInfo.xcprivacy";
+			sourceTree = "<group>";
+			lastKnownFileType = text.xml;
+		};
 		582681C2EAE02B3F3D399C0C = {
 			isa = XCLocalSwiftPackageReference;
 			relativePath = "Packages/DarkModeSafari";
@@ -229,6 +235,10 @@
 			isa = PBXBuildFile;
 			fileRef = B0D69FA7413CBEEAAB19A897;
 		};
+		351B7CAD6A854B13B6B5AC4E = {
+			isa = PBXBuildFile;
+			fileRef = 1EEF43623DAB42D0A8D43526;
+		};
 		3E4D3C71B40077597225C113 = {
 			isa = PBXSourcesBuildPhase;
 			files = (
@@ -249,6 +259,7 @@
 		5342403380B8FC352D12DB6E = {
 			isa = PBXResourcesBuildPhase;
 			files = (
+				351B7CAD6A854B13B6B5AC4E,
 			);
 			buildActionMask = 2147483647;
 			runOnlyForDeploymentPostprocessing = 0;
@@ -373,6 +384,10 @@
 			buildActionMask = 2147483647;
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		9C3D046D0CAB4DF693003123 = {
+			isa = PBXBuildFile;
+			fileRef = 1EEF43623DAB42D0A8D43526;
+		};
 		A8A0A70EDA03F6F716095234 = {
 			isa = XCBuildConfiguration;
 			name = Debug;
@@ -481,6 +496,7 @@
 		98B244610950105291363A65 = {
 			isa = PBXResourcesBuildPhase;
 			files = (
+				9C3D046D0CAB4DF693003123,
 			);
 			buildActionMask = 2147483647;
 			runOnlyForDeploymentPostprocessing = 0;
@@ -588,6 +604,7 @@
 				5352B4305EF9188341296B46,
 				8EBD6320A603945D5CFD81FA,
 				3E321AC8D49F58BF7DE23631,
+				1EEF43623DAB42D0A8D43526,
 			);
 			sourceTree = "<group>";
 		};

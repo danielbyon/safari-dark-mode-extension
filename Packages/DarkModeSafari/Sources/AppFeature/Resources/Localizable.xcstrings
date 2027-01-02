@@ -273,7 +273,146 @@
         }
       }
     },
-    "Version" : {
+    "Safari extension access" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Safari extension access"
+          }
+        }
+      }
+    },
+    "Safari extension status has not been checked." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Safari extension status has not been checked."
+          }
+        }
+      }
+    },
+    "Safari could not report the extension status. Check it in Safari Settings." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Safari could not report the extension status. Check it in Safari Settings."
+          }
+        }
+      }
+    },
+    "Safari reports that the extension is disabled." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Safari reports that the extension is disabled."
+          }
+        }
+      }
+    },
+    "Safari reports that the extension is enabled." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Safari reports that the extension is enabled."
+          }
+        }
+      }
+    },
+    "Safari Settings could not be opened. Use Safari's Extensions settings to check access." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Safari Settings could not be opened. Use Safari's Extensions settings to check access."
+          }
+        }
+      }
+    },
+    "Setup & Recovery" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Setup & Recovery"
+          }
+        }
+      }
+    },
+    "Choose a default activation mode. You can change it later in Settings." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Choose a default activation mode. You can change it later in Settings."
+          }
+        }
+      }
+    },
+    "Check Safari status" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check Safari status"
+          }
+        }
+      }
+    },
+    "Open Safari Settings" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open Safari Settings"
+          }
+        }
+      }
+    },
+    "Website access is separate. Grant it in Safari when prompted." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Website access is separate. Grant it in Safari when prompted."
+          }
+        }
+      }
+    },
+    "For iOS/iPadOS 17, open Settings > Safari > Extensions > Dark Mode for Safari, then turn on Allow Extension." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "For iOS/iPadOS 17, open Settings > Safari > Extensions > Dark Mode for Safari, then turn on Allow Extension."
+          }
+        }
+      }
+    },
+    "For iOS/iPadOS 18+, open Settings > Apps > Safari > Extensions > Dark Mode for Safari, then turn on Allow Extension." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "For iOS/iPadOS 18+, open Settings > Apps > Safari > Extensions > Dark Mode for Safari, then turn on Allow Extension."
+          }
+        }
+      }
+    },
+    "Skip for now" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Skip for now"
+          }
+        }
+      }
+    },    "Version" : {
       "localizations" : {
         "en" : {
           "stringUnit" : {

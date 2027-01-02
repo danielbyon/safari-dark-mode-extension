@@ -9,21 +9,39 @@ public final class PauseEverywhereSession {
     let preferenceStorageAvailable: Bool
     let store: StoreOf<AppFeature>
 
-    /// Creates shared preference state and read/write coordination for the supplied client.
+    /// Creates shared preference state and reads local setup dismissal for the application.
     public convenience init(preferenceClient: PauseEverywhereClient) {
-        self.init(preferenceClient: preferenceClient, initialState: AppFeature.State())
+        let setupClient = AppSetupClient.live
+        var initialState = AppFeature.State()
+        initialState.hasDismissedOnboarding = setupClient.hasDismissedOnboarding()
+        self.init(
+            preferenceClient: preferenceClient,
+            setupClient: setupClient,
+            initialState: initialState
+        )
     }
 
-    init(preferenceClient: PauseEverywhereClient, initialState: AppFeature.State) {
+    convenience init(preferenceClient: PauseEverywhereClient, initialState: AppFeature.State) {
+        self.init(preferenceClient: preferenceClient, setupClient: .test, initialState: initialState)
+    }
+
+    init(
+        preferenceClient: PauseEverywhereClient,
+        setupClient: AppSetupClient,
+        initialState: AppFeature.State
+    ) {
         preferenceStorageAvailable = preferenceClient.isAvailable
         store = Store(initialState: initialState) {
-            AppFeature().dependency(\.pauseEverywhereClient, preferenceClient)
+            AppFeature()
+                .dependency(\.pauseEverywhereClient, preferenceClient)
+                .dependency(\.appSetupClient, setupClient)
         }
     }
 }
 
 private enum AppNavigationDestination: String, CaseIterable, Hashable, Identifiable {
     case settings
+    case setup
     case applicationInformation
 
     var id: Self {
@@ -32,6 +50,8 @@ private enum AppNavigationDestination: String, CaseIterable, Hashable, Identifia
 
     var title: String {
         switch self {
+        case .setup:
+            AppFeatureStrings.setupAndRecovery
         case .settings:
             AppFeatureStrings.settings
         case .applicationInformation:
@@ -41,6 +61,8 @@ private enum AppNavigationDestination: String, CaseIterable, Hashable, Identifia
 
     var symbol: String {
         switch self {
+        case .setup:
+            "checklist"
         case .settings:
             "slider.horizontal.3"
         case .applicationInformation:
@@ -57,7 +79,7 @@ public struct AppView: View {
     private var horizontalSizeClass
 
     @State
-    private var selection: AppNavigationDestination? = .settings
+    private var selection: AppNavigationDestination?
 
     private var store: StoreOf<AppFeature> {
         pauseSession.store
@@ -66,6 +88,9 @@ public struct AppView: View {
     /// Creates a window backed by the app's shared preference session.
     public init(pauseSession: PauseEverywhereSession) {
         self.pauseSession = pauseSession
+        _selection = State(
+            initialValue: pauseSession.store.hasDismissedOnboarding ? .settings : .setup
+        )
     }
 
     /// The adaptive settings interface for the current window.
@@ -97,6 +122,8 @@ public struct AppView: View {
     @ViewBuilder
     private var detailView: some View {
         switch selection ?? .settings {
+        case .setup:
+            setupView
         case .settings:
             settingsView
         case .applicationInformation:
@@ -108,7 +135,7 @@ public struct AppView: View {
         Form {
             if store.hasConsistentDeviceSettings {
                 Section {
-                    activationControl
+                    activationControl()
                 } header: {
                     Text(verbatim: AppFeatureStrings.defaultActivation)
                 }
@@ -155,7 +182,7 @@ public struct AppView: View {
     }
 
     @ViewBuilder
-    private var activationControl: some View {
+    private func activationControl() -> some View {
         if !pauseSession.preferenceStorageAvailable {
             Text(verbatim: AppFeatureStrings.sharedPreferencesUnavailable)
                 .font(.footnote)
@@ -284,6 +311,93 @@ public struct AppView: View {
         } else {
             ProgressView(AppFeatureStrings.loadingPauseEverywhere)
                 .font(.footnote)
+        }
+    }
+
+    private var setupView: some View {
+        Form {
+            Section {
+                Text(verbatim: AppFeatureStrings.setupIntroduction)
+                activationControl()
+            } header: {
+                Text(verbatim: AppFeatureStrings.defaultActivation)
+            }
+
+            Section {
+                Text(verbatim: safariExtensionStatusDescription)
+                    .font(.footnote)
+                safariExtensionActions
+                if store.safariSettingsHandoffFailed {
+                    Text(verbatim: AppFeatureStrings.safariSettingsHandoffFailed)
+                        .font(.footnote)
+                }
+                Text(verbatim: AppFeatureStrings.websiteAccessGuidance)
+                    .font(.footnote)
+            } header: {
+                Text(verbatim: AppFeatureStrings.safariExtensionAccess)
+            }
+
+            Section {
+                Button(AppFeatureStrings.skipForNow) {
+                    store.send(.onboardingSkipped)
+                    selection = .settings
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    @ViewBuilder
+    private var safariExtensionActions: some View {
+        #if os(macOS)
+        safariExtensionButtons
+        #elseif os(iOS)
+        if #available(iOS 26.2, *) {
+            safariExtensionButtons
+        } else if #available(iOS 18, *) {
+            Text(verbatim: AppFeatureStrings.manualSafariSetupIOS18AndLater)
+                .font(.footnote)
+        } else {
+            Text(verbatim: AppFeatureStrings.manualSafariSetupIOS17)
+                .font(.footnote)
+        }
+        #endif
+    }
+
+    @ViewBuilder
+    private var safariExtensionButtons: some View {
+        Button(AppFeatureStrings.checkSafariStatus) {
+            store.send(.safariExtensionStatusCheckTapped)
+        }
+        .disabled(store.isCheckingSafariExtensionStatus || store.isOpeningSafariSettings)
+
+        Button(AppFeatureStrings.openSafariSettings) {
+            store.send(.safariSettingsTapped)
+        }
+        .disabled(store.isOpeningSafariSettings || store.isCheckingSafariExtensionStatus)
+
+        if store.isCheckingSafariExtensionStatus || store.isOpeningSafariSettings {
+            ProgressView()
+                .controlSize(.small)
+        }
+    }
+
+    private var safariExtensionStatusDescription: String {
+        #if os(iOS)
+        if #unavailable(iOS 26.2) {
+            return AppFeatureStrings.extensionStatusUnknown
+        }
+        #endif
+
+        return switch store.safariExtensionStatus {
+        case .unchecked:
+            AppFeatureStrings.extensionStatusNotChecked
+        case .enabled:
+            AppFeatureStrings.extensionStatusEnabled
+        case .disabled:
+            AppFeatureStrings.extensionStatusDisabled
+        case .unknown:
+            AppFeatureStrings.extensionStatusUnknown
         }
     }
 

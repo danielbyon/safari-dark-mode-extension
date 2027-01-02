@@ -73,9 +73,14 @@ jobs:
           fi
           snapshot_dir=Packages/DarkModeSafari/Tests/AppFeatureTests/__Snapshots__/AppViewSnapshotTests
           artifacts_source="$RUNNER_TEMP/application-snapshot-raw/AppViewSnapshotTests"
-          for name in compact-settings regular-settings mac-settings large-text-recovery; do
-            reference="$snapshot_dir/adaptiveSettingsAndLargeTextRecovery.$name.png"
-            filename="adaptiveSettingsAndLargeTextRecovery.$name.png"
+          for filename in \
+            adaptiveSettingsAndLargeTextRecovery.compact-settings.png \
+            adaptiveSettingsAndLargeTextRecovery.regular-settings.png \
+            adaptiveSettingsAndLargeTextRecovery.mac-settings.png \
+            adaptiveSettingsAndLargeTextRecovery.large-text-recovery.png \
+            setupAndRecoveryShowStatusAndPermissionGuidance.setup-first-run.png \
+            setupAndRecoveryShowStatusAndPermissionGuidance.setup-recovery-unknown.png; do
+            reference="$snapshot_dir/$filename"
             actual="$artifacts_source/$filename"
             if [[ -f "$reference" ]]; then
               cp "$reference" "$SNAPSHOT_ARTIFACTS/reference/"
