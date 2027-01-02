@@ -70,11 +70,14 @@ private struct RecoveryDatabaseFixture {
     }
 }
 
+#if os(macOS)
+/// The child XCTest worker and its Process-backed parent cases run on macOS only.
 final class PreferenceRecoveryWorkerTestCase: XCTestCase {
     func testRunRecoveryWorker() throws {
         try PreferenceSyncRecoveryJournalTests().recoveryJournalOwnerProcess()
     }
 }
+#endif
 
 @Suite("Preference recovery journal")
 struct PreferenceSyncRecoveryJournalTests {
@@ -222,6 +225,8 @@ struct PreferenceSyncRecoveryJournalTests {
         )
     }
 
+    // These cases launch a child XCTest process with Foundation.Process.
+    #if os(macOS)
     @Test
     func committedEditSurvivesBothModeledEngineCrashBoundariesAndReconcilesAfterRestart() throws {
         guard ProcessInfo.processInfo.environment["PREFERENCE_RECOVERY_CHILD_MODE"] == nil else {
@@ -336,6 +341,7 @@ struct PreferenceSyncRecoveryJournalTests {
             )
         }
     }
+    #endif
 
     @Test
     func replayBeforeAckIsIdempotentAndStaleAckCannotClearNewerRevisionOrPartition() throws {
@@ -528,6 +534,7 @@ struct PreferenceSyncRecoveryJournalTests {
         )
     }
 
+    #if os(macOS)
     @Test
     func newerServerValueDoesNotAcknowledgeDifferentPendingIntent() throws {
         guard ProcessInfo.processInfo.environment["PREFERENCE_RECOVERY_CHILD_MODE"] == nil else {
@@ -622,6 +629,7 @@ struct PreferenceSyncRecoveryJournalTests {
             to: runDirectory.appendingPathComponent("summary.json")
         )
     }
+    #endif
 
     @Test
     func noOpDeviceOnlyAndRollbackDoNotCreateRecoveryEntries() throws {
@@ -1203,6 +1211,7 @@ struct PreferenceSyncRecoveryJournalTests {
         )
     }
 
+    #if os(macOS)
     private func runOwnerProcess(
         mode: String,
         fixture: RecoveryDatabaseFixture,
@@ -1247,6 +1256,7 @@ struct PreferenceSyncRecoveryJournalTests {
             logURL: logURL
         )
     }
+    #endif
 
     private func testBundleURL() throws -> URL {
         let url: URL =

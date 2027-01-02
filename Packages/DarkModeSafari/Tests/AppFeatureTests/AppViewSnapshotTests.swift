@@ -158,6 +158,14 @@ struct AppViewSimulatorSnapshotTests {
             isPaused: false,
             activationMode: .followSystem
         )
+        // These snapshots exercise Settings after onboarding has been dismissed.
+        var initialState = AppFeature.State(
+            hasStartedPauseRead: true,
+            pauseSnapshot: snapshot.pauseSnapshot,
+            hasStartedActivationRead: true,
+            activationSnapshot: snapshot.activationSnapshot
+        )
+        initialState.hasDismissedOnboarding = true
         let session = PauseEverywhereSession(preferenceClient: PauseEverywhereClient(
             isAvailable: true,
             load: { snapshot },
@@ -183,26 +191,51 @@ struct AppViewSimulatorSnapshotTests {
                     activationMode: mode
                 )
             }
-        ), initialState: AppFeature.State(
-            hasStartedPauseRead: true,
-            pauseSnapshot: snapshot.pauseSnapshot,
-            hasStartedActivationRead: true,
-            activationSnapshot: snapshot.activationSnapshot
-        ))
+        ), initialState: initialState)
+
+        let phoneTraits = UITraitCollection { traits in
+            traits.userInterfaceIdiom = .phone
+            traits.displayScale = 3
+            traits.userInterfaceStyle = .light
+        }
+        let padTraits = UITraitCollection { traits in
+            traits.userInterfaceIdiom = .pad
+            traits.displayScale = 2
+            traits.userInterfaceStyle = .light
+        }
 
         let phone = UIHostingController(rootView: AppView(pauseSession: session)
             .environment(\.horizontalSizeClass, .compact)
             .environment(\.dynamicTypeSize, .medium)
+            .environment(\.colorScheme, .light)
             .environment(\.locale, Locale(identifier: "en")))
         phone.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
-        assertSnapshot(of: phone.view, as: .image, named: "iphone-settings", record: .never)
-
         let pad = UIHostingController(rootView: AppView(pauseSession: session)
             .environment(\.horizontalSizeClass, .regular)
             .environment(\.dynamicTypeSize, .medium)
+            .environment(\.colorScheme, .light)
             .environment(\.locale, Locale(identifier: "en")))
         pad.view.frame = CGRect(x: 0, y: 0, width: 1_024, height: 1_366)
-        assertSnapshot(of: pad.view, as: .image, named: "ipad-settings", record: .never)
+
+        // Native view rendering follows the simulator idiom, so each run checks its matching host.
+        switch UIDevice.current.userInterfaceIdiom {
+        case .phone:
+            assertSnapshot(
+                of: phone.view,
+                as: .image(traits: phoneTraits),
+                named: "iphone-settings",
+                record: .never
+            )
+        case .pad:
+            assertSnapshot(
+                of: pad.view,
+                as: .image(traits: padTraits),
+                named: "ipad-settings",
+                record: .never
+            )
+        default:
+            Issue.record("Settings snapshots support iPhone and iPad simulators only.")
+        }
     }
 }
 #endif
